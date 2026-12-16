@@ -1,0 +1,12 @@
+[package]
+name = "surface-runtime"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Local session host: element tree, navigation, storage, recordings"
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+surface-core = { path = "../surface-core" }
+zune-jpeg = "0.5"

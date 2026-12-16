@@ -1,0 +1,401 @@
+//! React Native layout rules, checked through a real session on a 390x844 phone.
+
+use serde_json::{json, Value};
+use surface_core::{Rect, Widget};
+use surface_runtime::{load_app_json, Session};
+
+const LONG: &str = "a long sentence that cannot possibly fit on one line of a phone screen at all";
+
+fn open(body: Value) -> Session {
+    let app = json!({"name": "T", "entry": "home", "screens": {"home": {"body": body}}});
+    Session::open(load_app_json(&app.to_string()).unwrap(), "phone").expect("screen opens")
+}
+
+fn frame(session: &Session, id: &str) -> Rect {
+    let found = session.surface.nodes.iter().find(|n| n.test_id == id);
+    found.unwrap_or_else(|| panic!("no node {id}")).frame
+}
+
+/// Where the screen shows solid red, the colour these tests give their text.
+fn red_ink(session: &Session) -> Vec<(f32, f32)> {
+    let shot = surface_core::paint(&session.surface, 1.0);
+    let mut found = Vec::new();
+    for y in 0..shot.height as i32 {
+        for x in 0..shot.width as i32 {
+            let c = shot.pixel(x, y).unwrap();
+            if c.r > 200 && c.g < 80 && c.b < 80 {
+                found.push((x as f32, y as f32));
+            }
+        }
+    }
+    found
+}
+
+fn close(actual: f32, expected: f32, what: &str) {
+    assert!(
+        (actual - expected).abs() < 0.5,
+        "{what}: got {actual}, expected {expected}"
+    );
+}
+
+fn view(id: &str, style: Value) -> Value {
+    json!({"type": "View", "testID": id, "style": style})
+}
+
+#[test]
+fn flex_one_siblings_split_a_row_equally_whatever_their_text() {
+    let s = open(
+        json!({"type": "View", "style": {"flexDirection": "row"}, "children": [
+            {"type": "Text", "testID": "a", "text": "Hi", "style": {"flex": 1}},
+            {"type": "Text", "testID": "b", "text": "Much longer label", "style": {"flex": 1}},
+        ]}),
+    );
+    close(frame(&s, "a").w, 195.0, "short label width");
+    close(frame(&s, "b").w, 195.0, "long label width");
+}
+
+#[test]
+fn flexible_text_wraps_and_keeps_its_neighbour_on_screen() {
+    for (name, style) in [
+        ("flex", json!({"flex": 1})),
+        ("flexShrink", json!({"flexShrink": 1})),
+        (
+            "flexGrow+flexShrink",
+            json!({"flexGrow": 1, "flexShrink": 1}),
+        ),
+    ] {
+        let s = open(
+            json!({"type": "View", "testID": "row", "style": {"flexDirection": "row"}, "children": [
+                {"type": "Text", "testID": "t", "text": LONG, "style": style},
+                view("icon", json!({"width": 40, "height": 40})),
+            ]}),
+        );
+        close(frame(&s, "t").w, 350.0, &format!("{name}: text width"));
+        close(frame(&s, "icon").x, 350.0, &format!("{name}: icon x"));
+        // One line of this text is 27 tall.
+        assert!(
+            frame(&s, "t").h > 40.0,
+            "{name}: text wraps to several lines"
+        );
+        assert!(
+            frame(&s, "row").h >= frame(&s, "t").h,
+            "{name}: row grows with the wrapped text"
+        );
+    }
+}
+
+#[test]
+fn text_inside_a_flex_column_wraps_at_the_column_width() {
+    let s = open(
+        json!({"type": "View", "style": {"flexDirection": "row"}, "children": [
+            {"type": "View", "testID": "col", "style": {"flex": 1}, "children": [{"type": "Text", "testID": "t", "text": LONG}]},
+            view("icon", json!({"width": 40, "height": 40})),
+        ]}),
+    );
+    close(frame(&s, "col").w, 350.0, "column width");
+    close(frame(&s, "t").w, 350.0, "text width");
+    close(
+        frame(&s, "col").h,
+        frame(&s, "t").h,
+        "column wraps its text",
+    );
+}
+
+#[test]
+fn rigid_text_in_a_row_is_no_wider_than_the_row() {
+    let s = open(
+        json!({"type": "View", "style": {"flexDirection": "row"}, "children": [
+            {"type": "Text", "testID": "t", "text": LONG},
+        ]}),
+    );
+    close(frame(&s, "t").w, 390.0, "text width");
+}
+
+#[test]
+fn flex_child_of_an_auto_height_column_keeps_its_content_height() {
+    let s = open(json!({"type": "View", "children": [
+        {"type": "View", "testID": "card", "children": [
+            {"type": "View", "testID": "inner", "style": {"flex": 1}, "children": [view("box", json!({"height": 30}))]},
+        ]},
+        view("after", json!({"height": 10})),
+    ]}));
+    close(frame(&s, "card").h, 30.0, "card height");
+    close(frame(&s, "after").y, 30.0, "next sibling y");
+}
+
+#[test]
+fn a_tall_scroll_view_shrinks_to_leave_room_for_its_sibling() {
+    let s = open(
+        json!({"type": "View", "testID": "body", "style": {"flex": 1}, "children": [
+            {"type": "ScrollView", "testID": "s", "children": [view("tall", json!({"height": 2000}))]},
+            {"type": "Button", "testID": "btn", "text": "Go"},
+        ]}),
+    );
+    close(frame(&s, "body").h, 844.0, "body height");
+    close(frame(&s, "s").h, 800.0, "scroll height");
+    close(frame(&s, "tall").h, 2000.0, "content height");
+    close(frame(&s, "btn").y, 800.0, "button y");
+}
+
+#[test]
+fn padding_counts_once() {
+    let s = open(
+        json!({"type": "View", "style": {"alignItems": "flex-start"}, "children": [
+            view("empty", json!({"padding": 10})),
+            {"type": "Text", "testID": "plain", "text": "Hi"},
+            {"type": "Text", "testID": "padded", "text": "Hi", "style": {"padding": 20}},
+        ]}),
+    );
+    close(frame(&s, "empty").h, 20.0, "empty view height");
+    // Unpadded text keeps a built-in 4px inset; 20px of padding replaces it.
+    close(
+        frame(&s, "padded").w - frame(&s, "plain").w,
+        32.0,
+        "extra text width",
+    );
+    close(
+        frame(&s, "padded").h - frame(&s, "plain").h,
+        32.0,
+        "extra text height",
+    );
+}
+
+#[test]
+fn padded_text_is_painted_inside_its_padding() {
+    let s = open(
+        json!({"type": "View", "style": {"alignItems": "flex-start"}, "children": [
+            {"type": "Text", "testID": "t", "text": "Hi", "style": {"padding": 20, "color": "#ff0000"}},
+        ]}),
+    );
+    let t = frame(&s, "t");
+    let ink = red_ink(&s);
+    assert!(!ink.is_empty(), "the text is painted");
+    for (x, y) in ink {
+        assert!(x >= t.x + 19.0 && y >= t.y + 19.0, "ink at {x},{y}");
+    }
+}
+
+#[test]
+fn each_side_of_padding_is_separate_and_the_specific_one_wins() {
+    let s = open(
+        json!({"type": "View", "style": {"alignItems": "flex-start"}, "children": [
+            {"type": "View", "testID": "box", "style": {"padding": 5, "paddingHorizontal": 10, "paddingVertical": 20, "paddingLeft": 30, "paddingTop": 0},
+             "children": [view("in", json!({"width": 40, "height": 40}))]},
+        ]}),
+    );
+    close(
+        frame(&s, "in").x,
+        30.0,
+        "paddingLeft beats paddingHorizontal",
+    );
+    close(frame(&s, "in").y, 0.0, "paddingTop 0 beats paddingVertical");
+    close(frame(&s, "box").w, 30.0 + 40.0 + 10.0, "box width");
+    close(frame(&s, "box").h, 0.0 + 40.0 + 20.0, "box height");
+}
+
+#[test]
+fn text_is_measured_and_painted_inside_uneven_padding() {
+    let s = open(
+        json!({"type": "View", "style": {"alignItems": "flex-start"}, "children": [
+            {"type": "Text", "testID": "plain", "text": "Hi"},
+            {"type": "Text", "testID": "t", "text": "Hi",
+             "style": {"paddingLeft": 40, "paddingBottom": 24, "color": "#ff0000"}},
+        ]}),
+    );
+    let (plain, t) = (frame(&s, "plain"), frame(&s, "t"));
+    // The sides without padding keep the built-in 4px inset.
+    close(t.w - plain.w, 36.0, "extra width");
+    close(t.h - plain.h, 20.0, "extra height");
+    let ink = red_ink(&s);
+    assert!(!ink.is_empty(), "the text is painted");
+    for (x, y) in ink {
+        assert!(x >= t.x + 39.0, "ink at x {x}");
+        assert!(y >= t.y && y <= t.y + t.h - 23.0, "ink at y {y}");
+    }
+}
+
+#[test]
+fn scroll_content_ends_with_its_bottom_padding() {
+    let s = open(json!({"type": "View", "children": [
+        {"type": "ScrollView", "testID": "s", "style": {"height": 100, "paddingTop": 10, "paddingBottom": 30},
+         "children": [view("tall", json!({"height": 200}))]},
+    ]}));
+    let scroll = s.surface.nodes.iter().find(|n| n.test_id == "s").unwrap();
+    close(scroll.content_h, 240.0, "content height");
+}
+
+#[test]
+fn align_self_overrides_the_parent_for_one_child() {
+    let item =
+        |id: &str, align: &str| view(id, json!({"width": 30, "height": 30, "alignSelf": align}));
+    let s = open(
+        json!({"type": "View", "style": {"alignItems": "center"}, "children": [
+            item("start", "flex-start"), item("end", "flex-end"), item("auto", "auto"),
+            view("stretch", json!({"height": 30, "alignSelf": "stretch"})),
+        ]}),
+    );
+    close(frame(&s, "start").x, 0.0, "flex-start x");
+    close(frame(&s, "end").x, 360.0, "flex-end x");
+    close(frame(&s, "auto").x, 180.0, "auto follows the parent");
+    close(frame(&s, "stretch").w, 390.0, "stretch width");
+}
+
+#[test]
+fn a_jsx_source_file_accepts_side_padding_and_align_self() {
+    let jsx = r#"
+const styles = StyleSheet.create({ row: { paddingHorizontal: 12, paddingTop: 6 } });
+export default () => (
+  <View><View testID="row" style={[styles.row, { paddingLeft: 20, alignSelf: 'flex-start' }]}><View testID="in" style={{ width: 40, height: 40 }} /></View></View>
+);
+"#;
+    let s = Session::open(
+        surface_runtime::load_source("Row.jsx", jsx).unwrap(),
+        "phone",
+    )
+    .expect("screen opens");
+    close(frame(&s, "row").w, 20.0 + 40.0 + 12.0, "row width");
+    close(frame(&s, "in").x, 20.0, "child x");
+    close(frame(&s, "in").y, 6.0, "child y");
+}
+
+#[test]
+fn wrapped_lines_pack_at_the_start() {
+    let item = |id| view(id, json!({"width": 40, "height": 20}));
+    let s = open(
+        json!({"type": "View", "style": {"flexDirection": "row", "flexWrap": "wrap", "height": 200, "width": 100},
+        "children": [item("a"), item("b"), item("c")]}),
+    );
+    close(frame(&s, "c").y, 20.0, "second line y");
+}
+
+#[test]
+fn end_and_space_alignment() {
+    let item = |id| view(id, json!({"width": 30, "height": 30}));
+    let column = |justify: &str| {
+        open(
+            json!({"type": "View", "style": {"height": 200, "alignItems": "flex-end", "justifyContent": justify},
+        "children": [item("a"), item("b")]}),
+        )
+    };
+    let end = column("flex-end");
+    close(frame(&end, "a").x, 360.0, "flex-end x");
+    close(frame(&end, "a").y, 140.0, "flex-end y");
+    close(
+        frame(&column("space-around"), "a").y,
+        35.0,
+        "space-around y",
+    );
+    close(
+        frame(&column("space-evenly"), "a").y,
+        140.0 / 3.0,
+        "space-evenly y",
+    );
+}
+
+#[test]
+fn offsets_and_margins_accept_negatives_percentages_and_auto() {
+    let s = open(
+        json!({"type": "View", "style": {"height": 200}, "children": [
+            view("badge", json!({"position": "absolute", "top": -8, "right": "-10%", "width": 16, "height": 16})),
+            view("auto", json!({"marginLeft": "auto", "width": 16, "height": 16})),
+            view("percent", json!({"marginHorizontal": "10%", "marginTop": -4, "height": 16})),
+        ]}),
+    );
+    close(frame(&s, "badge").y, -8.0, "negative top");
+    close(
+        frame(&s, "badge").x,
+        390.0 + 39.0 - 16.0,
+        "negative percent right",
+    );
+    close(frame(&s, "auto").x, 374.0, "auto margin pushes right");
+    close(frame(&s, "percent").x, 39.0, "percent margin");
+    close(frame(&s, "percent").y, 12.0, "negative margin overlaps");
+}
+
+#[test]
+fn aspect_ratio_accepts_react_natives_string_forms() {
+    for (ratio, height) in [
+        (json!(2), 80.0),
+        (json!("16/9"), 90.0),
+        (json!("16 / 9"), 90.0),
+        (json!("2"), 80.0),
+    ] {
+        let s = open(
+            json!({"type": "View", "children": [view("a", json!({"width": 160, "aspectRatio": ratio}))]}),
+        );
+        close(frame(&s, "a").h, height, &format!("aspectRatio {ratio}"));
+    }
+}
+
+#[test]
+fn a_text_field_shows_its_spec_value_until_the_user_types() {
+    let mut s = open(json!({"type": "View", "children": [
+        {"type": "TextInput", "testID": "f", "name": "f", "text": "hello"},
+    ]}));
+    let shown = |s: &Session| match &s
+        .surface
+        .nodes
+        .iter()
+        .find(|n| n.test_id == "f")
+        .unwrap()
+        .widget
+    {
+        Widget::TextField { value, .. } => value.clone(),
+        other => panic!("not a field: {other:?}"),
+    };
+    assert_eq!(shown(&s), "hello");
+    s.act_json(
+        &json!({"type": "type", "query": {"testID": "f"}, "text": "bye"}),
+        true,
+    );
+    assert_eq!(shown(&s), "bye");
+    let field = s.surface.nodes.iter().find(|n| n.test_id == "f").unwrap();
+    assert_eq!(
+        field.a11y_label(),
+        "bye",
+        "the accessible name follows the value"
+    );
+}
+
+#[test]
+fn padded_text_that_wraps_fits_inside_its_frame() {
+    let tab = |id: &str, text: &str| json!({"type": "Text", "testID": id, "text": text, "style": {"flex": 1, "padding": 8, "color": "#ff0000"}});
+    let s = open(
+        json!({"type": "View", "style": {"flexDirection": "row", "padding": 12, "gap": 8},
+        "children": [tab("a", "All"), tab("b", "Opening hours now"), tab("c", "Done")]}),
+    );
+    let b = frame(&s, "b");
+    let lowest = red_ink(&s)
+        .into_iter()
+        .filter(|(x, _)| *x >= b.x && *x <= b.x + b.w)
+        .map(|(_, y)| y)
+        .fold(0.0, f32::max);
+    assert!(lowest > b.y + 25.0, "the label wraps to a second line");
+    assert!(
+        lowest <= b.y + b.h - 7.0,
+        "text ends at {lowest}, frame at {}",
+        b.y + b.h
+    );
+}
+
+#[test]
+fn a_caption_that_paints_on_one_line_gets_a_one_line_button() {
+    let s = open(json!({"type": "View", "children": [
+        {"type": "Button", "testID": "back", "text": "Back", "style": {"width": 72}},
+    ]}));
+    close(frame(&s, "back").h, 44.0, "button height");
+}
+
+#[test]
+fn a_row_scrolled_out_of_view_paints_nothing() {
+    let s = open(json!({"type": "View", "children": [
+        {"type": "ScrollView", "style": {"height": 100}, "children": [
+            view("shown", json!({"height": 150})),
+            view("hidden", json!({"height": 20, "backgroundColor": "#ff0000"})),
+        ]},
+    ]}));
+    let red = surface_core::Color::rgb(255, 0, 0);
+    assert!(surface_core::collect_stamps(&s.surface, 1.0)
+        .iter()
+        .all(|stamp| stamp.color != red));
+}

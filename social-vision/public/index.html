@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Surface · Vision agents</title>
+<link rel="stylesheet" href="/style.css"><link rel="icon" href="data:,">
+</head>
+<body>
+<header>
+<button id="personal" title="Workspace settings"><i class="logo"></i><span class="divider">/</span>Personal <i data-icon="down"></i></button>
+<div class="tabs">
+<button id="home" aria-pressed="true"><i data-icon="home"></i>Home</button>
+<button id="drafts"><i data-icon="file"></i>Drafts</button>
+<button id="captures"><i data-icon="video"></i>Captures</button>
+<button id="simulators"><i data-icon="phone"></i>Screens</button>
+<a id="phones" href="/phones"><i data-icon="phone"></i>Phones</a>
+<button id="settings"><i data-icon="gear"></i>Settings</button>
+</div>
+<div class="tools">
+<button id="filter" title="Filter screens" aria-label="Filter screens"><i data-icon="filter"></i></button>
+<button id="left" aria-label="Toggle agents" title="Toggle agents"><i data-icon="left"></i></button>
+<button id="right" aria-label="Toggle inspector" title="Toggle inspector"><i data-icon="right"></i></button>
+</div>
+</header>
+<main>
+<aside id="sidebar">
+<label class="search"><i data-icon="search"></i><input id="search" type="search" placeholder="Search" aria-label="Search agents and screens"></label>
+<button id="overview"><i data-icon="grid"></i>Overview <span id="total"></span></button>
+<div id="results" hidden></div>
+<div id="groups">
+<details open><summary>Agents <span id="agentCount"></span><i data-icon="down"></i></summary>
+<nav aria-label="Vision agents" id="agents"></nav>
+<button id="add"><i data-icon="plus"></i> New agent</button></details>
+<details open><summary>Platforms <span>4</span><i data-icon="down"></i></summary><div id="platforms"></div></details>
+<details open><summary><b id="groupName"></b><span id="groupCount"></span><i data-icon="down"></i></summary><div id="frames"></div></details>
+</div>
+</aside>
+<section id="stage" aria-label="Screen canvas" tabindex="0">
+<div id="world"></div>
+<div class="dock">
+<button id="minus" title="Zoom out" aria-label="Zoom out">−</button><button id="scale" title="Reset zoom">100%</button><button id="plus" title="Zoom in" aria-label="Zoom in">+</button>
+<button id="fit" title="Fit all screens" aria-label="Fit all screens"><i data-icon="fit"></i></button>
+<button id="locate" title="Focus selected screen" aria-label="Focus selected screen"><i data-icon="target"></i></button>
+</div>
+<div id="hint">Scroll to zoom · Drag to pan</div>
+</section>
+<aside id="inspector">
+<div class="tabs">
+<button id="design" aria-pressed="true">Design</button><button id="comments">Comments <span id="commentCount"></span></button>
+</div>
+<div id="empty" hidden>Select a frame or agent</div>
+<div id="inspection">
+<div class="line head"><h2 id="title"></h2><button id="focus" title="Focus screen" aria-label="Focus screen"><i data-icon="fit"></i></button></div>
+<div id="commentPanel" hidden>
+<div id="notes"></div><form id="noteForm"><textarea id="note" placeholder="Leave a note on this screen…" maxlength="1500" required rows="3" aria-label="New comment"></textarea><button class="primary">Add comment</button></form>
+</div>
+<div id="designPanel">
+<div class="block"><div class="line"><strong>Agent</strong><button id="findAgent" aria-label="Locate agent" title="Locate agent"><i data-icon="target"></i></button></div>
+<div class="line"><span id="agentName"></span><span id="count"></span></div></div>
+<div class="block meta">
+<dl><dt>Project</dt><dd id="project"></dd><dt>Device</dt><dd id="device"></dd><dt>App</dt><dd id="network"></dd><dt>Mode</dt><dd id="sourceMode"></dd></dl>
+<div id="summary"></div>
+<div class="actions" id="intro"><button id="share"><i data-icon="screen"></i> Share tab</button><button id="upload"><i data-icon="upload"></i> Open file</button></div>
+<input id="file" type="file" accept="image/*,video/*" multiple hidden>
+<button id="stop" hidden>Stop sharing</button><button id="clear" hidden>Remove source</button>
+<label id="watchLabel" hidden><input type="checkbox" id="watch"> Watch for new views</label>
+</div>
+<div class="block">
+<div class="modes"><button data-mode="original">Caption</button><button data-mode="reply">Reply</button><button data-mode="review">Critique</button></div>
+<textarea id="brief" aria-label="Creative brief" maxlength="400" rows="2" placeholder="Add a brief or language…"></textarea>
+<div class="actions"><button id="run" class="primary">Run agent</button><button id="all" title="Use this source and brief for all four platforms">Run all four</button></div>
+<p id="message" role="status"></p>
+</div>
+<div class="block" id="output" hidden>
+<div class="line"><strong>Draft</strong><div id="paging" hidden><button id="prev" aria-label="Previous draft">←</button><span id="page"></span><button id="next" aria-label="Next draft">→</button></div></div>
+<textarea id="draft" rows="5" aria-label="Edit draft" disabled></textarea>
+<div class="line"><span id="chars"></span><button id="copy">Copy draft</button></div>
+</div>
+<details id="evidencePanel" hidden><summary id="evidenceTitle">Visual evidence</summary><div id="evidence"></div></details>
+<button id="export" hidden>Export drafts ↓</button>
+</div></div>
+<div id="health" role="status">Checking local model</div>
+</aside>
+</main>
+<dialog id="modal"><div class="line"><h2 id="modalTitle"></h2><button id="close" aria-label="Close">✕</button></div><div id="contents"></div></dialog>
+<script type="module" src="/app.mjs"></script>
+</body></html>

@@ -1,0 +1,104 @@
+{
+  "name": "CondoDesk",
+  "entry": "tickets",
+  "seed": {
+    "tickets": [
+      {"id": "t1", "title": "Lobby leak", "body": "Water by the mailboxes"},
+      {"id": "t2", "title": "Elevator noise", "body": "Grinding on floor four"},
+      {"id": "t3", "title": "Gym door", "body": "Latch sticks after 9"}
+    ],
+    "messages": [
+      {"from": "desk", "text": "Building desk is here"}
+    ]
+  },
+  "screens": {
+    "tickets": {
+      "chrome": {"title": "Tickets"},
+      "body": {
+        "type": "View",
+        "style": {"flex": 1, "gap": 8},
+        "children": [
+          {
+            "type": "View",
+            "style": {"flexDirection": "row", "gap": 8, "padding": 12},
+            "children": [
+              {"type": "Button", "label": "New request", "testID": "nav-form", "style": {"borderRadius": 10, "flex": 1}, "onPress": {"go": "form"}},
+              {"type": "Button", "label": "Desk chat", "testID": "nav-chat", "style": {"borderRadius": 10, "flex": 1}, "onPress": {"go": "chat"}}
+            ]
+          },
+          {
+            "type": "ScrollView",
+            "testID": "ticket-list",
+            "style": {"flex": 1, "padding": 12, "gap": 8},
+            "children": [
+              {
+                "type": "Button",
+                "repeatFrom": "tickets",
+                "label": "{{title}}",
+                "testID": "ticket-{{id}}",
+                "style": {"height": 56, "borderRadius": 12, "borderWidth": 1, "borderColor": "#e1e4ea", "backgroundColor": "#ffffff", "color": "#181b22"},
+                "onPress": {"go": "ticket", "param": "{{id}}"}
+              }
+            ]
+          }
+        ]
+      }
+    },
+    "ticket": {
+      "chrome": {"title": "Ticket", "back": true},
+      "body": {
+        "type": "View",
+        "style": {"padding": 16, "gap": 12},
+        "children": [
+          {"type": "Text", "text": "{{ticket.title}}", "testID": "ticket-title", "style": {"fontSize": 22, "fontWeight": "bold"}},
+          {"type": "Text", "text": "{{ticket.body}}", "testID": "ticket-body"}
+        ]
+      }
+    },
+    "form": {
+      "chrome": {"title": "New request", "back": true},
+      "body": {
+        "type": "View",
+        "style": {"padding": 16, "gap": 12},
+        "children": [
+          {"type": "Text", "text": "Unit"},
+          {"type": "TextInput", "name": "unit", "testID": "field-unit", "style": {"borderRadius": 10, "borderColor": "#d9dce3"}, "placeholder": "Unit number"},
+          {"type": "Text", "text": "Summary"},
+          {"type": "TextInput", "name": "summary", "testID": "field-summary", "style": {"borderRadius": 10, "borderColor": "#d9dce3"}, "placeholder": "What happened"},
+          {"type": "Text", "text": "{{error}}", "testID": "form-error"},
+          {"type": "Button", "label": "Submit", "testID": "submit", "style": {"borderRadius": 10}, "onPress": {"submit": ["unit", "summary"], "go": "sent"}}
+        ]
+      }
+    },
+    "sent": {
+      "chrome": {"title": "Sent", "back": true},
+      "body": {
+        "type": "View",
+        "style": {"padding": 16, "gap": 8},
+        "children": [
+          {"type": "Text", "text": "Request sent", "testID": "sent-title", "style": {"fontSize": 22, "fontWeight": "bold"}},
+          {"type": "Text", "text": "{{last.summary}}", "testID": "sent-summary"}
+        ]
+      }
+    },
+    "chat": {
+      "chrome": {"title": "Desk", "back": true},
+      "body": {
+        "type": "View",
+        "style": {"flex": 1, "padding": 12, "gap": 8},
+        "children": [
+          {
+            "type": "ScrollView",
+            "testID": "chat-list",
+            "style": {"flex": 1, "gap": 6},
+            "children": [
+              {"type": "Text", "repeatFrom": "messages", "text": "{{from}}: {{text}}", "style": {"padding": 10, "borderRadius": 12, "backgroundColor": "#eef1f6"}}
+            ]
+          },
+          {"type": "TextInput", "name": "draft", "testID": "field-draft", "style": {"borderRadius": 10, "borderColor": "#d9dce3"}, "placeholder": "Message"},
+          {"type": "Button", "label": "Send", "testID": "send", "style": {"borderRadius": 10}, "onPress": {"send": "draft"}}
+        ]
+      }
+    }
+  }
+}

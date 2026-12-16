@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Surface · Phones</title>
+<link rel="stylesheet" href="/style.css"><link rel="icon" href="data:,">
+</head>
+<body class="wall">
+<header><a href="/">← Screens</a><h1>Phones</h1><span id="state">Looking for phones…</span></header>
+<main>
+<section id="grid" aria-label="Connected phones"></section>
+<aside id="panel" hidden>
+<input id="name" maxlength="60" aria-label="Phone name" placeholder="Name this phone, e.g. Client A · Instagram">
+<img id="live" alt="Live phone screen. Click to tap, drag to swipe." draggable="false">
+<div class="keys"><button data-key="back">Back</button><button data-key="home">Home</button><button data-key="recents">Recents</button><button data-key="enter">Enter</button></div>
+<form class="send" id="typeForm"><input id="typed" maxlength="500" placeholder="Type into the focused field" aria-label="Text to type" required><button>Send</button></form>
+<textarea id="goal" rows="3" maxlength="400" placeholder="Goal for the agent, e.g. Open YouTube Studio and read me the latest comments" aria-label="Agent goal"></textarea>
+<div class="send"><button id="go">Run agent</button><span id="limit"></span></div>
+<ol id="steps" aria-live="polite"></ol>
+</aside>
+</main>
+<script type="module" src="/wall.mjs"></script>
+</body>
+</html>

@@ -1,0 +1,372 @@
+//! What an app shows, read from the phone's accessibility tree
+//! (`uiautomator dump`). Frames are in the phone's own pixels.
+
+use serde_json::{json, Value};
+
+#[derive(Clone, Debug, Default)]
+pub struct Layer {
+    pub id: usize,
+    pub parent: Option<usize>,
+    pub class: String,
+    pub text: String,
+    pub description: String,
+    pub hint: String,
+    pub resource: String,
+    pub package: String,
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+    pub clickable: bool,
+    pub scrollable: bool,
+    pub enabled: bool,
+    pub focused: bool,
+    pub checked: bool,
+    pub password: bool,
+    pub children: Vec<usize>,
+}
+
+impl Layer {
+    pub fn role(&self) -> &'static str {
+        let class = self.class.rsplit('.').next().unwrap_or("");
+        match class {
+            _ if class.contains("EditText") => "textbox",
+            _ if class.contains("CheckBox")
+                || class.contains("Switch")
+                || class.contains("RadioButton") =>
+            {
+                "checkbox"
+            }
+            _ if class.contains("Button") => "button",
+            _ if self.scrollable => "scrollview",
+            _ if class.contains("Image") => "image",
+            _ if class.contains("TextView") => "text",
+            _ => "view",
+        }
+    }
+
+    pub fn label(&self) -> &str {
+        [&self.text, &self.description, &self.hint]
+            .into_iter()
+            .find(|text| !text.is_empty())
+            .map_or("", |text| text)
+    }
+
+    /// `send` for `org.example:id/send`.
+    pub fn short_id(&self) -> &str {
+        self.resource.rsplit('/').next().unwrap_or("")
+    }
+
+    pub fn center(&self) -> (f32, f32) {
+        (self.x + self.w * 0.5, self.y + self.h * 0.5)
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Query {
+    pub test_id: String,
+    pub role: String,
+    pub label: String,
+    pub contains: String,
+}
+
+impl Query {
+    pub fn read(value: Option<&Value>) -> Self {
+        let get = |name: &str| {
+            value
+                .and_then(|v| v.get(name))
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string()
+        };
+        Self {
+            test_id: get("testID"),
+            role: get("role"),
+            label: get("label"),
+            contains: get("contains"),
+        }
+    }
+
+    pub fn is_set(&self) -> bool {
+        [&self.test_id, &self.role, &self.label, &self.contains]
+            .iter()
+            .any(|text| !text.is_empty())
+    }
+
+    fn matches(&self, layer: &Layer) -> bool {
+        (self.test_id.is_empty()
+            || layer.resource == self.test_id
+            || layer.short_id() == self.test_id)
+            && (self.role.is_empty() || layer.role() == self.role)
+            && (self.label.is_empty()
+                || layer.text == self.label
+                || layer.description == self.label)
+            && (self.contains.is_empty()
+                || layer.text.contains(&self.contains)
+                || layer.description.contains(&self.contains))
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Layers {
+    pub all: Vec<Layer>,
+}
+
+impl Layers {
+    pub fn parse(dump: &str) -> Result<Self, String> {
+        let (Some(start), Some(end)) = (dump.find('<'), dump.rfind('>')) else {
+            return Err(dump
+                .trim()
+                .lines()
+                .next()
+                .unwrap_or("the phone sent no layers")
+                .to_string());
+        };
+        let doc = roxmltree::Document::parse(&dump[start..=end])
+            .map_err(|err| format!("unreadable layers: {err}"))?;
+        let mut layers = Self::default();
+        for node in doc
+            .root_element()
+            .children()
+            .filter(|node| node.has_tag_name("node"))
+        {
+            layers.add(node, None);
+        }
+        Ok(layers)
+    }
+
+    fn add(&mut self, node: roxmltree::Node, parent: Option<usize>) {
+        let get = |name: &str| node.attribute(name).unwrap_or("").to_string();
+        let is = |name: &str| node.attribute(name) == Some("true");
+        let [x0, y0, x1, y1] = bounds(&get("bounds"));
+        let id = self.all.len();
+        let password = is("password");
+        self.all.push(Layer {
+            id,
+            parent,
+            class: get("class"),
+            text: if password { String::new() } else { get("text") },
+            description: get("content-desc"),
+            hint: get("hint"),
+            resource: get("resource-id"),
+            package: get("package"),
+            x: x0,
+            y: y0,
+            w: (x1 - x0).max(0.0),
+            h: (y1 - y0).max(0.0),
+            clickable: is("clickable"),
+            scrollable: is("scrollable"),
+            enabled: is("enabled"),
+            focused: is("focused"),
+            checked: is("checked"),
+            password,
+            children: Vec::new(),
+        });
+        if let Some(parent) = parent {
+            self.all[parent].children.push(id);
+        }
+        for child in node.children().filter(|child| child.has_tag_name("node")) {
+            self.add(child, Some(id));
+        }
+    }
+
+    pub fn find(&self, query: &Query) -> Option<&Layer> {
+        self.all
+            .iter()
+            .find(|layer| layer.w > 0.0 && layer.h > 0.0 && query.matches(layer))
+    }
+
+    /// The innermost layer at a point.
+    pub fn at(&self, x: f32, y: f32) -> Option<&Layer> {
+        let inside = |layer: &&Layer| {
+            x >= layer.x && y >= layer.y && x < layer.x + layer.w && y < layer.y + layer.h
+        };
+        self.all
+            .iter()
+            .filter(inside)
+            .min_by(|a, b| (a.w * a.h).total_cmp(&(b.w * b.h)))
+    }
+
+    /// A short name for a person to read. Never what was typed into a field.
+    pub fn name(&self, layer: &Layer) -> String {
+        if layer.role() == "textbox" {
+            let name = [
+                layer.hint.as_str(),
+                layer.description.as_str(),
+                layer.short_id(),
+            ];
+            return short(
+                name.into_iter()
+                    .find(|text| !text.is_empty())
+                    .unwrap_or("the text field"),
+            );
+        }
+        // A box that only holds others is named by its id or kind, not by the
+        // first text inside, or a whole screen would share one name.
+        if layer.label().is_empty() && !layer.clickable && !layer.children.is_empty() {
+            let kind = layer.class.rsplit('.').next().unwrap_or("");
+            return short(
+                [layer.short_id(), kind, "view"]
+                    .into_iter()
+                    .find(|text| !text.is_empty())
+                    .unwrap_or("view"),
+            );
+        }
+        let mut queue = vec![layer.id];
+        while let Some(id) = queue.pop() {
+            if !self.all[id].label().is_empty() && self.all[id].role() != "textbox" {
+                return short(self.all[id].label());
+            }
+            queue.extend(self.all[id].children.iter().rev());
+        }
+        short(if layer.short_id().is_empty() {
+            layer.role()
+        } else {
+            layer.short_id()
+        })
+    }
+
+    /// What an agent can act on or read, one short line each: a whole screen in
+    /// a fraction of the size of every layer. The layers are in the same order.
+    pub fn targets(&self) -> (Vec<&Layer>, String) {
+        let mut found: Vec<(&Layer, String)> = Vec::new();
+        let mut inside: Vec<Option<usize>> = vec![None; self.all.len()];
+        for layer in &self.all {
+            // The nearest listed box around it.
+            let around = layer.parent.and_then(|parent| inside[parent]);
+            inside[layer.id] = around;
+            let field = layer.role() == "textbox";
+            let acts = layer.clickable || field || layer.role() == "checkbox";
+            if layer.w < 8.0 || layer.h < 8.0 || !(acts || !layer.label().is_empty()) {
+                continue;
+            }
+            let name = self.name(layer);
+            // Text in a button is already the button's name.
+            if !acts && around.is_some_and(|around| found[around].1.contains(&name)) {
+                continue;
+            }
+            inside[layer.id] = Some(found.len());
+            found.push((layer, name));
+        }
+        let line = |(index, (layer, name)): (usize, &(&Layer, String))| {
+            let (x, y) = layer.center();
+            let mut line = format!(
+                "{} {} \"{}\" at {x:.0},{y:.0}",
+                index + 1,
+                if layer.clickable && layer.role() == "view" {
+                    "button"
+                } else {
+                    layer.role()
+                },
+                name.replace('"', "'")
+            );
+            for (is, word) in [
+                (layer.checked, " on"),
+                (layer.focused, " focused"),
+                (!layer.enabled, " disabled"),
+            ] {
+                if is {
+                    line += word;
+                }
+            }
+            line
+        };
+        let text: Vec<String> = found.iter().enumerate().map(line).collect();
+        (
+            found.into_iter().map(|(layer, _)| layer).collect(),
+            text.join("\n"),
+        )
+    }
+
+    pub fn json(&self) -> Value {
+        let layer = |layer: &Layer| {
+            json!({
+                "id": layer.id, "parent": layer.parent, "role": layer.role(), "name": self.name(layer),
+                "label": layer.label(), "testID": layer.short_id(), "class": layer.class,
+                "frame": {"x": layer.x, "y": layer.y, "w": layer.w, "h": layer.h},
+                "clickable": layer.clickable, "scrollable": layer.scrollable, "enabled": layer.enabled,
+                "focused": layer.focused, "checked": layer.checked, "password": layer.password,
+            })
+        };
+        Value::Array(self.all.iter().map(layer).collect())
+    }
+}
+
+fn short(text: &str) -> String {
+    let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if line.chars().count() <= 48 {
+        return line;
+    }
+    line.chars()
+        .take(47)
+        .collect::<String>()
+        .trim_end()
+        .to_string()
+        + "…"
+}
+
+/// `[0,66][1080,2400]`
+fn bounds(text: &str) -> [f32; 4] {
+    let mut out = [0.0; 4];
+    let numbers = text
+        .split(['[', ']', ','])
+        .filter_map(|part| part.parse().ok());
+    out.iter_mut()
+        .zip(numbers)
+        .for_each(|(slot, number)| *slot = number);
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const DUMP: &str = r#"<?xml version='1.0' encoding='UTF-8' standalone='yes' ?><hierarchy rotation="0"><node text="" resource-id="" class="android.widget.FrameLayout" package="org.chat" content-desc="" clickable="false" enabled="true" bounds="[0,0][1080,2400]"><node text="" resource-id="org.chat:id/row" class="android.view.ViewGroup" content-desc="" clickable="true" enabled="true" bounds="[0,200][1080,400]"><node text="Priya &amp; Sam" resource-id="" class="android.widget.TextView" content-desc="" clickable="false" enabled="true" bounds="[200,220][700,280]" /></node><node text="my secret" resource-id="org.chat:id/code" class="android.widget.EditText" content-desc="" password="true" clickable="true" enabled="true" focused="true" bounds="[0,2200][900,2400]" /></node></hierarchy>UI hierchary dumped to: /dev/tty"#;
+
+    #[test]
+    fn a_dump_becomes_layers_that_can_be_found() {
+        let layers = Layers::parse(DUMP).unwrap();
+        assert_eq!(layers.all.len(), 4);
+        let query = |value: Value| {
+            layers
+                .find(&Query::read(Some(&value)))
+                .map(|layer| layer.id)
+        };
+        assert_eq!(query(json!({"contains": "Priya"})), Some(2));
+        assert_eq!(query(json!({"testID": "row"})), Some(1));
+        assert_eq!(
+            query(json!({"testID": "org.chat:id/code", "role": "textbox"})),
+            Some(3)
+        );
+        assert_eq!(query(json!({"label": "Priya"})), None);
+        assert_eq!(layers.all[2].center(), (450.0, 250.0));
+        assert_eq!(layers.at(450.0, 250.0).unwrap().id, 2);
+        assert_eq!(layers.at(20.0, 300.0).unwrap().id, 1);
+    }
+
+    #[test]
+    fn a_row_is_named_by_its_text_and_a_field_never_shows_its_value() {
+        let layers = Layers::parse(DUMP).unwrap();
+        assert_eq!(layers.name(&layers.all[1]), "Priya & Sam");
+        assert_eq!(layers.name(&layers.all[3]), "code");
+        assert_eq!(layers.name(&layers.all[0]), "FrameLayout");
+        assert!(!layers.json().to_string().contains("secret"));
+    }
+
+    #[test]
+    fn an_agent_gets_a_short_numbered_list() {
+        let layers = Layers::parse(DUMP).unwrap();
+        let (targets, text) = layers.targets();
+        assert_eq!(
+            text,
+            "1 button \"Priya & Sam\" at 540,300\n2 textbox \"code\" at 450,2300 focused"
+        );
+        assert_eq!(targets[1].id, 3);
+    }
+
+    #[test]
+    fn a_dump_that_failed_says_why() {
+        let err = Layers::parse("ERROR: could not get idle state.\n").unwrap_err();
+        assert!(err.contains("idle state"), "{err}");
+    }
+}

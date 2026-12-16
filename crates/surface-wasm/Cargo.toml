@@ -1,0 +1,12 @@
+[package]
+name = "surface-wasm"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "WASM replay of the local simulator's draw stamps"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+surface-core = { path = "../surface-core" }

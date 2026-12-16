@@ -1,0 +1,318 @@
+//! Element-tree package. JSON is the IR. JSX and a SwiftUI subset lower into it.
+//! A Kotlin file does not run here: it becomes a named stub so the missing
+//! parser shows up in the session log.
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
+
+use crate::syntax::{parse_jsx, parse_swiftui};
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct AppSpec {
+    pub name: String,
+    pub entry: String,
+    #[serde(default)]
+    pub screens: Map<String, Value>,
+    #[serde(default)]
+    pub seed: Value,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct ScreenSpec {
+    #[serde(default)]
+    pub chrome: Option<ChromeSpec>,
+    pub body: NodeSpec,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct ChromeSpec {
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub back: bool,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct NodeSpec {
+    #[serde(rename = "type", default)]
+    pub kind: String,
+    #[serde(default)]
+    pub style: StyleSpec,
+    /// Resting `Pressable` style is `style`. This is the `pressed ?` branch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pressed_style: Option<StyleSpec>,
+    #[serde(default)]
+    pub text: String,
+    #[serde(default)]
+    pub label: String,
+    #[serde(default, alias = "testID")]
+    pub test_id: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub placeholder: String,
+    #[serde(default)]
+    pub src: String,
+    #[serde(default, alias = "repeatFrom")]
+    pub repeat_from: String,
+    #[serde(default, alias = "onPress")]
+    pub on_press: Option<PressSpec>,
+    #[serde(default)]
+    pub children: Vec<NodeSpec>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct PressSpec {
+    #[serde(default)]
+    pub go: String,
+    #[serde(default)]
+    pub param: String,
+    #[serde(default)]
+    pub back: bool,
+    #[serde(default)]
+    pub submit: Vec<String>,
+    #[serde(default)]
+    pub send: String,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct StyleSpec {
+    #[serde(default, alias = "flexDirection")]
+    pub flex_direction: Option<String>,
+    #[serde(default)]
+    pub flex: Option<f32>,
+    #[serde(default)]
+    pub padding: Option<f32>,
+    #[serde(
+        default,
+        alias = "paddingHorizontal",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub padding_horizontal: Option<f32>,
+    #[serde(
+        default,
+        alias = "paddingVertical",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub padding_vertical: Option<f32>,
+    #[serde(default, alias = "paddingTop", skip_serializing_if = "Option::is_none")]
+    pub padding_top: Option<f32>,
+    #[serde(
+        default,
+        alias = "paddingRight",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub padding_right: Option<f32>,
+    #[serde(
+        default,
+        alias = "paddingBottom",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub padding_bottom: Option<f32>,
+    #[serde(
+        default,
+        alias = "paddingLeft",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub padding_left: Option<f32>,
+    #[serde(default)]
+    pub gap: Option<f32>,
+    #[serde(default, alias = "backgroundColor")]
+    pub background_color: Option<String>,
+    #[serde(default)]
+    pub color: Option<String>,
+    #[serde(default, alias = "fontSize")]
+    pub font_size: Option<f32>,
+    #[serde(default)]
+    pub width: Option<Value>,
+    #[serde(default)]
+    pub height: Option<Value>,
+    #[serde(default, alias = "alignItems")]
+    pub align_items: Option<String>,
+    #[serde(default, alias = "alignSelf", skip_serializing_if = "Option::is_none")]
+    pub align_self: Option<String>,
+    #[serde(default, alias = "justifyContent")]
+    pub justify_content: Option<String>,
+    #[serde(default, alias = "flexWrap", skip_serializing_if = "Option::is_none")]
+    pub flex_wrap: Option<String>,
+    #[serde(default, alias = "flexGrow", skip_serializing_if = "Option::is_none")]
+    pub flex_grow: Option<f32>,
+    #[serde(default, alias = "flexShrink", skip_serializing_if = "Option::is_none")]
+    pub flex_shrink: Option<f32>,
+    #[serde(default, alias = "flexBasis", skip_serializing_if = "Option::is_none")]
+    pub flex_basis: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub position: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub top: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub right: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bottom: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub left: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub margin: Option<Value>,
+    #[serde(default, alias = "marginTop", skip_serializing_if = "Option::is_none")]
+    pub margin_top: Option<Value>,
+    #[serde(
+        default,
+        alias = "marginRight",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub margin_right: Option<Value>,
+    #[serde(
+        default,
+        alias = "marginBottom",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub margin_bottom: Option<Value>,
+    #[serde(default, alias = "marginLeft", skip_serializing_if = "Option::is_none")]
+    pub margin_left: Option<Value>,
+    #[serde(
+        default,
+        alias = "marginHorizontal",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub margin_horizontal: Option<Value>,
+    #[serde(
+        default,
+        alias = "marginVertical",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub margin_vertical: Option<Value>,
+    #[serde(
+        default,
+        alias = "aspectRatio",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub aspect_ratio: Option<Value>,
+    #[serde(
+        default,
+        alias = "borderRadius",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub border_radius: Option<f32>,
+    #[serde(
+        default,
+        alias = "borderWidth",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub border_width: Option<f32>,
+    #[serde(
+        default,
+        alias = "borderColor",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub border_color: Option<String>,
+    /// `"bold"` or a weight of 600 and up draws semi-bold; anything else is regular.
+    #[serde(default, alias = "fontWeight", skip_serializing_if = "Option::is_none")]
+    pub font_weight: Option<Value>,
+    #[serde(default, alias = "textAlign", skip_serializing_if = "Option::is_none")]
+    pub text_align: Option<String>,
+}
+
+#[derive(Clone, Debug)]
+pub struct Device {
+    pub name: String,
+    pub width: f32,
+    pub height: f32,
+    pub hz: u32,
+}
+
+pub fn device(name: &str) -> Device {
+    match name {
+        "narrow" => Device {
+            name: "narrow".into(),
+            width: 320.0,
+            height: 568.0,
+            hz: 60,
+        },
+        "tablet" => Device {
+            name: "tablet".into(),
+            width: 768.0,
+            height: 1024.0,
+            hz: 60,
+        },
+        "phone120" => Device {
+            name: "phone120".into(),
+            width: 390.0,
+            height: 844.0,
+            hz: 120,
+        },
+        _ => Device {
+            name: "phone".into(),
+            width: 390.0,
+            height: 844.0,
+            hz: 60,
+        },
+    }
+}
+
+pub fn load_app_json(text: &str) -> Result<AppSpec, String> {
+    let value: Value = serde_json::from_str(text).map_err(|err| err.to_string())?;
+    normalize_app(value)
+}
+
+pub fn load_source(filename: &str, text: &str) -> Result<AppSpec, String> {
+    let lower = filename.to_ascii_lowercase();
+    if lower.ends_with(".json") {
+        return load_app_json(text);
+    }
+    if lower.ends_with(".kt") || lower.ends_with(".kts") {
+        let body = NodeSpec {
+            kind: "Compose".into(),
+            label: "Kotlin Compose parser".into(),
+            ..Default::default()
+        };
+        return Ok(single_screen("Compose", body));
+    }
+    let body = if lower.ends_with(".swift") {
+        parse_swiftui(text)?
+    } else {
+        parse_jsx(text)?
+    };
+    Ok(single_screen("Screen", body))
+}
+
+pub fn condo_app() -> AppSpec {
+    load_app_json(include_str!("../../../examples/condo/app.json")).expect("condo app json")
+}
+
+pub fn condo_script() -> Value {
+    serde_json::from_str(include_str!("../../../examples/condo/check-ticket.json"))
+        .expect("condo script")
+}
+
+fn single_screen(name: &str, body: NodeSpec) -> AppSpec {
+    let mut screens = Map::new();
+    screens.insert(
+        name.into(),
+        serde_json::to_value(ScreenSpec { chrome: None, body }).unwrap(),
+    );
+    AppSpec {
+        name: name.into(),
+        entry: name.into(),
+        screens,
+        seed: Value::Object(Map::new()),
+    }
+}
+
+fn normalize_app(value: Value) -> Result<AppSpec, String> {
+    let mut app: AppSpec = serde_json::from_value(value).map_err(|err| err.to_string())?;
+    if app.entry.is_empty() {
+        app.entry = "home".into();
+    }
+    if !app.seed.is_object() {
+        app.seed = Value::Object(Map::new());
+    }
+    Ok(app)
+}
+
+pub fn screen_spec(app: &AppSpec, name: &str) -> Result<ScreenSpec, String> {
+    let raw = app
+        .screens
+        .get(name)
+        .ok_or_else(|| format!("unknown screen {name}"))?;
+    serde_json::from_value(raw.clone()).map_err(|err| err.to_string())
+}

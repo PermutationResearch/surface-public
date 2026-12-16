@@ -1,0 +1,270 @@
+mod http;
+mod phone_command;
+mod phones;
+mod server;
+mod world;
+
+use std::env;
+use std::fs;
+use std::io::Write;
+use std::net::{SocketAddr, TcpListener};
+use std::path::{Path, PathBuf};
+use std::process::exit;
+use std::sync::Arc;
+use std::time::Instant;
+
+use serde_json::Value;
+use surface_android::{adb::Adb, sdk::Sdk, Phones};
+use surface_runtime::{condo_app, condo_script, report_json, Session};
+
+use crate::world::World;
+
+fn main() {
+    let mut args: Vec<String> = env::args().skip(1).collect();
+    let command = if args.is_empty() {
+        "serve".into()
+    } else {
+        args.remove(0)
+    };
+    match command.as_str() {
+        "serve" => cmd_serve(&args).unwrap_or_else(fatal),
+        "run" => cmd_run(&args),
+        "chat" => cmd_chat(&args),
+        "bench" => cmd_bench(&args),
+        "phone" => {
+            let store = data_folder().join("phones");
+            let phones = Phones::new(Adb::new(adb_program(&args)), Some(store));
+            println!(
+                "{}",
+                phone_command::run(&phones, &args).unwrap_or_else(fatal)
+            );
+        }
+        _ => {
+            eprintln!("usage: surface serve [--bind 127.0.0.1:8787] [--apps examples] [--adb path/to/adb]");
+            eprintln!("       surface phone list | start | stop | slim | unslim");
+            eprintln!("       surface run [--script examples/condo/check-ticket.json]");
+            eprintln!("       surface chat [--task \"check the lobby ticket\"]");
+            eprintln!("       surface bench [--sessions 1..100000]");
+            exit(2);
+        }
+    }
+}
+
+fn fatal<T>(reason: impl std::fmt::Display) -> T {
+    eprintln!("surface: {reason}");
+    exit(1)
+}
+
+fn access_token(root: &Path) -> Result<String, String> {
+    let path = root.join("access-token");
+    let token = if let Ok(token) = env::var("SURFACE_TOKEN") {
+        token
+    } else if path.exists() {
+        fs::read_to_string(&path)
+            .map_err(|e| e.to_string())?
+            .trim()
+            .to_owned()
+    } else {
+        fs::create_dir_all(root).map_err(|e| e.to_string())?;
+        let token = world::random_id().map_err(|e| e.1)?;
+        let mut options = fs::OpenOptions::new();
+        options.create_new(true).write(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let mut file = options.open(&path).map_err(|e| e.to_string())?;
+        writeln!(file, "{token}").map_err(|e| e.to_string())?;
+        token
+    };
+    if token.len() < 16 || token.len() > 256 || !token.bytes().all(|b| b.is_ascii_graphic()) {
+        return Err("access token must be 16–256 printable ASCII characters without spaces".into());
+    }
+    Ok(token)
+}
+fn cmd_serve(args: &[String]) -> Result<(), String> {
+    let addr = flag(args, "--bind")
+        .unwrap_or_else(|| "127.0.0.1:8787".into())
+        .parse::<SocketAddr>()
+        .map_err(|e| e.to_string())?;
+    if !addr.ip().is_loopback() {
+        return Err("bind must be a loopback address".into());
+    }
+    let listener = TcpListener::bind(addr).map_err(|e| e.to_string())?;
+    let mut world = World::new(data_folder());
+    if let Some(dir) = flag(args, "--apps") {
+        load_apps(&mut world, &dir)?;
+    }
+    let token = access_token(&world.root)?;
+    eprintln!(
+        "surface http://{}/canvas",
+        listener.local_addr().map_err(|e| e.to_string())?
+    );
+    eprintln!(
+        "Phones: http://{}/",
+        listener.local_addr().map_err(|e| e.to_string())?
+    );
+    if env::var_os("SURFACE_TOKEN").is_none() {
+        eprintln!(
+            "Access token file: {}",
+            world.root.join("access-token").display()
+        );
+    }
+    let adb = Adb::new(adb_program(args));
+    let phones = Phones::new(adb, Some(world.root.join("phones")));
+    http::serve(world, phones, listener, token).map_err(|e| e.to_string())
+}
+
+fn data_folder() -> PathBuf {
+    env::var_os("SURFACE_OPTCHAT_DIR").map_or_else(|| "var/optchat".into(), Into::into)
+}
+
+/// The one asked for, else the one in Android's SDK, else whatever is installed.
+fn adb_program(args: &[String]) -> String {
+    flag(args, "--adb")
+        .or_else(|| env::var("SURFACE_ADB").ok())
+        .or_else(|| {
+            let adb = Sdk::find("adb").ok()?.adb()?;
+            Some(adb.to_string_lossy().into_owned())
+        })
+        .unwrap_or_else(|| "adb".into())
+}
+
+fn cmd_run(args: &[String]) {
+    let script = match flag(args, "--script") {
+        Some(path) => read_script(&path),
+        None if args.iter().any(|s| s == "--script") => fatal("--script requires a path"),
+        None => condo_script(),
+    };
+    let device = flag(args, "--device").unwrap_or_else(|| "phone".into());
+    let mut session = Session::open(condo_app(), &device).unwrap_or_else(|err| {
+        eprintln!("{err}");
+        exit(1);
+    });
+    let report = session.run_script(&script);
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&report_json(&report)).unwrap()
+    );
+    if !report.ok {
+        exit(1);
+    }
+}
+
+fn cmd_chat(args: &[String]) {
+    let task = flag(args, "--task")
+        .unwrap_or_else(|| "check the lobby ticket and file the heating request".into());
+    let mut session = Session::open(condo_app(), "phone").unwrap_or_else(|err| {
+        eprintln!("{err}");
+        exit(1);
+    });
+    let mut chat = surface_optchat::Chat::new("local", 8);
+    let report =
+        surface_optchat::run_subagent(&mut chat, &mut session, &task).unwrap_or_else(fatal);
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&surface_optchat::view_json(&chat.view())).unwrap()
+    );
+    if !report.ok {
+        exit(1);
+    }
+}
+
+fn cmd_bench(args: &[String]) {
+    let count = match args {
+        [] => 1,
+        [flag, n] if flag == "--sessions" => n
+            .parse::<usize>()
+            .ok()
+            .filter(|n| (1..=100_000).contains(n))
+            .unwrap_or_else(|| fatal("expected 1..100000 sessions")),
+        _ => fatal("expected --sessions 1..100000"),
+    };
+    let start = Instant::now();
+    // One spec for all sessions, as `serve` holds one per loaded app.
+    let app = Arc::new(condo_app());
+    let mut sessions = (0..count)
+        .map(|_| Session::open(app.clone(), "phone").unwrap_or_else(fatal))
+        .collect::<Vec<_>>();
+    let open_ms = start.elapsed().as_secs_f64() * 1000.0 / count as f64;
+    let script = condo_script();
+    for session in &mut sessions {
+        let report = session.run_script(&script);
+        if !report.ok {
+            return fatal(report.detail);
+        }
+    }
+    let after_ms = start.elapsed().as_secs_f64() * 1000.0;
+    println!("sessions {count}");
+    println!("session_open_ms {open_ms:.3}");
+    println!("script_done_ms {after_ms:.3}");
+    if let Some(rss) = vm_rss_kb() {
+        println!("vm_rss_kb {rss}");
+        println!("vm_rss_mb {:.2}", rss as f64 / 1024.0);
+    } else {
+        println!("vm_rss_kb unavailable");
+    }
+    std::hint::black_box(&sessions);
+}
+
+fn load_apps(world: &mut World, dir: &str) -> Result<(), String> {
+    for entry in fs::read_dir(dir).map_err(|e| e.to_string())? {
+        let entry = entry.map_err(|e| e.to_string())?;
+        if !entry.file_type().map_err(|e| e.to_string())?.is_file() {
+            continue;
+        }
+        let path = entry.path();
+        let Some(name) = path.file_stem().and_then(|s| s.to_str()) else {
+            continue;
+        };
+        if !matches!(
+            path.extension().and_then(|s| s.to_str()),
+            Some("json" | "jsx" | "tsx" | "swift" | "kt" | "kts")
+        ) || name == "check-ticket"
+        {
+            continue;
+        }
+        if entry.metadata().map_err(|e| e.to_string())?.len() > 1024 * 1024 {
+            return Err(format!("app too large: {}", path.display()));
+        }
+        let text = fs::read_to_string(&path).map_err(|e| e.to_string())?;
+        match surface_runtime::load_source(&path.to_string_lossy(), &text) {
+            Ok(app) => {
+                world.apps.insert(name.into(), Arc::new(app));
+            }
+            Err(error) => eprintln!("skipped {}: {error}", path.display()),
+        }
+    }
+    Ok(())
+}
+fn read_script(path: &str) -> Value {
+    let text = fs::read_to_string(path).unwrap_or_else(|err| fatal(format!("{path}: {err}")));
+    serde_json::from_str(&text).unwrap_or_else(|err| fatal(format!("{path}: {err}")))
+}
+
+fn flag(args: &[String], name: &str) -> Option<String> {
+    args.iter()
+        .position(|arg| arg == name)
+        .and_then(|index| args.get(index + 1).cloned())
+}
+
+#[cfg(target_os = "macos")]
+fn vm_rss_kb() -> Option<u64> {
+    let out = std::process::Command::new("/bin/ps")
+        .args(["-o", "rss=", "-p", &std::process::id().to_string()])
+        .output()
+        .ok()?;
+    String::from_utf8(out.stdout).ok()?.trim().parse().ok()
+}
+#[cfg(not(target_os = "macos"))]
+fn vm_rss_kb() -> Option<u64> {
+    let text = fs::read_to_string("/proc/self/status").ok()?;
+    for line in text.lines() {
+        let Some(rest) = line.strip_prefix("VmRSS:") else {
+            continue;
+        };
+        return rest.split_whitespace().next()?.parse().ok();
+    }
+    None
+}

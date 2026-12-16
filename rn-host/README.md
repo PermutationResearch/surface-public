@@ -1,0 +1,168 @@
+# surface-rn-host
+
+Render **unmodified React Native screens** into a [Surface](../) spec, by running
+the screen through a custom [`react-reconciler`](https://www.npmjs.com/package/react-reconciler)
+host instead of the native iOS/Android renderer.
+
+React executes for real — hooks, state, `StyleSheet`,
+conditional rendering, `.map()` over data, nested components — and the committed
+host tree is lowered into the `{ name, entry, screens }` AppSpec that Surface's
+`POST /v1/sessions {spec}` already accepts.
+
+## How it fits together
+
+```
+screen.jsx  →  loader.mjs strips the JSX in memory  →  run the module (React executes)
+            →  react-native shim maps <View>/<Text>/… to host tags
+            →  reconciler.mjs captures the host tree
+            →  serialize() → Surface AppSpec JSON → POST /v1/sessions
+```
+
+- `shim/react-native/` — stands in for the `react-native` package. Core
+  components are plain string tags (`View`, `Text`, `Button`, `ScrollView`,
+  `Image`, `TextInput`, `Pressable`, `FlatList`), which Surface's own `build.rs`
+  already maps to widgets. Unknown imports are recorded in `missing` (the
+  API ledger) and rendered as labelled Stubs rather than crashing.
+- `shim/react-native-ble-plx/` — stands in for the Bluetooth library of that name.
+- `src/system.mjs`, `src/bluetooth.mjs` — the simulated phone around a screen:
+  permissions, pop-ups and a Bluetooth radio with fake devices.
+- `src/reconciler.mjs` — the `react-reconciler` HostConfig that builds the tree,
+  plus `serialize()` which converts it to the Surface spec and reports any style
+  keys Surface does not yet understand.
+- `src/loader.mjs` — imports a screen and the local files it uses, transforming
+  the JSX in memory. Needs Node 22.15 or later.
+- `src/render.mjs` — CLI: load, run, serialize, print the AppSpec.
+- `src/session.mjs` — a live screen: press, type, read the current spec, close.
+- `src/server.mjs` — the same over HTTP on 127.0.0.1.
+- `examples/Tickets.jsx` — an ordinary RN screen that knows nothing about Surface.
+- `examples/feed/Feed.jsx` — a photo feed with round avatars, pictures, line icons and
+  a working like button. `scripts/make-icons.mjs` draws its icons.
+
+## Install
+
+`node_modules` is kept off the main disk (which is near full) on the external
+drive, and linked in:
+
+```bash
+# one-time
+B=/Volumes/LaCie/rn-host-build
+mkdir -p "$B" && cp package.json package-lock.json "$B"/
+( cd "$B" && npm ci )
+ln -sfn "$B/node_modules" node_modules
+```
+
+On a machine with disk to spare, a plain `npm ci` here works too.
+
+## Run
+
+```bash
+# print the Surface spec for a screen
+node src/render.mjs examples/Tickets.jsx
+
+# paint it to a PNG with no server; SURFACE_ASSETS is the folder its pictures are in
+node src/render.mjs examples/feed/Feed.jsx > /tmp/feed.json
+SURFACE_ASSETS=$PWD/examples/feed \
+  cargo run -p surface-runtime --example screenshot -- /tmp/feed.json /tmp/feed.png
+
+# or open it in a running Surface (127.0.0.1:8787)
+node src/render.mjs examples/Tickets.jsx > /tmp/app.json
+TOKEN=$(cat ../var/optchat/access-token)
+jq '{spec: .}' /tmp/app.json \
+  | curl -s -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+         --data @- http://127.0.0.1:8787/v1/sessions
+```
+
+To keep a screen running and drive it, start the server and send it events. A
+target is the element's `id` from `interactive`, its `testID` or its visible text.
+
+```bash
+node src/server.mjs   # http://127.0.0.1:8792, serves screens under the current directory
+```
+
+```
+POST   /sessions            {"path": "examples/Tickets.jsx"}
+GET    /sessions/:id
+POST   /sessions/:id/press  {"target": "New request"}
+POST   /sessions/:id/type   {"target": "f0", "text": "leak"}
+GET    /sessions/:id/bluetooth
+POST   /sessions/:id/bluetooth  {"action": "add", ...}
+DELETE /sessions/:id
+```
+
+A handler that throws fails its request. One that fails later, after an `await`,
+is listed in `errors` on the next reads. A bug in a timer is only logged. None of
+them stops the server.
+
+## Bluetooth
+
+A screen that uses `react-native-ble-plx` runs on a simulated radio, with no
+hardware and no real permissions involved. Nothing fails or waits at random, so
+a test gives the same result every time. `examples/HeartRate.jsx` is one to try.
+
+The first use of Bluetooth opens the phone's pop-up, drawn on the screen and
+named in `dialog`. Until you press `Allow` or `Don't Allow`, the app behind it
+takes no input. Create the session with `"os": "ios"` or `"os": "android"` for
+screens that check `Platform.OS`. As Android, the app asks through
+`PermissionsAndroid` instead.
+
+You play the devices, by posting to `/sessions/:id/bluetooth`:
+
+```
+{"action": "add", "device": {"id": "strap", "name": "Strap 7", "services":
+  {"180D": {"2A37": {"properties": ["notify"]}, "2A39": {"properties": ["write"]}}}}}
+{"action": "send", "device": "strap", "service": "180D", "characteristic": "2A37", "value": [0, 72]}
+{"action": "disconnect", "device": "strap"}
+{"action": "remove", "device": "strap"}
+{"action": "power", "on": false}
+```
+
+A device also takes `rssi`, `connectable`, `serviceUUIDs` and `manufacturerData`.
+Properties are `read`, `write`, `writeWithoutResponse`, `notify` and `indicate`;
+without a list, a characteristic has `read`, `write` and `notify`. A `value` is a
+list of bytes or base64. `send` replies with `delivered`, the number of listeners
+it reached. `GET` lists the devices, what the app listens to and what it wrote.
+
+Not simulated: descriptors, `enable()` and `disable()`, bonding, background
+scanning and real radio timing. A call to a missing method is named in the
+session's `missing` list. This tests an app's Bluetooth logic, not whether it
+works with a real device.
+
+`npm test` runs the examples and the behaviour tests.
+
+## What works today
+
+- Real React: hooks, effects, timers, `StyleSheet`, keyed lists, nested
+  components, screens split over several local `.jsx`/`.js` files, and `FlatList`
+  (mapped into a ScrollView, without windowing).
+- Events: `onPress` and `onChangeText` run in the live tree. Disabled buttons and
+  read-only fields refuse input.
+- Layout by [Taffy](https://github.com/DioxusLabs/taffy), set to follow React
+  Native where it differs from CSS: `flexDirection`, `flex`, `flexGrow`,
+  `flexShrink`, `flexBasis`, `flexWrap`, `alignItems`, `alignSelf`,
+  `justifyContent`, `gap`, `padding` and `margin` with their per-side forms,
+  `position` with insets, `width`, `height` and `aspectRatio`.
+- `color`, `backgroundColor`, `fontSize`, `fontWeight` (regular or semi-bold) and
+  `textAlign: "center"`, drawn with the Inter typeface.
+- `borderRadius`, `borderWidth` and `borderColor`, on views and on images.
+- Local pictures: `import photo from "./photo.jpg"`, `require("./photo.png")` or
+  `{ uri: "/full/path.jpg" }`. Surface reads PNG and JPEG files from the folder
+  named by `SURFACE_ASSETS` and scales them to cover the image's box.
+- A `Pressable` around other views is a plain container, as in React Native.
+- The missing-API and dropped-style ledgers, printed to stderr.
+
+## Not done yet
+
+- **Other styles** are dropped and listed in the ledger, including percentage
+  padding, min/max sizes, `lineHeight` and `opacity`. `row-reverse`,
+  `column-reverse` and `wrap-reverse` lay out in normal order.
+- **Overflow:** every view clips its children, so a badge placed partly outside
+  its parent is cut off at the edge.
+- **TypeScript screens** are not supported.
+- **Pictures:** web addresses are not fetched, `resizeMode` is always cover, and
+  `@2x`/`@3x` files are not picked up.
+- **Text fidelity:** Surface draws Inter, not the platform font, and adds 4px
+  around every `Text`, so text sits slightly looser than on a device. A `Text`
+  inside a `Text` takes the outer one's weight and colour.
+- **Unknown *named* imports:** the ledger catches unknown access on the default
+  import; a bare `import { Something } from "react-native"` for an undefined
+  `Something` still fails at transpile. Covering those needs a resolver step.

@@ -1,0 +1,1410 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Surface</title>
+<style>
+  @font-face { font-family: Inter; src: url(/inter-regular.otf); font-weight: 400; font-display: swap; }
+  @font-face { font-family: Inter; src: url(/inter-semibold.otf); font-weight: 600; font-display: swap; }
+  :root {
+    color-scheme: light;
+    --ink: #17181b; --soft: #686b73; --faint: #777b84; --line: #e6e7ea; --panel: #fff; --stage: #f3f4f6;
+    --hover: #f2f3f5; --accent: #2463eb; --tint: #e9f0fe; --live: #16803c; --warn: #b45309;
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; }
+  body { margin: 0; font: 13px/1.4 Inter, system-ui, sans-serif; color: var(--ink); background: var(--panel); display: grid; grid-template: 44px minmax(0, 1fr) / auto minmax(0, 1fr) auto; overflow: hidden; }
+  button, input, textarea { font: inherit; color: inherit; }
+  button { background: none; border: 0; padding: 0; cursor: pointer; text-align: left; }
+  button:disabled { color: var(--faint); cursor: default; }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+  [hidden] { display: none !important; }
+  h1, h2, h3, p { margin: 0; font-size: inherit; }
+  .grow { flex: 1; min-width: 0; }
+  .cut { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .soft { color: var(--soft); }
+
+  header { grid-column: 1 / -1; display: flex; align-items: center; gap: 10px; padding: 0 12px; border-bottom: 1px solid var(--line); }
+  header svg.mark { width: 20px; height: 20px; }
+  header h1 { font-weight: 600; font-size: 14px; margin-right: 10px; }
+  header nav { display: flex; align-self: stretch; gap: 2px; }
+  header nav button { display: flex; align-items: center; gap: 7px; padding: 2px 11px 0; color: var(--soft); font-weight: 500; border-bottom: 2px solid transparent; }
+  header nav button:hover { color: var(--ink); }
+  header nav button[aria-current=page] { color: var(--ink); border-color: var(--ink); }
+  header nav svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linejoin: round; stroke-linecap: round; }
+  .icon { width: 30px; height: 30px; display: grid; place-items: center; border-radius: 7px; }
+  .icon:hover:not(:disabled) { background: var(--hover); }
+  .icon svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+  .icon[aria-pressed=true] { color: var(--accent); background: var(--tint); }
+
+  #left, #stage, #right { grid-row: 2; }
+  #stage { grid-column: 2; }
+  #right { grid-column: 3; }
+  #left { width: 264px; border-right: 1px solid var(--line); display: flex; flex-direction: column; min-height: 0; background: var(--panel); }
+  #right { width: 280px; border-left: 1px solid var(--line); display: flex; flex-direction: column; min-height: 0; background: var(--panel); }
+  .scroll { flex: 1; overflow: auto; min-height: 0; padding-bottom: 12px; scrollbar-width: thin; scrollbar-color: #d4d6db transparent; }
+  .search { margin: 10px 12px 6px; padding: 7px 10px; border: 1px solid var(--line); border-radius: 8px; width: calc(100% - 24px); background: #fff; }
+  .group { display: flex; align-items: center; gap: 6px; width: 100%; padding: 12px 14px 5px; color: var(--soft); font-weight: 500; }
+  .group svg, .row > svg { width: 12px; height: 12px; flex: none; fill: none; stroke: var(--faint); stroke-width: 1.6; }
+  .group[aria-expanded=false] svg { transform: rotate(-90deg); }
+  .more { width: 100%; padding: 6px 14px; color: var(--accent); }
+  .row { display: flex; align-items: center; gap: 10px; width: 100%; padding: 7px 14px; }
+  .row:hover { background: var(--hover); }
+  .row[aria-current=true] { background: var(--tint); }
+  .row b { display: block; font-weight: 500; }
+  .face { width: 30px; height: 30px; border-radius: 50%; color: #fff; display: grid; place-items: center; font-size: 11px; font-weight: 600; flex: none; }
+  .glyph { width: 30px; flex: none; display: grid; place-items: center; color: var(--soft); }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: #c3c6cc; flex: none; }
+  .dot.live { background: var(--live); box-shadow: 0 0 0 3px #16803c26; }
+  .dot.warn { background: var(--warn); }
+  .foot { border-top: 1px solid var(--line); padding: 9px 14px; }
+  a { color: var(--accent); }
+
+  .back { display: flex; align-items: center; gap: 8px; padding: 8px 10px 8px 6px; border-bottom: 1px solid var(--line); }
+  .layer { display: flex; align-items: center; gap: 7px; width: 100%; padding: 5px 12px 5px calc(10px + var(--depth) * 13px); }
+  .layer:hover { background: var(--hover); }
+  .layer[aria-current=true] { background: var(--tint); color: var(--accent); }
+  .layer svg { width: 13px; height: 13px; flex: none; fill: none; stroke: var(--faint); stroke-width: 1.5; }
+
+  #stage { position: relative; overflow: hidden; background: var(--stage); touch-action: none; cursor: default; }
+  #stage.pan { cursor: grabbing; }
+  #world { position: absolute; left: 0; top: 0; transform-origin: 0 0; }
+  .phone { position: absolute; --round: 14px; }
+  .phone.sim .screen { background: #fff; }
+  .phone.sim .screen p { color: var(--soft); }
+  .far .phone .cap, .far .cursor span { display: none; }
+  .app { position: absolute; transform-origin: 0 100%; transform: translateY(calc(-100% - 10px / var(--z))) scale(calc(1 / var(--z))); display: none; gap: 6px; font-weight: 600; white-space: nowrap; }
+  .app span { color: var(--soft); font-weight: 400; }
+  .far .app { display: flex; }
+  .far .cursor svg { width: 13px; height: 13px; }
+  .cap .name { display: flex; gap: 4px; min-width: 0; }
+  .phone .cap { position: absolute; left: 0; bottom: calc(100% + 8px / var(--z)); width: calc(100% * var(--z)); transform: scale(calc(1 / var(--z))); transform-origin: 0 100%; display: flex; align-items: center; gap: 7px; font-weight: 500; }
+  /* Android puts its clock close to the corner, and a rounder one cuts it. */
+  .screen { position: absolute; inset: 0; border-radius: var(--round); overflow: hidden; background: #15171c; box-shadow: 0 14px 36px #1b1f2a2e; }
+  .screen canvas { width: 100%; height: 100%; display: block; }
+  .screen .off { position: absolute; inset: 0; display: grid; place-content: center; justify-items: center; gap: 14px; text-align: center; padding: 30px; background: #15171cf7; color: #fff; font-size: 17px; }
+  .screen .off .button { background: #fff; color: var(--ink); border-color: #fff; font-size: 15px; padding: 9px 18px; }
+  .screen p { position: absolute; inset: 0; display: grid; place-items: center; text-align: center; padding: 30px; color: #b9bdc7; font-size: 17px; }
+  .phone.on .ring { position: absolute; inset: calc(-4px / var(--z)); border: calc(2px / var(--z)) solid var(--accent); border-radius: calc(var(--round) + 4px / var(--z)); pointer-events: none; }
+  .control .phone.on .screen { cursor: crosshair; }
+  .box { position: absolute; pointer-events: none; border: calc(1.5px / var(--z)) solid var(--accent); }
+  .box.hover { border-style: dashed; opacity: .7; }
+  .box i { position: absolute; width: calc(7px / var(--z)); height: calc(7px / var(--z)); background: #fff; border: calc(1.5px / var(--z)) solid var(--accent); transform: translate(-50%, -50%); }
+  .box span { position: absolute; left: 50%; top: calc(100% + 7px / var(--z)); transform: translateX(-50%) scale(calc(1 / var(--z))); transform-origin: 50% 0; background: var(--accent); color: #fff; font-weight: 500; font-size: 12px; padding: 2px 7px; border-radius: 5px; white-space: nowrap; }
+  .cursor { position: absolute; pointer-events: none; transform: scale(calc(1 / var(--z))); transform-origin: 0 0; transition: left .35s cubic-bezier(.2, .8, .2, 1), top .35s cubic-bezier(.2, .8, .2, 1); z-index: 2; }
+  .cursor svg { width: 20px; height: 20px; display: block; filter: drop-shadow(0 1px 2px #0005); }
+  .cursor span { position: absolute; left: 15px; top: 16px; color: #fff; font-weight: 500; font-size: 12px; padding: 3px 8px; border-radius: 6px; white-space: nowrap; }
+  .cursor em { position: absolute; left: -16px; top: -16px; width: 32px; height: 32px; border-radius: 50%; border: 2px solid; opacity: 0; }
+  .cursor.hit em { animation: hit .55s ease-out; }
+  @keyframes hit { from { transform: scale(.2); opacity: .9; } to { transform: scale(1.3); opacity: 0; } }
+  @media (prefers-reduced-motion: reduce) { .cursor { transition: none; } .cursor.hit em { animation: none; } }
+
+  #tools { position: absolute; left: 50%; bottom: 14px; transform: translateX(-50%); display: flex; align-items: center; gap: 2px; padding: 4px; background: #fff; border: 1px solid var(--line); border-radius: 11px; box-shadow: 0 6px 20px #1b1f2a1f; white-space: nowrap; }
+  #tools .text { padding: 6px 10px; border-radius: 7px; font-weight: 500; }
+  #tools .text:hover { background: var(--hover); }
+  #tools .text[aria-pressed=true] { background: var(--ink); color: #fff; }
+  #tools hr { width: 1px; height: 18px; border: 0; background: var(--line); margin: 0 4px; }
+  #percent { min-width: 46px; text-align: center; font-variant-numeric: tabular-nums; }
+  dialog { border: 0; border-radius: 14px; padding: 20px; width: min(340px, 90vw); color: var(--ink); box-shadow: 0 20px 60px #1b1f2a40; }
+  dialog::backdrop { background: #1b1f2a33; }
+  dialog form { display: grid; gap: 14px; }
+  dialog h2 { font-size: 16px; font-weight: 600; }
+  dialog label { display: grid; gap: 5px; color: var(--soft); }
+  dialog label.check { display: flex; gap: 8px; align-items: center; color: var(--ink); }
+  #computer-problem { color: var(--warn); }
+  #computer-problem::first-letter { text-transform: uppercase; }
+  .choice { display: flex; align-items: center; gap: 10px; padding: 6px 0; }
+  .choice small { display: block; color: var(--warn); }
+  dialog select, dialog input[type=number], dialog input[type=text] { font: inherit; color: var(--ink); background: #fff; border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; }
+  #connect { position: absolute; inset: 0; z-index: 3; background: var(--stage); display: grid; place-content: center; padding: 24px; }
+  #connect form { width: min(360px, 80vw); display: grid; gap: 10px; }
+  #connect h2 { font-size: 18px; font-weight: 600; }
+  #connect input { border: 1px solid var(--line); border-radius: 8px; padding: 9px 11px; background: #fff; }
+  #empty { position: absolute; inset: 0; display: grid; place-content: center; padding: 24px; }
+  #empty div { max-width: 400px; display: grid; gap: 10px; }
+  #empty h2 { font-size: 18px; font-weight: 600; }
+  code { font: 12px/1.5 ui-monospace, Consolas, monospace; background: #ebecef; padding: 2px 5px; border-radius: 4px; overflow-wrap: anywhere; }
+  #toast { position: absolute; left: 50%; top: 14px; transform: translateX(-50%); max-width: 80%; background: var(--ink); color: #fff; padding: 8px 13px; border-radius: 8px; }
+
+  .tabs { display: flex; border-bottom: 1px solid var(--line); }
+  .tabs button { flex: 1; text-align: center; padding: 12px 4px 10px; color: var(--soft); border-bottom: 2px solid transparent; margin-bottom: -1px; }
+  .tabs button[aria-selected=true] { color: var(--ink); font-weight: 600; border-color: var(--ink); }
+  .part { padding: 13px 16px; border-bottom: 1px solid var(--line); display: grid; gap: 9px; }
+  .part h3 { font-weight: 600; }
+  .fact { display: grid; grid-template-columns: 78px minmax(0, 1fr); gap: 8px; }
+  .fact span:first-child { color: var(--soft); }
+  .fact span:last-child { text-align: right; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+  .button { border: 1px solid var(--line); border-radius: 8px; padding: 7px 11px; font-weight: 500; text-align: center; }
+  .button:hover:not(:disabled) { background: var(--hover); }
+  .button.main { background: var(--accent); border-color: var(--accent); color: #fff; }
+  .button.main:hover { background: #1d54cc; }
+  .pair { display: flex; gap: 8px; }
+  .pair > * { flex: 1; }
+  textarea { width: 100%; min-height: 76px; resize: vertical; border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; }
+  .note { padding: 12px 16px; border-bottom: 1px solid var(--line); display: grid; gap: 5px; }
+  .note p { white-space: pre-wrap; overflow-wrap: anywhere; }
+  .note.done > p { color: var(--soft); }
+  .chip { justify-self: start; max-width: 100%; background: var(--tint); color: var(--accent); padding: 2px 8px; border-radius: 5px; }
+  .reply { border-left: 2px solid var(--line); padding-left: 9px; }
+  .blank { padding: 18px 16px; color: var(--soft); }
+  .middle { height: 100%; display: grid; place-content: center; text-align: center; padding: 20px; color: var(--soft); }
+  .who { display: flex; align-items: center; gap: 9px; font-weight: 500; }
+  .said { width: 100%; padding: 7px 16px; overflow-wrap: anywhere; white-space: pre-wrap; }
+  button.said { color: var(--accent); }
+  button.said:hover { background: var(--hover); }
+  .step { display: flex; gap: 9px; padding: 8px 16px; align-items: baseline; }
+  .step .dot { transform: translateY(-1px); }
+  @media (max-width: 1100px) {
+    #left { width: 200px; }
+    #right { width: 232px; }
+    #right [role=tab] { padding-left: 4px; padding-right: 4px; white-space: nowrap; }
+  }
+  #stage { container-type: size; }
+  @container (max-width: 420px) {
+    #tools .text { padding: 6px 7px; }
+    #tools hr, #percent { display: none; }
+  }
+  @media (max-width: 860px) {
+    #left, #right { position: fixed; top: 44px; bottom: 0; z-index: 5; box-shadow: 0 10px 30px #1b1f2a33; }
+    #right { right: 0; }
+    #stage { grid-column: 1 / -1; }
+  }
+  @media (max-width: 620px) {
+    header h1, header nav span, #new span, #add-phone span { display: none; }
+    header { gap: 4px; }
+  }
+</style>
+</head>
+<body>
+<header>
+  <svg class="mark" viewBox="0 0 20 20" aria-hidden="true"><rect x="1" y="4" width="11" height="15" rx="3" fill="#17181b"/><rect x="8" y="1" width="11" height="15" rx="3" fill="#2463eb" fill-opacity=".88"/></svg>
+  <h1>Surface</h1>
+  <nav aria-label="Show">
+    <button type="button" data-show="home" aria-label="Home"><svg viewBox="0 0 16 16"><path d="M2.5 7 8 2.5 13.5 7v6.5h-4v-4h-3v4h-4z"/></svg><span>Home</span></button>
+    <button type="button" data-show="phones" aria-label="Phones"><svg viewBox="0 0 16 16"><path d="M4.5 1.5h7v13h-7zM7 12.5h2"/></svg><span>Phones</span></button>
+    <button type="button" data-show="sims" aria-label="Simulators"><svg viewBox="0 0 16 16"><path d="M1.5 3h8v10h-8zM11.5 5h3v8h-3"/></svg><span>Simulators</span></button>
+  </nav>
+  <span class="grow"></span>
+  <button class="button" id="add-phone" type="button" aria-label="Start a phone">+<span> Phone</span></button>
+  <button class="button" id="new" type="button" aria-label="New simulator">+<span> New simulator</span></button>
+  <button class="icon" id="show-left" type="button" aria-label="Phones and layers" aria-pressed="true"><svg viewBox="0 0 18 18"><rect x="2" y="3" width="14" height="12" rx="2"/><path d="M7 3v12"/></svg></button>
+  <button class="icon" id="show-right" type="button" aria-label="Details" aria-pressed="true"><svg viewBox="0 0 18 18"><rect x="2" y="3" width="14" height="12" rx="2"/><path d="M11 3v12"/></svg></button>
+</header>
+
+<aside id="left" aria-label="Phones and layers"></aside>
+
+<main id="stage" aria-label="Phones">
+  <div id="world"></div>
+  <div id="empty" hidden><div>
+    <h2 id="empty-title"></h2>
+    <p class="soft" id="empty-text"></p>
+    <div id="empty-phone"><button class="button main" id="empty-start" type="button">Start a phone</button></div>
+  </div></div>
+  <div id="connect" hidden><form>
+    <h2>Connect to Surface</h2>
+    <label for="token" class="soft">Access token. Surface prints where the file is when it starts, usually <code>var/optchat/access-token</code>.</label>
+    <input id="token" type="password" autocomplete="off" required>
+    <button class="button main">Connect</button>
+    <p id="refused" role="alert"></p>
+  </form></div>
+  <div id="tools" role="toolbar" aria-label="Canvas">
+    <button class="text" id="mode-select" type="button" aria-pressed="true">Select</button>
+    <button class="text" id="mode-control" type="button" aria-pressed="false">Control</button>
+    <span id="keys" hidden style="display:flex">
+      <hr>
+      <button class="icon" data-act="back" type="button" aria-label="Back"><svg viewBox="0 0 18 18"><path d="M11 4 6 9l5 5"/></svg></button>
+      <button class="icon" data-act="home" type="button" aria-label="Home"><svg viewBox="0 0 18 18"><circle cx="9" cy="9" r="5"/></svg></button>
+      <button class="icon" data-act="recents" type="button" aria-label="Recent apps"><svg viewBox="0 0 18 18"><rect x="4.5" y="4.5" width="9" height="9" rx="1"/></svg></button>
+    </span>
+    <hr>
+    <button class="icon" id="out" type="button" aria-label="Zoom out"><svg viewBox="0 0 18 18"><path d="M4 9h10"/></svg></button>
+    <span id="percent"></span>
+    <button class="icon" id="in" type="button" aria-label="Zoom in"><svg viewBox="0 0 18 18"><path d="M4 9h10M9 4v10"/></svg></button>
+    <button class="text" id="fit" type="button">Fit</button>
+  </div>
+  <div id="toast" role="status" hidden></div>
+</main>
+
+<dialog id="make" aria-labelledby="make-title"><form method="dialog">
+  <h2 id="make-title">New simulator</h2>
+  <label>App<select id="make-app"></select></label>
+  <label>Screen<select id="make-size">
+    <option value="phone">Phone, 390 × 844</option>
+    <option value="phone120">Phone at 120 Hz, 390 × 844</option>
+    <option value="narrow">Small phone, 320 × 568</option>
+    <option value="tablet">Tablet, 768 × 1024</option>
+  </select></label>
+  <label>How many<input id="make-count" type="number" min="1" max="200" value="1" required></label>
+  <label class="check" id="make-run"><input type="checkbox" id="make-example">Let an agent run the app's example</label>
+  <div class="pair"><button class="button" value="cancel" formnovalidate>Cancel</button><button class="button main" value="open">Open</button></div>
+</form></dialog>
+
+<dialog id="computer" aria-labelledby="computer-title"><form method="dialog">
+  <h2 id="computer-title">Phones on this computer</h2>
+  <p class="soft" id="computer-memory"></p>
+  <div id="computer-list"></div>
+  <label>New phone<input id="computer-name" type="text" autocomplete="off" pattern="[A-Za-z0-9_][A-Za-z0-9_.\-]*" placeholder="Pixel_B"></label>
+  <label class="check"><input type="checkbox" id="computer-slim">Start in slim mode</label>
+  <p id="computer-problem" role="alert" hidden></p>
+  <div class="pair"><button class="button" value="cancel" formnovalidate>Close</button><button class="button main" id="computer-make" type="button">Make and start</button></div>
+</form></dialog>
+
+<aside id="right" aria-label="Details">
+  <div class="tabs" role="tablist">
+    <button type="button" role="tab" data-tab="design">Design</button>
+    <button type="button" role="tab" data-tab="notes">Comments</button>
+    <button type="button" role="tab" data-tab="activity">Activity</button>
+  </div>
+  <div class="scroll" id="detail" role="tabpanel"></div>
+</aside>
+
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+const stage = $("stage"), world = $("world"), left = $("left"), detail = $("detail");
+
+// Names and texts come from apps and agents, so they are only ever set as text.
+function h(tag, props = {}, ...children) {
+  const el = document.createElement(tag);
+  for (const [key, value] of Object.entries(props)) {
+    if (key === "style") for (const [name, v] of Object.entries(value)) el.style.setProperty(name, v);
+    else if (key.startsWith("on")) el.addEventListener(key.slice(2), value);
+    else if (key in el && !key.includes("-")) el[key] = value;
+    else el.setAttribute(key, value);
+  }
+  el.append(...children.filter((child) => child != null && child !== false));
+  return el;
+}
+function icon(path, size = 16) {
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.setAttribute("viewBox", `0 0 ${size} ${size}`);
+  const p = document.createElementNS(svg.namespaceURI, "path");
+  p.setAttribute("d", path);
+  svg.append(p);
+  return svg;
+}
+const COLORS = ["#6d4aff", "#0f7c8a", "#c2330f", "#1f7a3d", "#b3246f", "#2463eb", "#96610a", "#7a3fb0"];
+const colorOf = (name) => COLORS[[...name].reduce((sum, ch) => (sum * 31 + ch.codePointAt(0)) >>> 0, 7) % COLORS.length];
+const initials = (name) => (name.match(/[\p{L}\p{N}]+/gu) ?? ["?"]).slice(0, 2).map((part) => part[0].toUpperCase()).join("");
+const COMMON = new Set(["com", "org", "net", "io", "android", "google", "apps"]);
+function appName(id) {
+  if (!id) return "";
+  if (/launcher/i.test(id)) return "Home screen";
+  if (/permissioncontroller/i.test(id)) return "Permission pop-up";
+  const name = id.split(".").find((part) => !COMMON.has(part)) ?? id;
+  return name[0].toUpperCase() + name.slice(1);
+}
+
+let toastTimer;
+function toast(text) {
+  $("toast").textContent = text;
+  $("toast").hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => ($("toast").hidden = true), 4000);
+}
+let token = sessionStorage.getItem("surface-token") || "";
+async function ask(path, { headers, ...options } = {}) {
+  const used = token;
+  const reply = await fetch("/v1" + path, { ...options, headers: { ...headers, Authorization: "Bearer " + used } });
+  if (reply.status === 401 && used === token) {
+    if (token) $("refused").textContent = "That token was not accepted.";
+    token = "";
+    sessionStorage.removeItem("surface-token");
+    $("connect").hidden = false;
+  }
+  return reply;
+}
+$("connect").hidden = !!token;
+$("connect").onsubmit = (event) => {
+  event.preventDefault();
+  token = $("token").value.trim();
+  sessionStorage.setItem("surface-token", token);
+  $("token").value = $("refused").textContent = "";
+  $("connect").hidden = true;
+};
+async function api(path, body, method) {
+  const options = method ? { method } : body && { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) };
+  const reply = await ask(path, options);
+  const data = await reply.json();
+  if (!reply.ok) throw new Error(data.detail || "Surface did not answer");
+  return data;
+}
+
+// ---- state -------------------------------------------------------------------
+
+// Real phones and simulated screens, together. A simulated one has kind "sim".
+const phones = new Map(); // id -> { data, el, live, ... }
+let chosen = null; // its id
+let apps = []; // what a simulator can open
+let show = location.pathname === "/canvas" ? "sims" : "home";
+const isSim = (d) => d.kind === "sim";
+const isShown = (d) => show === "home" || (show === "sims") === isSim(d);
+const at = (d) => (isSim(d) ? "/sessions/" : "/devices/") + d.id;
+const SIZES = { phone: "Phone", phone120: "Phone at 120 Hz", narrow: "Small phone", tablet: "Tablet" };
+// A simulated screen in the shape of a phone.
+const simulated = (s) => ({
+  kind: "sim", id: s.id, number: s.number, name: s.app, model: SIZES[s.device.name] ?? s.device.name, width: s.device.width, height: s.device.height, density: 1,
+  app: s.app, screen: s.nav.at(-1), agent: s.agent, actor: s.actor, doing: s.doing, failed: s.failed, busy: false, answering: true, power: "on", stopped: "",
+  cursor: s.cursor, actions: s.actions, open_notes: s.open_notes, picture: s.revision + "/" + s.frame, chat: s.chat?.id,
+});
+const titleOf = (d) => (isSim(d) ? `${d.app} ${d.number}` : d.name);
+let layers = [], layer = null, layersAt = -1, layersFor = "", loading = false, layerProblem = "";
+let mode = "select", tab = "design", filter = "", problem = "", reached = true;
+const view = { x: 0, y: 0, z: 0.5 };
+let moved = false; // the person chose what to look at
+
+const current = () => phones.get(chosen)?.data;
+const isOn = (d) => d.power === "on";
+const isLive = (d) => d.answering && (d.busy || (d.idle_ms != null && d.idle_ms < 4000));
+const size = (d) => ({ w: d.width / d.density, h: d.height / d.density });
+const status = (d) => (!d.answering ? "dot warn" : isLive(d) ? (d.failed && !d.busy ? "dot warn" : "dot live") : "dot");
+
+// ---- live screens ------------------------------------------------------------
+
+// Shows a phone's H.264 stream. Where the browser cannot decode it, shows
+// screenshots instead.
+class Live {
+  constructor(id, canvas, message) {
+    Object.assign(this, { id, canvas, message, stopped: false, abort: null, shown: false });
+    this.still().catch((error) => (message.textContent = error.message));
+    this.run();
+  }
+  stop() {
+    this.stopped = true;
+    this.abort?.abort();
+  }
+  paint(source, width, height) {
+    this.full ??= new OffscreenCanvas(width, height);
+    if (this.full.width !== width || this.full.height !== height) Object.assign(this.full, { width, height });
+    this.full.getContext("2d").drawImage(source, 0, 0);
+    this.show();
+    this.canvas.parentElement.style.background = "none"; // or it shows as a dark line
+    this.message.hidden = true;
+    this.shown = true;
+  }
+  // Drawn at the size it is seen: a browser that shrinks it by itself blurs small text.
+  show() {
+    if (!this.full) return;
+    const seen = this.canvas.getBoundingClientRect().width * devicePixelRatio;
+    const width = Math.max(1, Math.min(this.full.width, Math.round(seen) || this.full.width));
+    const height = Math.round((this.full.height * width) / this.full.width);
+    if (this.canvas.width !== width || this.canvas.height !== height) Object.assign(this.canvas, { width, height });
+    const context = this.canvas.getContext("2d");
+    context.imageSmoothingQuality = "high";
+    context.drawImage(this.full, 0, 0, width, height);
+  }
+  async still() {
+    const reply = await ask(`/devices/${this.id}/screenshot.png`);
+    if (!reply.ok) throw new Error((await reply.json()).detail);
+    const bitmap = await createImageBitmap(await reply.blob());
+    if (!this.moving) this.paint(bitmap, bitmap.width, bitmap.height);
+  }
+  async run() {
+    let failures = "VideoDecoder" in window ? 0 : 3;
+    while (!this.stopped && failures < 3) {
+      const began = performance.now();
+      try {
+        await this.play();
+      } catch (error) {
+        if (!this.stopped) console.warn("live screen:", error);
+      }
+      failures = this.ready || performance.now() - began > 5000 ? 0 : failures + 1;
+      if (!this.stopped) await new Promise((r) => setTimeout(r, 300));
+    }
+    this.moving = false;
+    while (!this.stopped) {
+      await this.still().catch(() => {});
+      await new Promise((r) => setTimeout(r, 1000));
+    }
+  }
+  async play() {
+    this.abort = new AbortController();
+    const reply = await ask(`/devices/${this.id}/video`, { signal: this.abort.signal });
+    if (!reply.ok) throw new Error((await reply.json()).detail);
+    const reader = reply.body.getReader();
+    let broken = null;
+    const decoder = new VideoDecoder({
+      output: (frame) => {
+        this.moving = true;
+        this.paint(frame, frame.displayWidth, frame.displayHeight);
+        frame.close();
+      },
+      error: (error) => { broken = error; this.abort.abort(); },
+    });
+    let sps = null, pps = null, time = 0;
+    const unit = (nal) => {
+      const kind = nal[4] & 31;
+      if (kind === 7) {
+        const codec = "avc1." + [...nal.subarray(5, 8)].map((b) => b.toString(16).padStart(2, "0")).join("");
+        if (!sps || codec !== this.codec || decoder.state !== "configured") {
+          this.codec = codec;
+          decoder.configure({ codec, optimizeForLatency: true });
+        }
+        sps = nal;
+      } else if (kind === 8) pps = nal;
+      else if (kind === 5 && sps && pps) {
+        const data = new Uint8Array(sps.length + pps.length + nal.length);
+        data.set(sps); data.set(pps, sps.length); data.set(nal, sps.length + pps.length);
+        this.ready = true;
+        decoder.decode(new EncodedVideoChunk({ type: "key", timestamp: time++, data }));
+      } else if (kind === 1 && this.ready) {
+        decoder.decode(new EncodedVideoChunk({ type: "delta", timestamp: time++, data: nal }));
+      }
+    };
+    this.ready = false;
+    let held = new Uint8Array(0), flushed = false;
+    // Every unit starts with 00 00 00 01. One is whole when the next begins. When
+    // the phone goes quiet it most likely is too, so it is shown without waiting.
+    const split = (all) => {
+      let start = -1;
+      for (let i = 0; i + 4 < held.length; i++) {
+        if (held[i] || held[i + 1] || held[i + 2] || held[i + 3] !== 1) continue;
+        if (start >= 0) unit(held.slice(start, i));
+        start = i;
+        i += 3;
+      }
+      if (all && start >= 0) {
+        unit(held.slice(start));
+        start = held.length;
+        flushed = true;
+      }
+      if (start > 0) held = held.slice(start);
+    };
+    try {
+      let next = reader.read();
+      for (;;) {
+        const quiet = held.length && !flushed ? new Promise((r) => setTimeout(r, 60, "quiet")) : new Promise(() => {});
+        const got = await Promise.race([next, quiet]);
+        if (got === "quiet") { split(true); continue; }
+        if (got.done) break;
+        const joined = new Uint8Array(held.length + got.value.length);
+        joined.set(held); joined.set(got.value, held.length);
+        held = joined;
+        if (flushed) {
+          if (held.length < 4) { next = reader.read(); continue; }
+          // More of a unit that was taken for whole: the picture is now damaged,
+          // and only a new stream starts with a full one.
+          if (held[0] || held[1] || held[2] || held[3] !== 1) { this.cut = (this.cut ?? 0) + 1; return; }
+          flushed = false;
+        }
+        split(false);
+        next = reader.read();
+      }
+    } finally {
+      if (decoder.state !== "closed") decoder.close();
+      this.abort.abort();
+    }
+    if (broken) throw broken;
+  }
+}
+
+// ---- simulated screens ---------------------------------------------------------
+
+// A simulated screen sends its drawing as a short list, painted here. A thousand
+// full pictures would not fit in memory, so each is kept at the size it is seen.
+let painter;
+const painting = new Set();
+const onStage = (p) => {
+  const { w, h: high } = size(p.data), x = view.x + p.x * view.z, y = view.y + p.y * view.z;
+  return x < stage.clientWidth && y < stage.clientHeight && x + w * view.z > 0 && y + high * view.z > 0;
+};
+const sharpness = () => [0.125, 0.25, 0.5, 1].find((s) => s >= view.z * devicePixelRatio * 0.9) ?? 1;
+const isStale = (p, sharp) => isSim(p.data) && isShown(p.data) && !painting.has(p) && (p.picture !== p.data.picture || p.sharp < sharp) && !(performance.now() < p.waitUntil) && onStage(p);
+function paintAll() {
+  const sharp = sharpness();
+  // The chosen one first, then whichever has waited longest.
+  const turn = (p) => (p.data.id === chosen ? -1 : p.paintedAt ?? 0);
+  const stale = [...phones.values()].filter((p) => isStale(p, sharp)).sort((a, b) => turn(a) - turn(b));
+  for (const p of stale.slice(0, Math.max(0, 4 - painting.size))) paint(p, sharp);
+}
+async function paint(p, sharp) {
+  painting.add(p);
+  const picture = p.data.picture;
+  try {
+    painter ??= WebAssembly.instantiateStreaming(fetch("/paint.wasm"), {}).then((made) => made.instance.exports).catch(() => null);
+    const full = (await drawList(p.data.id, await painter)) ?? (await fetchPicture(p.data.id));
+    p.canvas.width = Math.round(full.width * sharp);
+    p.canvas.height = Math.round(full.height * sharp);
+    const context = p.canvas.getContext("2d");
+    context.imageSmoothingQuality = "high";
+    context.drawImage(full, 0, 0, p.canvas.width, p.canvas.height);
+    Object.assign(p, { picture, sharp, paintedAt: performance.now() });
+    p.message.hidden = true;
+  } catch (error) {
+    p.waitUntil = performance.now() + 2000;
+    if (!p.picture) p.message.textContent = error.message;
+  }
+  painting.delete(p);
+  paintAll();
+}
+async function drawList(id, paint) {
+  if (!paint) return null;
+  const reply = await ask(`/sessions/${id}/stamps`);
+  if (!reply.ok) throw new Error((await reply.json()).detail);
+  const list = new Uint8Array(await reply.arrayBuffer());
+  const room = paint.alloc(list.length);
+  if (!room) return null;
+  new Uint8Array(paint.memory.buffer, room, list.length).set(list);
+  const out = paint.raster(room, list.length), head = new DataView(paint.memory.buffer);
+  const width = head.getUint32(out, true), height = head.getUint32(out + 4, true);
+  if (!width || !height) return null;
+  const full = new OffscreenCanvas(width, height);
+  full.getContext("2d").putImageData(new ImageData(new Uint8ClampedArray(paint.memory.buffer, out + 8, width * height * 4), width, height), 0, 0);
+  return full;
+}
+async function fetchPicture(id) {
+  const reply = await ask(`/sessions/${id}/screenshot.png`);
+  if (!reply.ok) throw new Error((await reply.json()).detail);
+  return createImageBitmap(await reply.blob());
+}
+
+// An agent runs the app's own check, one step at a time so it can be followed.
+const playing = new Set();
+async function playExample(id) {
+  const d = phones.get(id)?.data, app = apps.find((a) => a.name === d?.app);
+  if (!app?.example || playing.has(id)) return;
+  playing.add(id);
+  drawRight(true);
+  try {
+    for (const { type, ...input } of [{ type: "open", url: app.entry }, ...app.example.actions]) {
+      const agent = "ticket-check";
+      const out = d.chat
+        ? (await api(`/chats/${d.chat}/messages`, { tool: "surface." + type, input, agent })).output
+        : await api(`/sessions/${id}/actions`, { type, ...input, agent });
+      if (!out.ok) break;
+      await new Promise((r) => setTimeout(r, 650));
+    }
+  } catch (error) {
+    if (phones.has(id)) toast(error.message);
+  }
+  playing.delete(id);
+  drawRight(true);
+}
+async function openSimulators(app, device, count, example) {
+  let left = count;
+  const opener = async () => {
+    while (left-- > 0) {
+      const made = await api("/chats", { app, device });
+      if (example) opened.push(made.session.id);
+    }
+  };
+  const opened = [];
+  try {
+    await Promise.all([opener(), opener(), opener()]);
+  } catch (error) {
+    left = 0;
+    toast(error.message);
+  }
+  await refresh();
+  opened.forEach((id, n) => setTimeout(playExample, (n % 20) * 120, id));
+}
+
+// ---- canvas ------------------------------------------------------------------
+
+function applyView() {
+  world.style.transform = `translate(${view.x}px, ${view.y}px) scale(${view.z})`;
+  world.style.setProperty("--z", view.z);
+  world.classList.toggle("far", view.z < 0.23);
+  $("percent").textContent = Math.round(view.z * 100) + "%";
+  clearTimeout(settled);
+  settled = setTimeout(() => {
+    for (const phone of phones.values()) phone.live?.show();
+    paintAll();
+  }, 90);
+}
+let settled;
+function zoomAt(x, y, factor) {
+  moved = true;
+  const z = Math.min(4, Math.max(0.03, view.z * factor));
+  view.x = x - (x - view.x) * (z / view.z);
+  view.y = y - (y - view.y) * (z / view.z);
+  view.z = z;
+  applyView();
+}
+function fit(ids = [...phones.values()].filter((p) => isShown(p.data)).map((p) => p.data.id)) {
+  if (!ids.length) return;
+  const boxes = ids.map((id) => phones.get(id)).map((p) => ({ x: p.x, y: p.y, ...size(p.data) }));
+  const x0 = Math.min(...boxes.map((b) => b.x)), y0 = Math.min(...boxes.map((b) => b.y));
+  const x1 = Math.max(...boxes.map((b) => b.x + b.w)), y1 = Math.max(...boxes.map((b) => b.y + b.h));
+  const { clientWidth: w, clientHeight: t } = stage;
+  view.z = Math.min(1.25, Math.max(0.03, Math.min((w - 60) / (x1 - x0), (t - 130) / (y1 - y0))));
+  view.x = (w - (x0 + x1) * view.z) / 2;
+  view.y = (t - 22 - (y0 + y1) * view.z) / 2;
+  // On whole pixels, so one screen on its own is sharp.
+  view.x += Math.round(view.x + x0 * view.z) - (view.x + x0 * view.z);
+  view.y += Math.round(view.y + y0 * view.z) - (view.y + y0 * view.z);
+  applyView();
+}
+// Screens of one app stand together, and the groups fill the page in rows.
+function arrange() {
+  const groups = new Map();
+  for (const p of phones.values()) {
+    p.el.hidden = !isShown(p.data);
+    if (p.el.hidden) continue;
+    const key = isSim(p.data) ? p.data.app : "";
+    groups.set(key, [...(groups.get(key) ?? []), p]);
+  }
+  const list = [...groups].sort(([a], [b]) => (a && b ? 0 : a ? 1 : -1)).map(([, items]) => items.sort((a, b) => (a.data.number ?? 0) - (b.data.number ?? 0)));
+  const gap = 60, line = 100;
+  const boxes = list.map((items) => {
+    const columns = Math.max(1, Math.ceil(Math.sqrt(items.length * 3)));
+    const w = Math.max(...items.map((p) => size(p.data).w)), tall = Math.max(...items.map((p) => size(p.data).h));
+    return { items, columns, w, tall, wide: Math.min(columns, items.length) * (w + gap), high: Math.ceil(items.length / columns) * (tall + line) };
+  });
+  const across = Math.max(...boxes.map((b) => b.wide), Math.sqrt(boxes.reduce((sum, b) => sum + b.wide * b.high, 0) * 1.8));
+  let x = 0, y = 0, high = 0;
+  for (const name of world.querySelectorAll(".app")) name.remove();
+  for (const box of boxes) {
+    if (x && x + box.wide > across) { x = 0; y += high + 160; high = 0; }
+    const first = box.items[0].data;
+    world.append(h("div", { className: "app", style: { left: x + "px", top: y + "px" } }, isSim(first) ? first.app : "Phones", h("span", { textContent: box.items.length })));
+    box.items.forEach((p, i) => {
+      const { w, h: tall } = size(p.data);
+      Object.assign(p, { x: x + (i % box.columns) * (box.w + gap), y: y + Math.floor(i / box.columns) * (box.tall + line) });
+      Object.assign(p.el.style, { left: p.x + "px", top: p.y + "px", width: w + "px", height: tall + "px" });
+    });
+    x += Math.max(box.wide, (across * 90) / Math.max(200, stage.clientWidth - 60)) + gap; // room for its name
+    high = Math.max(high, box.high);
+  }
+}
+
+function makePhone(data) {
+  const canvas = h("canvas"), message = h("p", { textContent: isSim(data) ? "" : "Connecting to the screen" });
+  const off = h("div", { className: "off", role: "status", hidden: true });
+  const screen = h("div", { className: "screen" }, canvas, message, off);
+  const ring = h("div", { className: "ring" }), over = h("div");
+  const pointer = icon("M3 2l14 6.2-6 2.1-2.3 6.2z", 20);
+  const tag = h("span"), pulse = h("em");
+  const cursor = h("div", { className: "cursor", hidden: true }, pointer, tag, pulse);
+  const dot = h("i", { className: "dot" }), title = h("span", { className: "cut" }), number = h("span", { textContent: data.number ?? "" });
+  const el = h("div", { className: isSim(data) ? "phone sim" : "phone" }, h("div", { className: "cap" }, dot, h("span", { className: "name" }, title, number)), screen, ring, over, cursor);
+  const phone = { data, el, canvas, message, sharp: 0, screen, off, over, cursor, pointer, tag, pulse, dot, title, x: 0, y: 0, queue: Promise.resolve(), live: null, watch: () => new Live(data.id, canvas, message) };
+  attachTouch(phone);
+  world.append(el);
+  return phone;
+}
+function drawPhone(phone, before) {
+  const d = phone.data;
+  // With hundreds of screens, most have not changed since the last look.
+  const key = [d.actions, d.doing, d.failed, d.actor, d.app, d.power, d.stopped, d.id === chosen, isShown(d), status(d), d.cursor?.x, d.cursor?.y].join();
+  if (phone.key === key) return;
+  phone.key = key;
+  phone.el.classList.toggle("on", d.id === chosen);
+  phone.dot.className = status(d);
+  phone.title.textContent = isSim(d) ? d.app : `${d.name}  ${appName(d.app)}`;
+  // A crashed phone's stream is over, so it gets a new one when it is back.
+  if (isSim(d)) ;
+  else if (isOn(d) && isShown(d)) phone.live ??= phone.watch();
+  else { phone.live?.stop(); phone.live = null; }
+  if (phone.shownPower !== d.power + d.stopped) {
+    phone.shownPower = d.power + d.stopped;
+    phone.off.hidden = isOn(d);
+    phone.off.replaceChildren(...(d.power === "stopped"
+      ? [h("span", { textContent: "This phone has stopped" }), h("small", { textContent: d.stopped }), h("button", { className: "button", type: "button", textContent: "Start again", onpointerdown: (event) => event.stopPropagation(), onclick: () => restart(d.id) })]
+      : [h("span", { textContent: "Starting this phone again" })]));
+  }
+  phone.cursor.hidden = !d.cursor;
+  if (!d.cursor) return;
+  const who = d.actor || "Agent", color = colorOf(who);
+  phone.cursor.style.left = d.cursor.x / d.density + "px";
+  phone.cursor.style.top = d.cursor.y / d.density + "px";
+  phone.pointer.setAttribute("fill", color);
+  phone.pointer.setAttribute("stroke", "#fff");
+  phone.tag.textContent = who;
+  phone.tag.style.background = color;
+  phone.pulse.style.color = color;
+  if (before && d.actions !== before.actions && /^(Tapping|Holding|Typing in)/.test(d.doing)) {
+    phone.cursor.classList.remove("hit");
+    void phone.cursor.offsetWidth;
+    phone.cursor.classList.add("hit");
+  }
+}
+function boxFor(item, d, hover) {
+  const f = item.frame, k = d.density;
+  const el = h("div", { className: hover ? "box hover" : "box" });
+  Object.assign(el.style, { left: f.x / k + "px", top: f.y / k + "px", width: f.w / k + "px", height: f.h / k + "px" });
+  if (!hover) {
+    for (const [x, y] of [[0, 0], [100, 0], [0, 100], [100, 100]]) el.append(h("i", { style: { left: x + "%", top: y + "%" } }));
+    el.append(h("span", { textContent: `${Math.round(f.w / k)} × ${Math.round(f.h / k)}` }));
+  }
+  return el;
+}
+let hovered = null;
+function drawBoxes() {
+  for (const phone of phones.values()) phone.over.replaceChildren();
+  const phone = phones.get(chosen);
+  if (!phone || mode === "control") return;
+  if (hovered && hovered !== layer) phone.over.append(boxFor(hovered, phone.data, true));
+  if (layer) phone.over.append(boxFor(layer, phone.data));
+}
+
+// ---- choosing and controlling --------------------------------------------------
+
+function choose(id, focus) {
+  if (focus && id) moved = true;
+  const changed = chosen !== id;
+  chosen = id;
+  if (changed) {
+    layers = []; layer = null; hovered = null; layersAt = -1; layerProblem = ""; notes = null; log = null; memory = null;
+    if (!id) setMode("select");
+  }
+  for (const phone of phones.values()) drawPhone(phone);
+  for (const button of document.querySelectorAll("[data-act=home], [data-act=recents]")) button.hidden = !!id && isSim(phones.get(id).data);
+  if (focus && id) fit([id]);
+  if (changed && id) loadLayers();
+  drawAll();
+}
+function pick(item) {
+  layer = item;
+  drawAll();
+  left.querySelector(".layer[aria-current=true]")?.scrollIntoView({ block: "nearest" });
+}
+function setMode(next) {
+  mode = next;
+  $("mode-select").setAttribute("aria-pressed", mode === "select");
+  $("mode-control").setAttribute("aria-pressed", mode === "control");
+  $("keys").hidden = mode !== "control";
+  stage.classList.toggle("control", mode === "control");
+  hovered = null;
+  drawBoxes();
+}
+
+// Actions on one phone run in order. `by` shows a person is at the controls.
+function act(phone, action) {
+  phone.queue = phone.queue.then(async () => {
+    try {
+      const asked = isSim(phone.data) ? await forSim(phone.data, action) : action;
+      const done = asked && (await api(at(phone.data) + "/actions", { by: "You", ...asked }));
+      if (done && !done.ok) toast(done.detail);
+    } catch (error) {
+      toast(error.message);
+    }
+  });
+  return phone.queue;
+}
+
+const restart = (id) => api(`/devices/${id}/restart`, {}).then(refresh, (error) => toast(error.message));
+
+// What a simulated screen does for the same touch or key.
+async function forSim(d, { type, x, y, name, dy, key, text, from, to }) {
+  if (type === "tap" || type === "long_press") return { type: "tap", x, y, name };
+  if (type === "swipe") return { type, from, to };
+  if (type === "scroll") return { type: "swipe", from: [x, y], to: [x, y - dy] };
+  if (type === "type") return { type, text, replace: false };
+  if (type === "back") return { type };
+  if (type !== "key" || key !== "delete") return null;
+  const field = flatten((await api(at(d) + "/tree"))).find((item) => item.focused && item.value);
+  return field ? { type: "type", text: field.value.slice(0, -1), replace: true } : null;
+}
+
+const layerAt = (x, y) => {
+  let best = null;
+  for (const item of shownLayers()) {
+    const f = item.frame;
+    if (x < f.x || y < f.y || x >= f.x + f.w || y >= f.y + f.h) continue;
+    if (!best || f.w * f.h <= best.frame.w * best.frame.h) best = item;
+  }
+  return best;
+};
+
+function attachTouch(phone) {
+  const spot = (event) => {
+    const box = phone.screen.getBoundingClientRect(), d = phone.data;
+    return { x: Math.round(((event.clientX - box.left) / box.width) * d.width), y: Math.round(((event.clientY - box.top) / box.height) * d.height) };
+  };
+  const controlling = () => mode === "control" && phone.data.id === chosen;
+  let down = null;
+  phone.screen.addEventListener("pointerdown", (event) => {
+    if (event.button || !controlling()) return;
+    event.stopPropagation();
+    document.activeElement?.blur();
+    phone.screen.setPointerCapture(event.pointerId);
+    down = { ...spot(event), at: performance.now() };
+  });
+  phone.screen.addEventListener("pointerup", (event) => {
+    if (!down) return;
+    const to = spot(event), from = down, ms = Math.round(performance.now() - from.at);
+    down = null;
+    if (Math.hypot(to.x - from.x, to.y - from.y) > 12 * phone.data.density) {
+      const inside = { x: Math.min(phone.data.width - 1, Math.max(0, to.x)), y: Math.min(phone.data.height - 1, Math.max(0, to.y)) };
+      return act(phone, { type: "swipe", from: [from.x, from.y], to: [inside.x, inside.y], ms: Math.min(1500, Math.max(80, ms)) });
+    }
+    const name = layersAt === phone.data.actions ? layerAt(from.x, from.y)?.name : "";
+    act(phone, { type: ms > 500 ? "long_press" : "tap", x: from.x, y: from.y, name });
+  });
+  phone.screen.addEventListener("pointercancel", () => (down = null));
+  let rolled = 0, rolling = false;
+  phone.screen.addEventListener("wheel", (event) => {
+    if (!controlling() || event.ctrlKey) return;
+    event.preventDefault();
+    event.stopPropagation();
+    rolled += event.deltaY * phone.data.density;
+    if (rolling) return;
+    rolling = true;
+    const { x, y } = spot(event);
+    setTimeout(async () => {
+      const dy = Math.round(rolled);
+      rolled = 0;
+      if (dy) await act(phone, { type: "scroll", dy, x, y });
+      rolling = false;
+    }, 120);
+  }, { passive: false });
+  phone.screen.addEventListener("pointermove", (event) => {
+    if (mode === "control" || phone.data.id !== chosen || panning) return;
+    const { x, y } = spot(event), next = layerAt(x, y);
+    if (next !== hovered) { hovered = next; drawBoxes(); }
+  });
+  phone.screen.addEventListener("pointerleave", () => { if (hovered) { hovered = null; drawBoxes(); } });
+  phone.clicked = (event) => {
+    if (phone.data.id !== chosen) return choose(phone.data.id);
+    const { x, y } = spot(event);
+    pick(layerAt(x, y));
+  };
+}
+
+let panning = null;
+stage.addEventListener("pointerdown", (event) => {
+  if (event.target.closest("#tools, #empty, #connect") || event.button > 1) return;
+  panning = { x: event.clientX, y: event.clientY, vx: view.x, vy: view.y, moved: false, target: event.target };
+  stage.setPointerCapture(event.pointerId);
+});
+stage.addEventListener("pointermove", (event) => {
+  if (!panning) return;
+  const dx = event.clientX - panning.x, dy = event.clientY - panning.y;
+  if (!panning.moved && Math.hypot(dx, dy) < 5) return;
+  panning.moved = moved = true;
+  stage.classList.add("pan");
+  Object.assign(view, { x: panning.vx + dx, y: panning.vy + dy });
+  applyView();
+});
+stage.addEventListener("pointerup", (event) => {
+  const was = panning;
+  panning = null;
+  stage.classList.remove("pan");
+  if (!was || was.moved) return;
+  const phone = [...phones.values()].find((p) => p.screen.contains(was.target));
+  if (phone) phone.clicked(event);
+  else if (mode === "select") choose(null);
+});
+stage.addEventListener("pointercancel", () => { panning = null; stage.classList.remove("pan"); });
+stage.addEventListener("wheel", (event) => {
+  event.preventDefault();
+  const box = stage.getBoundingClientRect();
+  if (event.ctrlKey || event.metaKey) return zoomAt(event.clientX - box.left, event.clientY - box.top, Math.exp(-event.deltaY * (event.deltaMode ? 0.05 : 0.004)));
+  moved = true;
+  view.x -= event.deltaX;
+  view.y -= event.deltaY;
+  applyView();
+}, { passive: false });
+
+let typed = "", typing;
+function flush() {
+  clearTimeout(typing);
+  const phone = phones.get(chosen);
+  if (typed && phone) act(phone, { type: "type", text: typed });
+  typed = "";
+}
+document.addEventListener("keydown", (event) => {
+  if (event.target.closest?.("input, textarea, select, dialog")) return;
+  if (event.ctrlKey || event.metaKey || event.altKey) return;
+  const phone = phones.get(chosen);
+  if (event.key === "Escape") {
+    if (mode === "control") setMode("select");
+    else if (layer) pick(null);
+    else choose(null);
+    return;
+  }
+  if (mode !== "control" || !phone) return;
+  // A focused button keeps its own keys.
+  if (event.target.closest?.("button") && (event.key === "Enter" || event.key === " ")) return;
+  if (event.key.length === 1) {
+    typed += event.key;
+    clearTimeout(typing);
+    typing = setTimeout(flush, 180);
+  } else if (event.key === "Enter" || event.key === "Backspace") {
+    flush();
+    act(phone, { type: "key", key: event.key === "Enter" ? "enter" : "delete" });
+  } else return;
+  event.preventDefault();
+});
+
+// ---- side panels ---------------------------------------------------------------
+
+// Boxes that only wrap one other box say nothing, so they are left out.
+let shownCache = { from: null, list: [] };
+function shownLayers() {
+  if (shownCache.from === layers) return shownCache.list;
+  const children = new Map();
+  for (const item of layers) children.set(item.parent, [...(children.get(item.parent) ?? []), item]);
+  const list = [];
+  const walk = (item, depth) => {
+    const kids = children.get(item.id) ?? [];
+    const plain = item.role === "view" && !item.label && !item.clickable && kids.length <= 1;
+    const visible = item.frame.w > 0 && item.frame.h > 0;
+    if (visible && !plain) list.push(Object.assign(item, { depth }));
+    for (const kid of kids) walk(kid, depth + (visible && !plain ? 1 : 0));
+  };
+  for (const item of children.get(null) ?? []) walk(item, 0);
+  shownCache = { from: layers, list };
+  return list;
+}
+const GLYPHS = {
+  text: "M3 4V3h10v1M8 3v10M6 13h4", button: "M2 5h12v6H2z", image: "M2 3h12v10H2zM2 11l4-4 3 3 2-2 3 3",
+  textbox: "M2 4h12v8H2zM5 6.5v3", scrollview: "M3 2h10v12H3zM10.5 4v4", checkbox: "M3 3h10v10H3zM5.5 8l2 2 3-4", view: "M5 2v12M11 2v12M2 5h12M2 11h12",
+};
+
+// The simulator's nested layers, in the flat form a phone gives.
+function flatten(root) {
+  const list = [];
+  const walk = (node, parent) => {
+    if (!node.visible) return;
+    const id = list.length, role = node.role === "stub" ? "view" : node.role;
+    const label = node.label.trim(), name = label || node.testID || { view: "View", scrollview: "Scroll view", image: "Image", textbox: "Text box" }[role] || node.role;
+    list.push({ id, parent, role, name: name.length > 48 ? name.slice(0, 47) + "…" : name, label, testID: node.testID, class: node.role, frame: node.frame, value: node.value,
+      clickable: node.actionable, scrollable: role === "scrollview", focused: node.focused, enabled: true });
+    for (const child of node.children) walk(child, id);
+  };
+  walk(root, null);
+  return list;
+}
+
+async function loadLayers() {
+  const id = chosen, d = current();
+  if (!d || loading || !isOn(d)) return;
+  loading = true;
+  drawLeft();
+  const then = d.actions;
+  try {
+    const got = await api(at(d) + "/tree");
+    if (id === chosen) {
+      const same = (item) => layer && item.role === layer.role && item.name === layer.name && item.testID === layer.testID;
+      layers = isSim(d) ? flatten(got) : got.layers;
+      layer = layers.filter(same).sort((a, b) => far(a) - far(b))[0] ?? null;
+      layerProblem = "";
+    }
+  } catch (error) {
+    if (id === chosen) layerProblem = error.message;
+  }
+  if (id === chosen) { layersAt = then; layersFor = d.app; }
+  loading = false;
+  hovered = null;
+  drawAll();
+  if (chosen && chosen !== id) loadLayers();
+}
+const far = (item) => Math.hypot(item.frame.x - layer.frame.x, item.frame.y - layer.frame.y);
+
+const closed = new Set(), full = new Set(); // groups in the list
+function drawLeft() {
+  const d = current();
+  const scrolled = left.querySelector(".scroll")?.scrollTop ?? 0;
+  const held = document.activeElement?.dataset?.key;
+  const view = d ? "layers:" + d.id : "list";
+  if (d) {
+    const items = shownLayers().map((item) =>
+      h("button", { className: "layer", type: "button", "aria-current": item === layer, "data-key": "l" + item.id, style: { "--depth": Math.min(item.depth, 9) },
+        onclick: () => pick(item), onmouseenter: () => { hovered = item; drawBoxes(); }, onmouseleave: () => { hovered = null; drawBoxes(); } },
+        icon(GLYPHS[item.role]), h("span", { className: "cut", textContent: item.name })));
+    const text = !isOn(d) ? doingText(d) : layerProblem ? "The layers could not be read: " + layerProblem : loading ? "Reading the screen" : "This screen has no readable layers.";
+    const again = h("button", { className: "icon", type: "button", "aria-label": "Read the layers again", "data-key": "again", disabled: loading, onclick: loadLayers }, icon("M13 8a5 5 0 1 1-1.5-3.6M13 2v3h-3"));
+    left.replaceChildren(
+      h("div", { className: "back" },
+        h("button", { className: "icon", type: "button", "aria-label": "All phones", "data-key": "back", onclick: () => choose(null) }, icon("M10 3 5 8l5 5")),
+        h("span", { className: "grow" }, h("b", { className: "cut", style: { display: "block", "font-weight": 600 }, textContent: titleOf(d) }), h("span", { className: "soft cut", style: { display: "block" }, textContent: isSim(d) ? `${d.model}, ${d.screen}` : appName(d.app) })), again),
+      h("div", { className: "scroll" }, ...(items.length && !layerProblem ? items : [h("p", { className: "blank", textContent: text })])),
+      d.agent ? h("div", { className: "foot" }, agentRow(d, true)) : "");
+  } else {
+    let search = left.querySelector(".search");
+    if (!search) {
+      search = h("input", { className: "search", type: "search", placeholder: "Search", "aria-label": "Search screens and agents", value: filter, oninput: () => { filter = search.value; drawLeft(); } });
+      left.replaceChildren(search, h("div", { className: "scroll" }));
+    }
+    const match = (p) => isShown(p) && [titleOf(p), p.agent, p.model, p.app, appName(p.app), p.screen].join(" ").toLowerCase().includes(filter.trim().toLowerCase());
+    const list = [...phones.values()].map((p) => p.data).filter(match);
+    const total = [...phones.values()].filter((p) => isShown(p.data)).length;
+    const group = (name, items, row) => {
+      const open = !closed.has(name), all = full.has(name) || items.length <= 9;
+      const head = h("button", { className: "group", type: "button", "aria-expanded": open, "data-key": "g" + name, onclick: () => { open ? closed.add(name) : closed.delete(name); drawLeft(); } },
+        name, h("span", { textContent: items.length }), h("span", { className: "grow" }), icon("M3 6l5 5 5-5"));
+      const more = !all && h("button", { className: "more", type: "button", "data-key": "m" + name, textContent: `Show all ${items.length}`, onclick: () => { full.add(name); drawLeft(); } });
+      return open ? [head, ...(all ? items : items.slice(0, 8)).map(row), ...(more ? [more] : [])] : [head];
+    };
+    const overview = h("button", { className: "row", type: "button", "data-key": "all", onclick: () => { moved = false; fit(); } }, h("span", { className: "grow", textContent: "Overview" }), h("span", { className: "soft", textContent: total }));
+    const agents = list.filter((p) => p.agent), real = list.filter((p) => !isSim(p));
+    const sims = new Map();
+    for (const p of list.filter(isSim).sort((a, b) => a.number - b.number)) sims.set(p.app, [...(sims.get(p.app) ?? []), p]);
+    left.querySelector(".scroll").replaceChildren(overview,
+      ...(agents.length ? group("Agents", agents, agentRow) : []),
+      ...(real.length ? group("Phones", real, phoneRow) : []),
+      ...[...sims].flatMap(([app, items]) => group(app, items, phoneRow)));
+  }
+  if (left.dataset.view === view) left.querySelector(".scroll").scrollTop = scrolled;
+  left.dataset.view = view;
+  if (held) left.querySelector(`[data-key="${CSS.escape(held)}"]`)?.focus({ preventScroll: true });
+}
+function agentRow(d, plain) {
+  plain = plain === true;
+  const inner = [h("span", { className: "face", "aria-hidden": "true", style: { background: colorOf(d.agent) }, textContent: initials(d.agent) }),
+    h("span", { className: "grow" }, h("b", { className: "cut", textContent: d.agent }), h("span", { className: "soft cut", style: { display: "block" }, textContent: doingText(d) })),
+    h("i", { className: status(d) })];
+  if (plain) return h("div", { className: "row", style: { padding: "0", background: "none" } }, ...inner);
+  return h("button", { className: "row", type: "button", "data-key": "a" + d.id, onclick: () => choose(d.id, true) }, ...inner);
+}
+function phoneRow(d) {
+  const about = !d.answering ? doingText(d) : d.agent ? `${d.agent}, ${doingText(d)}` : isSim(d) ? `${d.model}, ${d.screen}` : [appName(d.app), "Android " + d.android].filter(Boolean).join(", ");
+  const picture = d.agent
+    ? h("span", { className: "face", "aria-hidden": "true", style: { background: colorOf(d.agent) }, textContent: initials(d.agent) })
+    : h("span", { className: "glyph" }, Object.assign(icon("M4.5 1.5h7v13h-7zM7 12.5h2"), { style: "width:17px;fill:none;stroke:currentColor;stroke-width:1.3" }));
+  return h("button", { className: "row", type: "button", "data-key": "p" + d.id, onclick: () => choose(d.id, true) }, picture,
+    h("span", { className: "grow" }, h("b", { className: "cut", textContent: titleOf(d) }), h("span", { className: "soft cut", style: { display: "block" }, textContent: about })),
+    h("i", { className: status(d) }), icon("M6 3l5 5-5 5"));
+}
+const doingText = (d) => (d.power === "restarting" ? "Crashed, starting again" : d.power === "stopped" ? "Stopped" : !d.answering ? "Phone is not answering" : !d.doing ? "Ready" : d.failed && !d.busy ? "Failed: " + d.doing : d.doing);
+
+const fact = (name, value) => value !== "" && value != null && h("div", { className: "fact" }, h("span", { textContent: name }), h("span", { textContent: value }));
+let notes = null, log = null, memory = null, everything = false, drawn = "";
+function drawRight(force) {
+  const d = current();
+  for (const button of document.querySelectorAll("[data-tab]")) {
+    button.setAttribute("aria-selected", button.dataset.tab === tab);
+    if (button.dataset.tab === "notes") button.textContent = d?.open_notes ? `Comments ${d.open_notes}` : "Comments";
+  }
+  const key = JSON.stringify([tab, chosen, layer, d?.app, d?.agent, d?.screen, d?.claimed_by, d?.slim, slimming.has(chosen), tab === "design" && healthFacts(d), tab === "activity" && [log, memory], tab === "notes" && notes]);
+  if (key === drawn && !force) return;
+  // Redrawing must not lose a note somebody is writing.
+  const draft = detail.querySelector("textarea");
+  const text = draft?.dataset.phone === chosen ? draft.value : "", focused = draft && draft === document.activeElement;
+  drawn = key;
+  if (!d) return detail.replaceChildren(h("p", { className: "middle", textContent: "Select a screen or an element" }));
+  if (tab === "design") detail.replaceChildren(...designPart(d));
+  if (tab === "activity") {
+    const steps = (log ?? []).map((step) => h("div", { className: "step" }, h("i", { className: step.ok ? "dot live" : "dot warn", style: { "box-shadow": "none" } }),
+      h("span", { className: "grow" }, h("span", { textContent: step.doing || step.detail }), h("span", { className: "soft", style: { display: "block" }, textContent: [step.by || "Agent", step.ok ? "" : step.detail].filter(Boolean).join(": ") }))));
+    detail.replaceChildren(...(steps.length ? steps : [h("p", { className: "blank", textContent: "Nobody has used this screen yet." })]), ...memoryPart(d));
+  }
+  if (tab === "notes") {
+    detail.replaceChildren(...notesPart(d, text));
+    const area = detail.querySelector("textarea");
+    if (focused) { area.focus(); area.setSelectionRange(area.value.length, area.value.length); }
+  }
+}
+function designPart(d) {
+  const px = (n) => Math.round(n / d.density);
+  const agent = h("div", { className: "part" }, h("h3", { textContent: "Agent" }),
+    h("div", { className: "who" }, h("i", { className: "dot", style: d.agent ? { background: colorOf(d.agent) } : {} }), h("span", { className: d.agent ? "cut" : "soft", textContent: d.agent || "None yet" })), d.claimed_by && h("span", { className: "soft", textContent: `Claimed by ${d.claimed_by}` }));
+  const facts = isSim(d)
+    ? [fact("App", d.app), fact("Showing", d.screen), fact("Device", d.model), fact("Screen", `${d.width} × ${d.height}`), fact("Mode", "Simulated")]
+    : [fact("App", d.app), fact("Device", d.model), fact("Android", d.android), fact("Screen", `${px(d.width)} × ${px(d.height)}`), fact("Mode", "Live phone")];
+  const example = isSim(d) && apps.find((a) => a.name === d.app)?.example;
+  const off = d.emulated && h("button", { className: "button", type: "button", textContent: "Shut down", disabled: !isOn(d), onclick: () => api(at(d) + "/stop", {}).then(refresh, (error) => toast(error.message)) });
+  const buttons = !isSim(d) ? off : h("div", { className: "pair" },
+    example && h("button", { className: "button main", type: "button", textContent: playing.has(d.id) ? "Running" : "Run example", disabled: playing.has(d.id), onclick: () => playExample(d.id) }),
+    h("button", { className: "button", type: "button", textContent: "Close", onclick: () => api(at(d), undefined, "DELETE").then(refresh, (error) => toast(error.message)) }));
+  const phone = [h("div", { className: "part" }, h("h3", { textContent: isSim(d) ? titleOf(d) : appName(d.app) || d.name }), buttons), agent, h("div", { className: "part" }, ...facts), ...healthPart(d)];
+  if (!layer) return [...phone, h("p", { className: "blank", textContent: "Click anything on the screen to see its size and details." })];
+  const f = layer.frame, parent = shownLayers().filter((item) => item !== layer && isInside(layer, item)).at(-1);
+  const states = [["clickable", "Can be tapped"], ["scrollable", "Scrolls"], ["focused", "Focused"], ["checked", "Checked"]].filter(([k]) => layer[k]).map(([, text]) => text);
+  if (!layer.enabled) states.push("Disabled");
+  return [
+    h("div", { className: "part" }, h("h3", { className: "cut", textContent: layer.name }), h("span", { className: "soft", textContent: layer.class.split(".").at(-1) }),
+      h("div", { className: "pair" },
+        h("button", { className: "button", type: "button", textContent: "Parent", disabled: !parent, onclick: () => pick(parent) }),
+        h("button", { className: "button main", type: "button", textContent: "Comment", onclick: () => { setTab("notes"); detail.querySelector("textarea").focus(); } }))),
+    h("div", { className: "part" }, h("h3", { textContent: "Layout" }), fact("Size", `W ${px(f.w)}   H ${px(f.h)}`), fact("Position", `X ${px(f.x)}   Y ${px(f.y)}`),
+      parent && fact("In parent", `X ${px(f.x - parent.frame.x)}   Y ${px(f.y - parent.frame.y)}`)),
+    h("div", { className: "part" }, h("h3", { textContent: "Content" }), fact("Text", layer.password ? "Hidden, this is a password" : layer.label), fact("ID", layer.testID), fact("State", states.join(", ") || "Static")),
+    ...phone];
+}
+const ms = (n) => (n == null ? "" : n < 1000 ? `${n} ms` : `${(n / 1000).toFixed(1)} s`);
+const gb = (mb) => (mb / 1024).toFixed(1) + " GB";
+function healthFacts(d) {
+  const got = d?.health;
+  if (!got) return [];
+  const speed = (t) => (t.p50 == null ? "" : `${ms(t.p50)}, slowest ${ms(t.p95)}`);
+  return [["Touch", speed(got.touch_ms)], ["Screen read", speed(got.read_ms)], ["Actions", got.worked + got.failed ? `${got.worked} worked, ${got.failed} failed` : ""],
+    ["Memory", got.memory_free_mb == null ? "" : `${gb(got.memory_free_mb)} of ${gb(got.memory_total_mb)} free`], ["Crashed", got.crashes || ""], ["Froze", got.freezes || ""], ["Start took", got.restart_s == null ? "" : got.restart_s + " s"]];
+}
+const slimming = new Set();
+async function setSlim(d, body) {
+  slimming.add(d.id);
+  drawRight(true);
+  await api(at(d) + "/slim", body).catch((error) => toast(error.message));
+  slimming.delete(d.id);
+  await refresh();
+  drawRight(true);
+}
+function healthPart(d) {
+  if (!d.health) return [];
+  const busy = slimming.has(d.id) || !isOn(d), { on, off, back_on, groups } = d.slim;
+  const what = groups.filter((group) => group.off).map((group) => group.name).join(", ");
+  return [
+    h("div", { className: "part" }, h("h3", { textContent: "Health" }), ...healthFacts(d).map(([name, value]) => fact(name, value))),
+    h("div", { className: "part" }, h("h3", { textContent: "Slim mode" }),
+      h("span", { className: "soft", textContent: slimming.has(d.id) ? "Switching apps, this takes up to a minute" : on ? `${off.length - back_on.length} apps are off: ${what}` : "Switches off Google apps this phone does not need, which leaves more memory for yours. You can undo it." }),
+      back_on.length > 0 && h("span", { className: "soft", textContent: `${back_on.length} came back on by themselves` }),
+      h("div", { className: "pair" },
+        (!on || back_on.length > 0) && h("button", { className: "button", type: "button", textContent: on ? "Switch off again" : "Turn on", disabled: busy, onclick: () => setSlim(d, {}) }),
+        on && h("button", { className: "button", type: "button", textContent: "Undo", disabled: busy, onclick: () => setSlim(d, { on: false }) }))),
+  ];
+}
+function isInside(item, other) {
+  for (let at = item.parent; at != null; at = layers[at].parent) if (at === other.id) return true;
+  return false;
+}
+function notesPart(d, draft) {
+  const area = h("textarea", { value: draft, "aria-label": "Comment", "data-phone": d.id, placeholder: d.agent ? `Write to ${d.agent}` : "Write to the next agent on this screen" });
+  const send = async () => {
+    const text = area.value;
+    if (!text.trim()) return area.focus();
+    const target = layer && { name: layer.name, role: layer.role, testID: layer.testID, frame: layer.frame };
+    // Cleared first: the panel may redraw while the note is on its way.
+    area.value = "";
+    try {
+      await api(at(d) + "/notes", { text, by: "You", target });
+      await loadNotes();
+    } catch (error) {
+      const now = detail.querySelector("textarea");
+      if (now && !now.value) now.value = text;
+      toast(error.message);
+    }
+  };
+  area.addEventListener("keydown", (event) => { if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) send(); });
+  const card = (note) => h("div", { className: note.done ? "note done" : "note" },
+    h("span", { className: "soft", textContent: [note.by || "Agent", appName(note.app), note.done ? "Done" : ""].filter(Boolean).join(", ") }),
+    note.target && h("span", { className: "chip cut", textContent: note.target.name }),
+    h("p", { textContent: note.text }),
+    note.reply && h("p", { className: "reply", textContent: note.reply }),
+    h("button", { className: "soft", type: "button", textContent: note.done ? "Reopen" : "Mark as done", onclick: async () => { await api(at(d) + `/notes/${note.id}`, { done: !note.done }).catch((e) => toast(e.message)); loadNotes(); } }));
+  return [h("div", { className: "part" }, layer && h("span", { className: "chip cut", textContent: layer.name }), area, h("button", { className: "button main", type: "button", textContent: "Send", onclick: send })),
+    ...(notes ?? []).toReversed().map(card)];
+}
+async function loadNotes() {
+  const id = chosen;
+  if (!id) return;
+  const got = await api(at(current()) + "/notes").catch(() => null);
+  if (got && id === chosen) { notes = got.notes; drawRight(); }
+}
+async function loadLog() {
+  const id = chosen, d = current();
+  if (!d) return;
+  const [got, kept] = await Promise.all([api(at(d) + "/log"), d.chat && api(`/chats/${d.chat}/${everything ? "log" : "view"}`)]).catch(() => []);
+  if (!got || id !== chosen) return;
+  log = got.log.map(({ ago_ms, ...step }) => step);
+  memory = kept || null;
+  drawRight();
+}
+// What the agent on a simulator remembers: recent steps in full, older ones as
+// summaries that open when clicked.
+function memoryPart(d) {
+  if (!d.chat || !memory) return [];
+  const zoom = (body) => api(`/chats/${d.chat}/zoom`, body).then(loadLog, (error) => toast(error.message));
+  const toggle = h("button", { className: "button", type: "button", textContent: everything ? "Show summaries" : "Show the full log", onclick: () => { everything = !everything; loadLog(); } });
+  const out = !everything && memory.items && !(memory.focus[0] === 0 && memory.focus[1] === memory.messages) && h("button", { className: "button", type: "button", textContent: "Back to all", onclick: () => zoom({ direction: "out" }) });
+  const head = h("div", { className: "part" }, h("h3", { textContent: "Agent's memory" }), h("span", { className: "soft", textContent: `${memory.messages} messages` }), h("div", { className: "pair" }, toggle, out));
+  if (memory.items) return [head, ...memory.items.map((item) => item.kind === "summary"
+    ? h("button", { className: "said", type: "button", textContent: item.text, onclick: () => zoom({ direction: "in", lo: item.lo, hi: item.hi }) })
+    : h("p", { className: "said", textContent: item.text }))];
+  const open = async (line, id, n) => {
+    const got = await api(`/chats/${d.chat}/zoom`, { id, n }).catch((error) => toast(error.message));
+    if (got) line.replaceWith(...lines(got.text, n === 1));
+  };
+  const lines = (text, whole) => whole ? [h("p", { className: "said", textContent: text })] : text.split("\n").map((line) => {
+    const found = /^(\d+)\+(\d+)\|(.*)/.exec(line);
+    return found && h("button", { className: "said", type: "button", textContent: found[3], onclick: (event) => open(event.currentTarget, +found[1], +found[2]) });
+  }).filter(Boolean);
+  return [head, ...lines(memory.view)];
+}
+function setTab(next) {
+  tab = next;
+  drawRight();
+  if (tab === "notes") loadNotes();
+  if (tab === "activity") loadLog();
+}
+function drawAll() {
+  drawLeft();
+  drawRight();
+  drawBoxes();
+}
+
+// ---- keeping up with the phones --------------------------------------------------
+
+let listKey = "", quietSince = 0;
+async function refresh() {
+  let real, sims;
+  try {
+    [real, sims] = await Promise.all([api("/devices"), api("/sessions")]);
+    if (!apps.length) apps = (await api("/apps")).apps;
+    reached = true;
+  } catch {
+    if (reached && token) toast("Surface has stopped answering. Trying again.");
+    reached = false;
+    return;
+  }
+  problem = real.problem;
+  const list = [...real.devices, ...sims.sessions.map(simulated).sort((a, b) => a.number - b.number)];
+  const seen = new Set(list.map((d) => d.id));
+  let changed = false;
+  for (const [id, phone] of phones) {
+    if (seen.has(id)) continue;
+    phone.live?.stop();
+    phone.el.remove();
+    phones.delete(id);
+    changed = true;
+    if (chosen === id) choose(null);
+  }
+  for (const d of list) {
+    const phone = phones.get(d.id), before = phone?.data;
+    if (isSim(d)) {
+      // The server's list stays the same while nothing happens, so time is kept here.
+      const acted = before && before.actions !== d.actions ? performance.now() : phone?.acted;
+      d.idle_ms = acted == null ? null : performance.now() - acted;
+      if (phone) phone.acted = acted;
+    }
+    if (phone) phone.data = d;
+    else { phones.set(d.id, makePhone(d)); changed = true; }
+    drawPhone(phones.get(d.id), before);
+  }
+  if (changed) settle();
+  drawEmpty();
+  paintAll();
+  const key = JSON.stringify([...phones.values()].map(({ data: d }) => [d.id, d.name, d.app, d.agent, doingText(d), status(d)]));
+  if (key !== listKey) { listKey = key; drawLeft(); }
+  const d = current();
+  if (d && !loading && isOn(d)) {
+    // Reading the layers takes the phone a second or two, so wait for a pause.
+    const stale = d.actions !== layersAt || d.app !== layersFor;
+    if (!stale || d.busy) quietSince = performance.now();
+    else if (performance.now() - quietSince > (isSim(d) ? 150 : 700)) loadLayers();
+  }
+  if (d && tab === "notes") loadNotes();
+  if (d && tab === "activity") loadLog();
+  drawRight();
+}
+function settle() {
+  arrange();
+  if (!moved) fit();
+}
+function drawEmpty() {
+  const any = [...phones.values()].some((p) => isShown(p.data));
+  $("empty").hidden = any;
+  $("tools").hidden = !any;
+  if (any) return;
+  const missing = problem.startsWith("could not run"), sims = show === "sims";
+  $("empty-phone").hidden = sims;
+  $("empty-title").textContent = sims ? "No simulators open" : missing ? "Surface cannot find adb" : problem ? "A phone is starting" : "No phones connected";
+  $("empty-text").textContent = sims ? "Open one with New simulator. Agents that use Surface's API show up here by themselves."
+    : missing ? "Install Android Studio, or start Surface with --adb and the path to Android's adb program." : problem || "Start an Android emulator, or plug in a phone with USB debugging on. It appears here by itself.";
+}
+function setShow(next) {
+  show = next;
+  history.replaceState(null, "", next === "sims" ? "/canvas" : "/");
+  for (const button of document.querySelectorAll("[data-show]")) button.setAttribute("aria-current", button.dataset.show === show ? "page" : "false");
+  if (chosen && !isShown(current())) choose(null);
+  for (const phone of phones.values()) drawPhone(phone);
+  moved = false;
+  settle();
+  drawEmpty();
+  drawAll();
+}
+
+(async () => {
+  for (;;) {
+    if (!document.hidden && token) await refresh();
+    await new Promise((r) => setTimeout(r, phones.size > 300 ? 1000 : 400));
+  }
+})();
+
+// ---- buttons -------------------------------------------------------------------
+
+const middle = () => [stage.clientWidth / 2, stage.clientHeight / 2];
+$("in").onclick = () => zoomAt(...middle(), 1.25);
+$("out").onclick = () => zoomAt(...middle(), 0.8);
+$("fit").onclick = () => { moved = !!chosen; fit(chosen ? [chosen] : undefined); };
+$("mode-select").onclick = () => setMode("select");
+$("mode-control").onclick = () => {
+  const first = [...phones.values()].find((p) => isShown(p.data));
+  if (!chosen && first) choose(first.data.id, true);
+  setMode("control");
+  $("mode-control").blur();
+};
+for (const button of document.querySelectorAll("[data-act]")) {
+  button.onclick = () => {
+    const kind = button.dataset.act, phone = phones.get(chosen);
+    if (phone) act(phone, kind === "recents" ? { type: "key", key: "recents" } : { type: kind });
+    button.blur();
+  };
+}
+for (const button of document.querySelectorAll("[data-tab]")) button.onclick = () => setTab(button.dataset.tab);
+for (const side of ["left", "right"]) {
+  const button = $("show-" + side), show = (on) => { $(side).hidden = !on; button.setAttribute("aria-pressed", on); };
+  button.onclick = () => show($(side).hidden);
+  if (innerWidth <= 860) show(false);
+}
+for (const button of document.querySelectorAll("[data-show]")) button.onclick = () => setShow(button.dataset.show);
+addEventListener("resize", () => { if (!moved) fit(); });
+const drawMake = () => ($("make-run").hidden = !apps.find((a) => a.id === $("make-app").value)?.example);
+$("make-app").onchange = drawMake;
+$("new").onclick = async () => {
+  try {
+    if (!apps.length) apps = (await api("/apps")).apps;
+  } catch (error) {
+    return toast(error.message);
+  }
+  $("make-app").replaceChildren(...apps.map((a) => h("option", { value: a.id, textContent: a.name })));
+  drawMake();
+  $("make").showModal();
+};
+async function drawComputer() {
+  let got;
+  try {
+    got = await api("/phones");
+  } catch (error) {
+    $("computer-memory").textContent = error.message;
+    return $("computer-list").replaceChildren();
+  }
+  $("computer-memory").textContent = got.free_mb == null ? "" : `${gb(got.free_mb)} of ${gb(got.total_mb)} memory free. A phone needs about ${gb(got.needs_mb)}.`;
+  const words = { on: "On", starting: "Starting" };
+  $("computer-list").replaceChildren(...got.phones.map((phone) => h("div", { className: "choice" },
+    h("span", { className: "grow" }, h("b", { className: "cut", textContent: phone.name.replaceAll("_", " ") }), phone.problem && h("small", { textContent: phone.problem })),
+    words[phone.state] ? h("span", { className: "soft", textContent: words[phone.state] }) : h("button", { className: "button", type: "button", textContent: "Start", onclick: () => startPhone(phone.name) }))));
+}
+function showProblem(text) {
+  $("computer-problem").textContent = text;
+  $("computer-problem").hidden = !text;
+}
+async function startPhone(name) {
+  showProblem("");
+  try {
+    await api("/phones", { name, slim: $("computer-slim").checked });
+    $("computer-name").value = "";
+  } catch (error) {
+    return showProblem(error.message);
+  }
+  drawComputer();
+}
+async function openComputer() {
+  showProblem("");
+  $("computer-memory").textContent = "Looking for phones";
+  $("computer").showModal();
+  // Phones take up to a minute to start, so keep the list true while it is open.
+  while ($("computer").open) {
+    await drawComputer();
+    await new Promise((r) => setTimeout(r, 4000));
+  }
+}
+$("add-phone").onclick = $("empty-start").onclick = openComputer;
+$("computer-make").onclick = () => {
+  const name = $("computer-name");
+  if (name.value && name.reportValidity()) startPhone(name.value);
+  else name.focus();
+};
+$("make").onclose = () => {
+  if ($("make").returnValue !== "open") return;
+  if (show === "phones") setShow("sims");
+  openSimulators($("make-app").value, $("make-size").value, $("make-count").valueAsNumber, !$("make-run").hidden && $("make-example").checked);
+};
+applyView();
+setShow(show);
+</script>
+</body>
+</html>

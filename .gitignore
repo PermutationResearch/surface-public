@@ -1,0 +1,7 @@
+/target/
+var/
+*.png
+!examples/**/*.png
+!rn-host/examples/**/*.png
+!rn-host/test/fixtures/**/*.png
+.DS_Store

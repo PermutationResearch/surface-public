@@ -1,0 +1,137 @@
+//! `surface phone ...`: the same on Windows, macOS and Linux, without a server.
+
+use std::sync::Arc;
+use std::thread::sleep;
+use std::time::{Duration, Instant};
+
+use serde_json::{json, Value};
+use surface_android::{Phone, Phones};
+
+use crate::flag;
+
+const BOOT_LIMIT: Duration = Duration::from_secs(360);
+
+pub const USAGE: &str = "usage: surface phone list
+       surface phone start NAME [--slim] [--window] [--force]
+       surface phone stop NAME
+       surface phone slim NAME [--keep maps,messages] [--restart]
+       surface phone unslim NAME";
+
+pub fn run(phones: &Phones, args: &[String]) -> Result<String, String> {
+    let is = |name: &str| args.iter().any(|arg| arg == name);
+    let name = args.get(1).map_or("", String::as_str);
+    match args.first().map(String::as_str) {
+        Some("list") => {
+            phones.look();
+            Ok(list(&phones.computer()?))
+        }
+        Some("start") if !name.is_empty() => {
+            phones.look();
+            phones
+                .start(&json!({"name": name, "window": is("--window"), "force": is("--force")}))?;
+            eprintln!("starting {name}");
+            let phone = wait_for(phones, name)?;
+            if is("--slim") {
+                phone.slim(&Value::Null)?;
+            }
+            Ok(format!(
+                "{name} is ready as {}",
+                phone.summary()["id"].as_str().unwrap_or("")
+            ))
+        }
+        Some("stop") if !name.is_empty() => {
+            find(phones, name)?.stop()?;
+            Ok(format!("{name} is off"))
+        }
+        Some("slim") if !name.is_empty() => {
+            let keep = flag(args, "--keep").unwrap_or_default();
+            let keep: Vec<&str> = keep.split(',').filter(|id| !id.is_empty()).collect();
+            let phone = find(phones, name)?;
+            let slim = phone.slim(&json!({"keep": keep, "restart": is("--restart")}))?;
+            if is("--restart") {
+                // Surface starts it again when it has closed, so stay until then.
+                wait_for(phones, name)?;
+            }
+            Ok(format!("{} apps are off", count(&slim)))
+        }
+        Some("unslim") if !name.is_empty() => {
+            find(phones, name)?.unslim()?;
+            Ok(format!("every app on {name} is on again"))
+        }
+        _ => Err(USAGE.into()),
+    }
+}
+
+fn count(slim: &Value) -> usize {
+    slim["off"].as_array().map_or(0, Vec::len)
+}
+
+/// By the name it was made with, the name shown, or its id.
+fn find(phones: &Phones, name: &str) -> Result<Arc<Phone>, String> {
+    phones.look();
+    phones
+        .named(name)
+        .ok_or_else(|| format!("{name} is not on"))
+}
+
+fn wait_for(phones: &Phones, name: &str) -> Result<Arc<Phone>, String> {
+    let began = Instant::now();
+    while began.elapsed() < BOOT_LIMIT {
+        phones.look();
+        if let Some(phone) = phones.named(name) {
+            let now = phone.summary();
+            match now["power"].as_str() {
+                Some("on") if now["answering"] == true => return Ok(phone),
+                Some("stopped") => {
+                    return Err(now["stopped"].as_str().unwrap_or("it stopped").into())
+                }
+                _ => {}
+            }
+        }
+        if let Some(problem) = phones.start_problem(name) {
+            return Err(format!("{name} did not start: {problem}"));
+        }
+        sleep(Duration::from_secs(1));
+    }
+    Err(format!("{name} did not start within 6 minutes"))
+}
+
+fn list(computer: &Value) -> String {
+    let mut lines: Vec<String> = computer["phones"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|phone| {
+            let text = |name: &str| phone[name].as_str().unwrap_or("").to_string();
+            format!("{:<24} {}", text("name"), text("state"))
+        })
+        .collect();
+    if lines.is_empty() {
+        lines.push("no phones yet, make one with: surface phone start Pixel_A".into());
+    }
+    if let (Some(free), Some(needs)) = (computer["free_mb"].as_u64(), computer["needs_mb"].as_u64())
+    {
+        let gb = |mb: u64| mb as f64 / 1024.0;
+        lines.push(format!(
+            "{:.1} GB of memory free, a phone needs about {:.1} GB",
+            gb(free),
+            gb(needs)
+        ));
+    }
+    lines.join("\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_list_says_what_is_on_and_what_fits() {
+        let text = list(
+            &json!({"phones": [{"name": "Pixel_A", "state": "on"}], "free_mb": 2048, "needs_mb": 3072}),
+        );
+        assert!(text.contains("Pixel_A                  on"), "{text}");
+        assert!(text.ends_with("2.0 GB of memory free, a phone needs about 3.0 GB"));
+        assert!(list(&json!({"phones": []})).contains("surface phone start"));
+    }
+}

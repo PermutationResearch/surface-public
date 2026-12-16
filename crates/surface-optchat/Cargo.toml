@@ -1,0 +1,13 @@
+[package]
+name = "surface-optchat"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Append-only agent log with a constant-size summary view"
+
+[dependencies]
+serde_json = { workspace = true }
+surface-runtime = { path = "../surface-runtime" }
+surface-core = { path = "../surface-core" }
+serde = { workspace = true }
+base64 = "0.22.1"

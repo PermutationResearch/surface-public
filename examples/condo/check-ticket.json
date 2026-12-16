@@ -1,0 +1,22 @@
+{
+  "name": "check-ticket-and-tell-the-desk",
+  "actions": [
+    {"type": "assert", "nav": "tickets"},
+    {"type": "tap", "query": {"testID": "ticket-t1"}},
+    {"type": "assert", "nav": "ticket"},
+    {"type": "assert", "query": {"testID": "ticket-body"}, "contains": "mailboxes"},
+    {"type": "back"},
+    {"type": "tap", "query": {"testID": "nav-form"}},
+    {"type": "type", "query": {"testID": "field-unit"}, "text": "1204"},
+    {"type": "type", "query": {"testID": "field-summary"}, "text": "Heating stuck on"},
+    {"type": "tap", "query": {"testID": "submit"}},
+    {"type": "assert", "nav": "sent"},
+    {"type": "assert", "query": {"testID": "sent-title"}, "contains": "Request sent"},
+    {"type": "assert", "query": {"testID": "sent-summary"}, "contains": "Heating stuck on"},
+    {"type": "memory", "key": "lastTicket", "value": "t1"},
+    {"type": "open", "url": "condo://chat"},
+    {"type": "type", "query": {"testID": "field-draft"}, "text": "Hello desk, lobby leak is filed"},
+    {"type": "tap", "query": {"testID": "send"}},
+    {"type": "assert", "contains": "Hello desk, lobby leak is filed"}
+  ]
+}

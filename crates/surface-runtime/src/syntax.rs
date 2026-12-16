@@ -1,0 +1,1025 @@
+//! Small source front-ends. They cover the component subset and report any
+//! other tag or call as that API's name, which the builder turns into a stub.
+//!
+//! JSX also accepts `StyleSheet.create`, fragments (`<>` and `Fragment`),
+//! style arrays, and a `Pressable` callback of the form
+//! `({ pressed }) => ({ prop: pressed ? on : off })`. The resting branch is
+//! the style that gets painted. The pressed branch stays on the node for a
+//! later press-down frame.
+
+use std::collections::BTreeMap;
+
+use serde_json::{json, Value};
+
+use crate::spec::{NodeSpec, PressSpec, StyleSpec};
+
+pub fn parse_jsx(source: &str) -> Result<NodeSpec, String> {
+    let cleaned = strip_comments(source)?;
+    let styles = extract_stylesheets(&cleaned);
+    let start = cleaned.find('<').ok_or("jsx has no element")?;
+    let mut parser = Parser {
+        text: &cleaned,
+        i: start,
+        styles: &styles,
+    };
+    let node = parser.element(0)?;
+    if parser.rest().trim_start().starts_with('<') {
+        return Err("unexpected tag after JSX root".into());
+    }
+    Ok(node)
+}
+
+pub fn parse_swiftui(source: &str) -> Result<NodeSpec, String> {
+    let cleaned = strip_comments(source)?;
+    let styles = BTreeMap::new();
+    let mut parser = Parser {
+        text: &cleaned,
+        i: 0,
+        styles: &styles,
+    };
+    let mut wrappers = 0;
+    for keyword in ["struct ", "var "] {
+        parser.skip();
+        if parser.rest().starts_with(keyword) {
+            parser.i += parser
+                .rest()
+                .find('{')
+                .ok_or("expected a SwiftUI declaration body")?
+                + 1;
+            wrappers += 1;
+        }
+    }
+    let nodes = parser.swift_block_items(wrappers)?;
+    if wrappers == 2 && !parser.eat("}") {
+        return Err("unclosed SwiftUI struct".into());
+    }
+    parser.skip();
+    if !parser.rest().is_empty() || nodes.is_empty() {
+        return Err("expected a complete SwiftUI view".into());
+    }
+    if nodes.len() == 1 {
+        return Ok(nodes.into_iter().next().unwrap());
+    }
+    Ok(stack("VStack", nodes))
+}
+
+struct Parser<'a> {
+    text: &'a str,
+    i: usize,
+    styles: &'a BTreeMap<String, StyleSpec>,
+}
+
+impl<'a> Parser<'a> {
+    fn rest(&self) -> &'a str {
+        &self.text[self.i..]
+    }
+
+    fn skip(&mut self) {
+        let bytes = self.text.as_bytes();
+        while self.i < bytes.len() && bytes[self.i].is_ascii_whitespace() {
+            self.i += 1;
+        }
+    }
+
+    fn eat(&mut self, token: &str) -> bool {
+        self.skip();
+        if self.rest().starts_with(token) {
+            self.i += token.len();
+            true
+        } else {
+            false
+        }
+    }
+
+    fn ident(&mut self) -> Result<String, String> {
+        self.skip();
+        let start = self.i;
+        let bytes = self.text.as_bytes();
+        if start >= bytes.len() || !is_ident(bytes[start]) {
+            return Err(format!("expected a name at {}", snippet(self.rest())));
+        }
+        self.i += 1;
+        while self.i < bytes.len() && (is_ident(bytes[self.i]) || bytes[self.i].is_ascii_digit()) {
+            self.i += 1;
+        }
+        Ok(self.text[start..self.i].to_string())
+    }
+
+    // Advance on Unicode scalar boundaries. Byte increments elsewhere only consume ASCII tokens.
+    fn advance(&mut self) -> Result<char, String> {
+        let c = self
+            .rest()
+            .chars()
+            .next()
+            .ok_or("unexpected end of input")?;
+        self.i += c.len_utf8();
+        Ok(c)
+    }
+
+    fn string(&mut self) -> Result<String, String> {
+        self.skip();
+        let quote = self.advance()?;
+        if !matches!(quote, '"' | '\'') {
+            return Err("expected a string".into());
+        }
+        let start = self.i;
+        loop {
+            match self.advance()? {
+                c if c == quote => return Ok(self.text[start..self.i - 1].into()),
+                '\\' => {
+                    self.advance()?;
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn tag(&mut self) -> Result<String, String> {
+        let mut name = self.ident()?;
+        while self.eat(".") {
+            name.push('.');
+            name.push_str(&self.ident()?);
+        }
+        Ok(name)
+    }
+
+    fn element(&mut self, depth: usize) -> Result<NodeSpec, String> {
+        if depth >= 64 {
+            return Err("JSX nesting limit exceeded".into());
+        }
+        self.eat("<");
+        let opened = self.eat(">");
+        let name = if opened { String::new() } else { self.tag()? };
+        let kind = match name.as_str() {
+            "" | "React.Fragment" => "Fragment".to_string(),
+            _ => name.clone(),
+        };
+        let mut node = NodeSpec {
+            kind,
+            ..NodeSpec::default()
+        };
+        if !opened {
+            loop {
+                self.skip();
+                if self.eat("/>") {
+                    return Ok(node);
+                }
+                if self.eat(">") {
+                    break;
+                }
+                let attr = self.ident()?;
+                if !self.eat("=") {
+                    return Err(format!("missing value for {attr}"));
+                }
+                self.skip();
+                if self.rest().starts_with('{') {
+                    let body = self.delimited('{', '}')?;
+                    apply_attr(&mut node, &attr, &body, self.styles);
+                } else {
+                    let value = self.string()?;
+                    apply_attr(&mut node, &attr, &value, self.styles);
+                }
+            }
+        }
+        loop {
+            self.skip();
+            if self.eat("</") {
+                let close = if opened { String::new() } else { self.tag()? };
+                if close != name || !self.eat(">") {
+                    return Err(format!("expected </{name}>"));
+                }
+                break;
+            }
+            if self.rest().starts_with('<') {
+                node.children.push(self.element(depth + 1)?);
+            } else if self.i >= self.text.len() {
+                return Err("unclosed jsx element".into());
+            } else {
+                let start = self.i;
+                self.i += self.rest().find('<').unwrap_or(self.rest().len());
+                let text = self.text[start..self.i].trim();
+                if !text.is_empty() {
+                    if node.text.is_empty() {
+                        node.text = text.to_string();
+                    }
+                    if node.label.is_empty() {
+                        node.label = text.to_string();
+                    }
+                }
+            }
+        }
+        Ok(node)
+    }
+
+    fn delimited(&mut self, open: char, close: char) -> Result<String, String> {
+        self.skip();
+        if self.advance()? != open {
+            return Err(format!("expected {open}"));
+        }
+        let start = self.i;
+        let mut depth = 1;
+        loop {
+            match self.rest().chars().next() {
+                Some('"' | '\'') => {
+                    self.string()?;
+                }
+                Some(ch) => {
+                    self.advance()?;
+                    if ch == open {
+                        depth += 1;
+                    }
+                    if ch == close {
+                        depth -= 1;
+                        if depth == 0 {
+                            return Ok(self.text[start..self.i - 1].trim().into());
+                        }
+                    }
+                }
+                None => return Err(format!("expected {close}")),
+            }
+        }
+    }
+
+    fn swift_block_items(&mut self, depth: usize) -> Result<Vec<NodeSpec>, String> {
+        if depth >= 64 {
+            return Err("SwiftUI nesting limit exceeded".into());
+        }
+        let mut items = Vec::new();
+        loop {
+            self.skip();
+            if self.rest().is_empty() {
+                if depth > 0 {
+                    return Err("unclosed SwiftUI block".into());
+                }
+                break;
+            }
+            if depth > 0 && self.eat("}") {
+                break;
+            }
+            items.push(self.swift_call(depth)?);
+        }
+        Ok(items)
+    }
+
+    fn modifier(&mut self) -> Result<(), String> {
+        self.eat(".");
+        self.ident()?;
+        self.delimited('(', ')')?;
+        Ok(())
+    }
+
+    fn swift_call(&mut self, depth: usize) -> Result<NodeSpec, String> {
+        let kind = self.ident()?;
+        let mut node = NodeSpec {
+            kind: kind.clone(),
+            ..NodeSpec::default()
+        };
+        if self.rest().trim_start().starts_with('(') {
+            let args = self.delimited('(', ')')?;
+            apply_swift_args(&mut node, &args);
+        }
+        self.skip();
+        if self.eat("{") {
+            let children = self.swift_block_items(depth + 1)?;
+            if node.label.is_empty() {
+                if let Some(label) = children.iter().find_map(|child| {
+                    if child.kind == "Text" && !child.text.is_empty() {
+                        Some(child.text.clone())
+                    } else {
+                        None
+                    }
+                }) {
+                    node.label = label;
+                }
+            }
+            if is_container(&node.kind) {
+                node.children = children;
+            } else if node.on_press.is_none() {
+                if let Some(press) = children.iter().find_map(|child| child.on_press.clone()) {
+                    node.on_press = Some(press);
+                }
+            }
+        }
+        self.skip();
+        while self.rest().starts_with('.') {
+            self.modifier()?;
+            self.skip();
+        }
+        if node.kind == "go" && node.on_press.is_none() {
+            node.on_press = Some(PressSpec {
+                go: node.label.clone(),
+                ..PressSpec::default()
+            });
+        }
+        Ok(node)
+    }
+}
+
+fn apply_attr(node: &mut NodeSpec, name: &str, value: &str, styles: &BTreeMap<String, StyleSpec>) {
+    let value = value
+        .trim()
+        .trim_matches('"')
+        .trim_matches('\'')
+        .to_string();
+    match name {
+        "testID" | "testId" => node.test_id = value,
+        "placeholder" => node.placeholder = value,
+        "name" => node.name = value,
+        "src" => node.src = value,
+        "label" => node.label = value,
+        "repeatFrom" => node.repeat_from = value,
+        "onPress" | "onClick" => node.on_press = Some(press_from_shorthand(&value)),
+        "style" => {
+            let (style, pressed) = style_from_expr(&value, styles);
+            node.style = style;
+            node.pressed_style = pressed;
+        }
+        _ => {}
+    }
+}
+
+fn press_from_shorthand(value: &str) -> PressSpec {
+    let mut press = PressSpec::default();
+    if value == "back" {
+        press.back = true;
+        return press;
+    }
+    let mut parts = value.split(':');
+    match parts.next().unwrap_or("") {
+        "go" => {
+            press.go = parts.next().unwrap_or("").into();
+            press.param = parts.next().unwrap_or("").into();
+        }
+        "submit" => {
+            press.submit = parts
+                .next()
+                .unwrap_or("")
+                .split(',')
+                .filter(|s| !s.is_empty())
+                .map(|s| s.to_string())
+                .collect();
+            press.go = parts.next().unwrap_or("").into();
+        }
+        "send" => press.send = parts.next().unwrap_or("draft").into(),
+        other => press.go = other.into(),
+    }
+    press
+}
+
+fn style_from_expr(
+    expr: &str,
+    sheets: &BTreeMap<String, StyleSpec>,
+) -> (StyleSpec, Option<StyleSpec>) {
+    let body = arrow_rhs(expr.trim()).unwrap_or(expr.trim());
+    let mut src = Src { text: body, i: 0 };
+    styles_from_lit(&src.parse_value(), sheets)
+}
+
+fn extract_stylesheets(source: &str) -> BTreeMap<String, StyleSpec> {
+    let mut sheets = BTreeMap::new();
+    let needle = "StyleSheet.create";
+    let mut from = 0;
+    while let Some(rel) = source[from..].find(needle) {
+        let at = from + rel;
+        let name = binding_name(&source[..at]);
+        let mut src = Src {
+            text: source,
+            i: at + needle.len(),
+        };
+        src.skip();
+        if !src.eat("(") {
+            from = at + needle.len();
+            continue;
+        }
+        if let Lit::Obj(entries) = src.parse_value() {
+            for (rule, value) in entries {
+                let (style, _) = styles_from_lit(&value, &sheets);
+                sheets.insert(format!("{name}.{rule}"), style);
+            }
+        }
+        from = src.i.max(at + needle.len());
+    }
+    sheets
+}
+
+fn binding_name(before: &str) -> String {
+    let trimmed = before.trim_end();
+    let Some(head) = trimmed.strip_suffix('=') else {
+        return "styles".into();
+    };
+    let head = head.trim_end();
+    let bytes = head.as_bytes();
+    let mut end = bytes.len();
+    while end > 0 && bytes[end - 1].is_ascii_whitespace() {
+        end -= 1;
+    }
+    let mut start = end;
+    while start > 0 && (bytes[start - 1].is_ascii_alphanumeric() || bytes[start - 1] == b'_') {
+        start -= 1;
+    }
+    if start == end {
+        "styles".into()
+    } else {
+        head[start..end].to_string()
+    }
+}
+
+fn arrow_rhs(expr: &str) -> Option<&str> {
+    let bytes = expr.as_bytes();
+    let mut i = 0;
+    let mut quote = 0u8;
+    while i + 1 < bytes.len() {
+        let ch = bytes[i];
+        if quote != 0 {
+            if ch == quote {
+                quote = 0;
+            }
+            i += 1;
+            continue;
+        }
+        if ch == b'\'' || ch == b'"' {
+            quote = ch;
+            i += 1;
+            continue;
+        }
+        if ch == b'=' && bytes[i + 1] == b'>' {
+            return Some(expr[i + 2..].trim());
+        }
+        i += 1;
+    }
+    None
+}
+
+#[derive(Clone, Debug)]
+enum Lit {
+    Str(String),
+    Num(f32),
+    Name(String),
+    Obj(Vec<(String, Lit)>),
+    Arr(Vec<Lit>),
+    Tern {
+        cond: Box<Lit>,
+        yes: Box<Lit>,
+        no: Box<Lit>,
+    },
+    Empty,
+}
+
+struct Src<'a> {
+    text: &'a str,
+    i: usize,
+}
+
+impl<'a> Src<'a> {
+    fn rest(&self) -> &'a str {
+        &self.text[self.i..]
+    }
+
+    fn skip(&mut self) {
+        let bytes = self.text.as_bytes();
+        while self.i < bytes.len() && bytes[self.i].is_ascii_whitespace() {
+            self.i += 1;
+        }
+    }
+
+    fn eat(&mut self, token: &str) -> bool {
+        self.skip();
+        if self.rest().starts_with(token) {
+            self.i += token.len();
+            true
+        } else {
+            false
+        }
+    }
+
+    fn parse_value(&mut self) -> Lit {
+        let primary = self.parse_primary();
+        self.skip();
+        if self.eat("?") {
+            let yes = self.parse_value();
+            self.eat(":");
+            let no = self.parse_value();
+            return Lit::Tern {
+                cond: Box::new(primary),
+                yes: Box::new(yes),
+                no: Box::new(no),
+            };
+        }
+        primary
+    }
+
+    fn parse_primary(&mut self) -> Lit {
+        self.skip();
+        if self.i >= self.text.len() {
+            return Lit::Empty;
+        }
+        let ch = self.rest().chars().next().unwrap();
+        if ch == '"' || ch == '\'' {
+            return Lit::Str(self.string());
+        }
+        if ch == '{' {
+            return self.parse_object();
+        }
+        if ch == '[' {
+            return self.parse_array();
+        }
+        if ch == '(' {
+            self.eat("(");
+            let inner = self.parse_value();
+            self.eat(")");
+            return inner;
+        }
+        if ch == '-' || ch.is_ascii_digit() {
+            return Lit::Num(self.number());
+        }
+        if ch.is_ascii_alphabetic() || ch == '_' {
+            return Lit::Name(self.dotted());
+        }
+        self.i += ch.len_utf8();
+        Lit::Empty
+    }
+
+    fn parse_object(&mut self) -> Lit {
+        self.eat("{");
+        let mut entries = Vec::new();
+        loop {
+            self.skip();
+            if self.i >= self.text.len() || self.eat("}") {
+                break;
+            }
+            let key = if self.rest().starts_with('"') || self.rest().starts_with('\'') {
+                self.string()
+            } else {
+                self.ident()
+            };
+            self.eat(":");
+            entries.push((key, self.parse_value()));
+            self.eat(",");
+        }
+        Lit::Obj(entries)
+    }
+
+    fn parse_array(&mut self) -> Lit {
+        self.eat("[");
+        let mut items = Vec::new();
+        loop {
+            self.skip();
+            if self.i >= self.text.len() || self.eat("]") {
+                break;
+            }
+            items.push(self.parse_value());
+            self.eat(",");
+        }
+        Lit::Arr(items)
+    }
+
+    fn string(&mut self) -> String {
+        let quote = self.rest().chars().next().unwrap_or('"');
+        self.i += quote.len_utf8();
+        let start = self.i;
+        while self.i < self.text.len() && !self.rest().starts_with(quote) {
+            let ch = self.rest().chars().next().unwrap();
+            self.i += ch.len_utf8();
+        }
+        let value = self.text[start..self.i].to_string();
+        if self.rest().starts_with(quote) {
+            self.i += quote.len_utf8();
+        }
+        value
+    }
+
+    fn ident(&mut self) -> String {
+        let start = self.i;
+        let bytes = self.text.as_bytes();
+        if self.i < bytes.len() && is_ident(bytes[self.i]) {
+            self.i += 1;
+            while self.i < bytes.len()
+                && (is_ident(bytes[self.i]) || bytes[self.i].is_ascii_digit())
+            {
+                self.i += 1;
+            }
+        }
+        self.text[start..self.i].to_string()
+    }
+
+    fn dotted(&mut self) -> String {
+        let mut name = self.ident();
+        while self.eat(".") {
+            name.push('.');
+            name.push_str(&self.ident());
+        }
+        name
+    }
+
+    fn number(&mut self) -> f32 {
+        let start = self.i;
+        if self.rest().starts_with('-') {
+            self.i += 1;
+        }
+        let bytes = self.text.as_bytes();
+        while self.i < bytes.len() && (bytes[self.i].is_ascii_digit() || bytes[self.i] == b'.') {
+            self.i += 1;
+        }
+        self.text[start..self.i].parse().unwrap_or(0.0)
+    }
+}
+
+fn styles_from_lit(
+    lit: &Lit,
+    sheets: &BTreeMap<String, StyleSpec>,
+) -> (StyleSpec, Option<StyleSpec>) {
+    match lit {
+        Lit::Arr(items) => {
+            let mut idle = StyleSpec::default();
+            let mut pressed = None;
+            for item in items {
+                let (next, next_pressed) = styles_from_lit(item, sheets);
+                merge_style(&mut idle, &next);
+                if let Some(extra) = next_pressed {
+                    let slot = pressed.get_or_insert_with(|| idle.clone());
+                    merge_style(slot, &extra);
+                } else if let Some(slot) = pressed.as_mut() {
+                    merge_style(slot, &next);
+                }
+            }
+            (idle, pressed)
+        }
+        Lit::Obj(entries) => {
+            let mut idle = StyleSpec::default();
+            let mut pressed = StyleSpec::default();
+            let mut saw = false;
+            for (key, value) in entries {
+                if let Lit::Tern { cond, yes, no } = value {
+                    if mentions_pressed(cond) {
+                        saw = true;
+                        apply_prop(&mut idle, key, no, sheets);
+                        apply_prop(&mut pressed, key, yes, sheets);
+                        continue;
+                    }
+                }
+                apply_prop(&mut idle, key, value, sheets);
+                apply_prop(&mut pressed, key, value, sheets);
+            }
+            (idle, if saw { Some(pressed) } else { None })
+        }
+        Lit::Tern { cond, yes, no } if mentions_pressed(cond) => {
+            let (idle, _) = styles_from_lit(no, sheets);
+            let (pressed, _) = styles_from_lit(yes, sheets);
+            (idle, Some(pressed))
+        }
+        Lit::Name(name) => (sheets.get(name).cloned().unwrap_or_default(), None),
+        _ => (StyleSpec::default(), None),
+    }
+}
+
+fn mentions_pressed(lit: &Lit) -> bool {
+    match lit {
+        Lit::Name(name) => name == "pressed",
+        Lit::Tern { cond, yes, no } => {
+            mentions_pressed(cond) || mentions_pressed(yes) || mentions_pressed(no)
+        }
+        _ => false,
+    }
+}
+
+fn apply_prop(style: &mut StyleSpec, key: &str, value: &Lit, sheets: &BTreeMap<String, StyleSpec>) {
+    if let Lit::Name(name) = value {
+        if let Some(other) = sheets.get(name) {
+            merge_style(style, other);
+            return;
+        }
+    }
+    match key {
+        "flexDirection" => style.flex_direction = lit_str(value),
+        "flex" => style.flex = lit_num(value),
+        "padding" => style.padding = lit_num(value),
+        "paddingHorizontal" => style.padding_horizontal = lit_num(value),
+        "paddingVertical" => style.padding_vertical = lit_num(value),
+        "paddingTop" => style.padding_top = lit_num(value),
+        "paddingRight" => style.padding_right = lit_num(value),
+        "paddingBottom" => style.padding_bottom = lit_num(value),
+        "paddingLeft" => style.padding_left = lit_num(value),
+        "gap" => style.gap = lit_num(value),
+        "backgroundColor" => style.background_color = lit_str(value),
+        "color" => style.color = lit_str(value),
+        "fontSize" => style.font_size = lit_num(value),
+        "alignItems" => style.align_items = lit_str(value),
+        "alignSelf" => style.align_self = lit_str(value),
+        "justifyContent" => style.justify_content = lit_str(value),
+        "width" => style.width = lit_json(value),
+        "height" => style.height = lit_json(value),
+        _ => {}
+    }
+}
+
+fn merge_style(base: &mut StyleSpec, extra: &StyleSpec) {
+    if extra.flex_direction.is_some() {
+        base.flex_direction = extra.flex_direction.clone();
+    }
+    if extra.flex.is_some() {
+        base.flex = extra.flex;
+    }
+    if extra.padding.is_some() {
+        base.padding = extra.padding;
+    }
+    if extra.padding_horizontal.is_some() {
+        base.padding_horizontal = extra.padding_horizontal;
+    }
+    if extra.padding_vertical.is_some() {
+        base.padding_vertical = extra.padding_vertical;
+    }
+    if extra.padding_top.is_some() {
+        base.padding_top = extra.padding_top;
+    }
+    if extra.padding_right.is_some() {
+        base.padding_right = extra.padding_right;
+    }
+    if extra.padding_bottom.is_some() {
+        base.padding_bottom = extra.padding_bottom;
+    }
+    if extra.padding_left.is_some() {
+        base.padding_left = extra.padding_left;
+    }
+    if extra.gap.is_some() {
+        base.gap = extra.gap;
+    }
+    if extra.background_color.is_some() {
+        base.background_color = extra.background_color.clone();
+    }
+    if extra.color.is_some() {
+        base.color = extra.color.clone();
+    }
+    if extra.font_size.is_some() {
+        base.font_size = extra.font_size;
+    }
+    if extra.width.is_some() {
+        base.width = extra.width.clone();
+    }
+    if extra.height.is_some() {
+        base.height = extra.height.clone();
+    }
+    if extra.align_items.is_some() {
+        base.align_items = extra.align_items.clone();
+    }
+    if extra.align_self.is_some() {
+        base.align_self = extra.align_self.clone();
+    }
+    if extra.justify_content.is_some() {
+        base.justify_content = extra.justify_content.clone();
+    }
+}
+
+fn lit_str(value: &Lit) -> Option<String> {
+    match value {
+        Lit::Str(text) | Lit::Name(text) => Some(text.clone()),
+        Lit::Num(n) => Some(n.to_string()),
+        _ => None,
+    }
+}
+
+fn lit_num(value: &Lit) -> Option<f32> {
+    match value {
+        Lit::Num(n) => Some(*n),
+        Lit::Str(text) => text.parse().ok(),
+        _ => None,
+    }
+}
+
+fn lit_json(value: &Lit) -> Option<Value> {
+    match value {
+        Lit::Num(n) => Some(json!(*n)),
+        Lit::Str(text) | Lit::Name(text) => Some(Value::String(text.clone())),
+        _ => None,
+    }
+}
+
+/// Read only the first quoted literal, leaving any following named arguments alone.
+fn first_literal(args: &str) -> Option<String> {
+    let from = args.find('"')?;
+    serde_json::Deserializer::from_str(&args[from..])
+        .into_iter::<String>()
+        .next()?
+        .ok()
+}
+
+fn apply_swift_args(node: &mut NodeSpec, args: &str) {
+    if let Some(literal) = first_literal(args) {
+        match node.kind.as_str() {
+            "Text" | "Button" => {
+                node.text = literal.clone();
+                node.label = literal;
+            }
+            "TextField" => node.placeholder = literal,
+            "Image" => node.src = literal,
+            _ => node.label = literal,
+        }
+    }
+    if let Some(name) = args
+        .split_once("text:")
+        .and_then(|(_, tail)| first_literal(tail))
+    {
+        node.name = name;
+    }
+    if let Some(go) = args
+        .split_once("go(")
+        .and_then(|(_, tail)| first_literal(tail))
+    {
+        node.on_press = Some(PressSpec {
+            go,
+            ..PressSpec::default()
+        });
+    }
+}
+
+fn is_container(kind: &str) -> bool {
+    matches!(
+        kind,
+        "VStack" | "HStack" | "ScrollView" | "List" | "View" | "ZStack"
+    )
+}
+
+fn stack(kind: &str, children: Vec<NodeSpec>) -> NodeSpec {
+    NodeSpec {
+        kind: kind.into(),
+        children,
+        ..NodeSpec::default()
+    }
+}
+
+fn strip_comments(source: &str) -> Result<String, String> {
+    let mut out = String::with_capacity(source.len());
+    let mut chars = source.chars().peekable();
+    while let Some(ch) = chars.next() {
+        match (ch, chars.peek().copied()) {
+            ('/', Some('/')) => {
+                for c in chars.by_ref() {
+                    if c == '\n' {
+                        out.push(c);
+                        break;
+                    }
+                }
+            }
+            ('/', Some('*')) => {
+                chars.next();
+                loop {
+                    let c = chars.next().ok_or("unclosed block comment")?;
+                    if c == '*' && chars.next_if_eq(&'/').is_some() {
+                        break;
+                    }
+                }
+                out.push(' ');
+            }
+            ('"' | '\'' | '`', _) => {
+                out.push(ch);
+                while let Some(c) = chars.next() {
+                    out.push(c);
+                    if c == ch {
+                        break;
+                    }
+                    if c == '\\' {
+                        out.push(chars.next().ok_or("unfinished escape")?);
+                    }
+                }
+            }
+            _ => out.push(ch),
+        }
+    }
+    Ok(out)
+}
+
+fn is_ident(byte: u8) -> bool {
+    byte.is_ascii_alphabetic() || byte == b'_'
+}
+
+fn snippet(text: &str) -> String {
+    text.chars().take(24).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn jsx_button_and_unknown_tag() {
+        let tree = parse_jsx(
+            r#"
+            export function Row() {
+              return (
+                <View testID="row">
+                  <Text>Lobby leak</Text>
+                  <Button testID="open" onPress="go:ticket:t1">Open</Button>
+                  <MapView />
+                </View>
+              );
+            }
+        "#,
+        )
+        .unwrap();
+        assert_eq!(tree.kind, "View");
+        assert_eq!(tree.children[1].test_id, "open");
+        assert_eq!(tree.children[1].on_press.as_ref().unwrap().go, "ticket");
+        assert_eq!(tree.children[2].kind, "MapView");
+    }
+
+    #[test]
+    fn stylesheet_fragment_and_pressable_callback() {
+        let tree = parse_jsx(include_str!("../../../examples/condo/Row.jsx")).unwrap();
+        assert_eq!(tree.kind, "Fragment");
+        let row = &tree.children[0];
+        assert_eq!(row.style.flex_direction.as_deref(), Some("row"));
+        assert_eq!(row.style.padding, Some(4.0));
+        assert_eq!(row.style.gap, Some(8.0));
+        assert_eq!(row.children[0].style.font_size, Some(14.0));
+        assert_eq!(row.children[0].style.color.as_deref(), Some("#1c1915"));
+        let press = &tree.children[1];
+        assert_eq!(press.kind, "Pressable");
+        assert_eq!(press.style.background_color.as_deref(), Some("#c45c26"));
+        assert_eq!(press.style.padding, Some(12.0));
+        assert_eq!(
+            press
+                .pressed_style
+                .as_ref()
+                .unwrap()
+                .background_color
+                .as_deref(),
+            Some("#1f3a34")
+        );
+        assert_eq!(press.pressed_style.as_ref().unwrap().padding, Some(12.0));
+        assert_eq!(tree.children[2].kind, "MapView");
+    }
+
+    #[test]
+    fn swiftui_vstack_button_and_map() {
+        let tree = parse_swiftui(
+            r#"
+            VStack {
+              Text("Tickets")
+              Map("building")
+              Button("Open") { go("ticket") }
+            }
+        "#,
+        )
+        .unwrap();
+        assert_eq!(tree.kind, "VStack");
+        assert_eq!(tree.children[0].text, "Tickets");
+        assert_eq!(tree.children[1].kind, "Map");
+        assert_eq!(tree.children[2].label, "Open");
+        assert_eq!(tree.children[2].on_press.as_ref().unwrap().go, "ticket");
+    }
+}
+
+#[cfg(test)]
+mod input_tests {
+    use super::*;
+
+    #[test]
+    fn jsx_preserves_multibyte_text_attributes_and_expressions() {
+        let node = parse_jsx(r#"<Text testID="Québec" label={"🌐"}>Café 中文</Text>"#).unwrap();
+        assert_eq!(node.test_id, "Québec");
+        assert_eq!(node.label, "🌐");
+        assert_eq!(node.text, "Café 中文");
+    }
+
+    #[test]
+    fn quoted_comments_and_parentheses_are_content() {
+        let node = parse_swiftui(r#"Text("Café ) https://site/*ok*/").padding(4)"#).unwrap();
+        assert_eq!(node.text, "Café ) https://site/*ok*/");
+        let image = parse_jsx(r#"<Image src="https://example.org/image" />"#).unwrap();
+        assert_eq!(image.src, "https://example.org/image");
+    }
+
+    #[test]
+    fn swift_body_and_escaped_quotes_preserve_the_label() {
+        let tree =
+            parse_swiftui(r#"struct Home: View { var body: some View { Text("Le \"café\"") } }"#)
+                .unwrap();
+        assert_eq!(tree.text, "Le \"café\"");
+    }
+
+    #[test]
+    fn jsx_requires_matching_tags() {
+        for source in [
+            "<Text>ok</View>",
+            "<><Text/></View>",
+            "<View></View",
+            "<Text label />",
+            "<Text/></View>",
+            "<Text/><Text/>",
+        ] {
+            assert!(parse_jsx(source).is_err(), "{source}");
+        }
+    }
+
+    #[test]
+    fn swift_rejects_unbalanced_calls_blocks_and_malformed_modifiers() {
+        for source in [
+            "VStack { Text(\"A\")",
+            "Text(\"A\"",
+            ".padding(4)",
+            "Text(\"A\").padding(",
+            "Text(\"A\") }",
+        ] {
+            assert!(parse_swiftui(source).is_err(), "{source}");
+        }
+    }
+}

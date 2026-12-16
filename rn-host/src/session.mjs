@@ -1,0 +1,191 @@
+// A live React Native screen. The React tree stays mounted; press() and type()
+// run the real handlers, React re-renders in place, and spec() lowers the new
+// tree to a Surface AppSpec. This is what turns the snapshot (Phases 1–2) into
+// a running app: tap "New request" and the next spec shows the updated count.
+import React from "react";
+import { createRoot, run, serialize, textOf, update } from "./reconciler.mjs";
+import { System } from "./system.mjs";
+
+// We flush renders ourselves; we are not a test runner.
+globalThis.IS_REACT_ACT_ENVIRONMENT = false;
+
+// The answers to a permission pop-up, left to right.
+const ANSWERS = [
+  { id: "system-deny", label: "Don't Allow", allow: false },
+  { id: "system-allow", label: "Allow", allow: true },
+];
+
+function dialogTitle(app, { permission }, os) {
+  if (permission === "bluetooth") {
+    return os === "android"
+      ? `Allow ${app} to find, connect to, and determine the relative position of nearby devices?`
+      : `${app} would like to use Bluetooth`;
+  }
+  return `Allow ${app} to use ${permission}?`;
+}
+
+// The pop-up over the dimmed screen, as the phone's own UI would draw it.
+function withDialog(body, title) {
+  const button = ({ id, label }) => ({ type: "Button", testID: id, text: label, style: { flex: 1 } });
+  return {
+    type: "View",
+    style: { flex: 1 },
+    children: [
+      body,
+      {
+        type: "View",
+        testID: "system-dialog",
+        style: {
+          position: "absolute", top: 0, right: 0, bottom: 0, left: 0,
+          justifyContent: "center", padding: 40, backgroundColor: "#00000088",
+        },
+        children: [
+          {
+            type: "View",
+            style: { padding: 20, gap: 20, backgroundColor: "#ffffff" },
+            children: [
+              { type: "Text", text: title, style: { fontSize: 17, color: "#191a1d" } },
+              { type: "View", style: { flexDirection: "row", gap: 12 }, children: ANSWERS.map(button) },
+            ],
+          },
+        ],
+      },
+    ],
+  };
+}
+
+export class Session {
+  constructor(name, Component, system = new System()) {
+    this.name = name;
+    this.system = system;
+    const { container, root } = createRoot();
+    this.container = container;
+    this.root = root;
+    this.ids = new WeakMap(); // instance → stable id, kept across re-renders
+    this.byId = new Map(); // current id → instance, rebuilt each spec()
+    this.counter = 0;
+    this.errors = []; // what async handlers and native listeners failed with, latest last
+    system.report = (error) => this.report(error);
+    update(root, React.createElement(Component));
+  }
+
+  // Unmount the screen so its effects clean up and its timers stop.
+  close() {
+    update(this.root, null);
+    this.system.close();
+  }
+
+  report(error) {
+    this.errors.push(String(error?.message ?? error));
+    this.errors = this.errors.slice(-20);
+    console.error(`${this.name}: a handler failed:`, error);
+  }
+
+  idFor(instance, field) {
+    let id = this.ids.get(instance);
+    if (!id) {
+      id = (field ? "f" : "b") + this.counter++;
+      this.ids.set(instance, id);
+    }
+    return id;
+  }
+
+  // Serialize the current tree, assigning ids to interactive nodes and
+  // recording them so events can target them by id.
+  refresh() {
+    this.byId = new Map();
+    const interactive = [];
+    const tag = (node) => {
+      const props = node.props || {};
+      const field = node.type === "TextInput";
+      const pressable = typeof props.onPress === "function" || node.type === "Button";
+      if (!field && !pressable) return null;
+      const id = this.idFor(node, field);
+      this.byId.set(id, node);
+      interactive.push({
+        id,
+        kind: node.type,
+        testID: props.testID ?? "",
+        label: props.title ?? props.accessibilityLabel ?? textOf(node),
+        pressable,
+        field,
+        disabled: Boolean(props.disabled) || props.editable === false,
+      });
+      return id;
+    };
+    const { app, droppedStyles } = serialize(this.container, this.name, tag);
+    const rest = { droppedStyles, errors: [...this.errors], missing: [...this.system.missing] };
+    const { dialog } = this.system;
+    if (!dialog) return { app, interactive, dialog: null, ...rest };
+
+    // A pop-up covers the app: until it is answered, only its buttons work.
+    const title = dialogTitle(this.name, dialog, this.system.os);
+    const home = app.screens.home;
+    home.body = withDialog(home.body, title);
+    this.byId.clear();
+    const buttons = ANSWERS.map(({ id, label }) => ({
+      id, kind: "SystemButton", testID: id, label, pressable: true, field: false, disabled: false,
+    }));
+    return { app, interactive: buttons, dialog: title, ...rest };
+  }
+
+  notFound(message) {
+    const hint = this.system.dialog ? ". A system pop-up is open: press Allow or Don't Allow first" : "";
+    return new Error(message + hint);
+  }
+
+  // Run an event handler. One that throws fails the event; one that fails
+  // later, after an await, is kept in `errors` for the next reads.
+  fire(fn, arg) {
+    let result;
+    run(() => {
+      result = fn(arg);
+    });
+    if (typeof result?.then === "function") result.then(undefined, (error) => this.report(error));
+  }
+
+  // Read the tree now: a timer or a fetch may have re-rendered it since the
+  // last event.
+  spec() {
+    return this.refresh();
+  }
+
+  // The props of an element that is on screen and accepts input.
+  target(id) {
+    const { interactive } = this.refresh();
+    const node = this.byId.get(id);
+    if (!node) throw this.notFound("no such element: " + id);
+    if (interactive.find((e) => e.id === id).disabled) throw new Error(id + " is disabled");
+    return node.props;
+  }
+
+  press(id) {
+    const answer = this.system.dialog && ANSWERS.find((a) => a.id === id);
+    if (answer) {
+      this.system.answer(answer.allow);
+      return this.refresh();
+    }
+    const fn = this.target(id).onPress;
+    if (typeof fn !== "function") throw new Error(id + " has no onPress");
+    this.fire(fn, { nativeEvent: {} });
+    return this.refresh();
+  }
+
+  type(id, text) {
+    const fn = this.target(id).onChangeText;
+    if (typeof fn !== "function") throw new Error(id + " has no onChangeText");
+    this.fire(fn, String(text));
+    return this.refresh();
+  }
+
+  // Resolve an event target given an id, the app's own testID or a visible label.
+  resolve(target, wantField = false) {
+    const { interactive } = this.refresh();
+    const usable = interactive.filter((e) => (wantField ? e.field : e.pressable));
+    for (const key of ["id", "testID", "label"]) {
+      const hit = usable.find((e) => e[key] === target);
+      if (hit) return hit.id;
+    }
+    throw this.notFound("no element matches: " + target);
+  }
+}

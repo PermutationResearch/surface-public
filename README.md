@@ -1,0 +1,145 @@
+# Surface
+
+Surface runs mobile UI simulations in one local Rust process. Supply a JSON element tree or a supported JSX or SwiftUI fragment, drive the session with actions, then check its accessibility tree, assertions or pixels. OptChat adds a persistent chat and a scripted ticket demo.
+
+## Start a server
+
+```bash
+cargo build --locked --release -p surface-cli
+./target/release/surface serve --bind 127.0.0.1:8787 --apps examples/condo
+```
+
+The same commands work on Linux, macOS and Windows. On Windows the program is `target\release\surface.exe`. Each pull request check on GitHub also keeps the built program for all three for a week.
+
+On macOS, `bash scripts/install-macos.sh` builds the CLI, installs it in `~/.local/bin` and starts the login service. Reinstalling ends running sessions. The built-in condo app is always available. The optional `--apps` directory contributes immediate regular files by stem. It skips symlinks and subdirectories.
+
+Open [the simulators](http://127.0.0.1:8787/canvas). Copy the token from the checkout, paste it into **Local access token** and click **Connect**. On macOS `pbcopy < var/optchat/access-token` copies it, in PowerShell `Get-Content var\optchat\access-token | Set-Clipboard`, and on Linux `cat var/optchat/access-token` shows it. The token stays in the tab's session storage. Reload old tabs after an upgrade. **New simulator** opens one or many screens of an app, and can let an agent run the app's example on each. Select a screen to see its layers, leave comments for the next agent, and read under **Activity** what was done and what the agent remembers. **Control** lets you tap, scroll and type on it. Screens that agents open through the API appear by themselves.
+
+Set `SURFACE_ASSETS` to the one folder `Image` nodes may load PNG and JPEG files from. Without it, or for a file outside it, an image paints as a labeled box.
+
+## Real Android phones
+
+The same page shows real phones next to the simulators: [Home](http://127.0.0.1:8787/) has both. It shows every phone and emulator that `adb` lists, running its real installed apps. Surface finds `adb` in the Android SDK by itself. Pass `--adb path/to/adb` or set `SURFACE_ADB` to use another.
+
+- The screen is live video. Scroll or drag to move around, Ctrl and scroll to zoom.
+- Select a phone to list the layers of the app on it, then click an element for its size, position and text. Sizes are in Android's dp. They describe the installed app and cannot be changed from here.
+- **Control** makes clicks, drags, the wheel and the keyboard act on the phone.
+- **Notes** leave a message for the agent, tied to the selected element. Its next action reply counts the open ones in `open_notes`. Notes are kept in `var/optchat/phones`.
+
+**+ Phone** starts an emulator from an installed Android SDK, and makes it first when the name is new. The same works in a terminal, with `surface` standing for the program you built:
+
+```bash
+surface phone list
+surface phone start Pixel_A --slim
+surface phone slim Pixel_A --keep maps,messages
+surface phone unslim Pixel_A
+surface phone stop Pixel_A
+```
+
+A phone needs about 3 GB of free memory, and a new one about 4 GB the first time. Surface refuses to start one that does not fit. `--force` starts it anyway.
+
+Slim mode switches off up to 26 Google apps such as YouTube, Gmail and the assistant, which leaves more of the phone's memory for the app you test. An app that another installed app says it uses stays on. One that somebody opens is switched on again. Undo switches on exactly what slim mode switched off, also after a crash, because the list is kept on the phone.
+
+An emulator that crashes or freezes is started again by itself, on the same id and with the same options, and its last app is opened. This takes half a minute to a minute. Its notes, activity and agent stay. A phone whose saved state is broken is started without it. After three restarts in ten minutes Surface leaves it off, says why, and shows a **Start again** button. An emulator you close yourself stays closed. Surface cannot restart a real phone.
+
+Agents use the same API, with an `agent` name that the page shows beside the cursor:
+
+```bash
+curl -fsS -H "$auth" "$base/devices"
+curl -fsS -H "$auth" -H 'Content-Type: application/json' -d '{"agent":"reply-check","type":"tap","query":{"contains":"Start Messaging"}}' "$base/devices/emulator-5554/actions"
+```
+
+Actions are `tap`, `long_press`, `type`, `swipe`, `scroll`, `back`, `home`, `key`, `open`, `wait` and `assert`. A `query` takes `testID`, `role`, `label` or `contains`, and needs about two seconds because Android reads the whole screen first. `x` and `y` in the phone's pixels act at once.
+
+A look lists what can be read or tapped as short numbered lines. Agents tap a line by its number, and can send several actions at once and get the next look back with the reply:
+
+```bash
+curl -fsS -H "$auth" "$base/devices/emulator-5554/look"
+curl -fsS -H "$auth" -H 'Content-Type: application/json' -d '{"agent":"reply-check","actions":[{"type":"tap","n":4,"look":1}],"then":"look"}' "$base/devices/emulator-5554/actions"
+```
+
+A number from an old look is refused when the screen may have changed since. Typing takes plain English characters only, and what was typed is not logged.
+
+## Connect an agent
+
+Every `/v1` request including WebSocket upgrades needs a bearer token. Treat it as full control of this local instance. The server creates a private token file unless you set `SURFACE_TOKEN` before startup. The default directory is `var/optchat`, relative to the server working directory. Override it with `SURFACE_OPTCHAT_DIR`.
+
+```bash
+base=http://127.0.0.1:8787/v1
+auth="Authorization: Bearer $(cat var/optchat/access-token)"
+created=$(curl -fsS -H "$auth" -H 'Content-Type: application/json' -d '{"app":"condo"}' "$base/sessions")
+sid=$(printf '%s' "$created" | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')
+curl -fsS -H "$auth" "$base/sessions/$sid/observe"
+curl -fsS -H "$auth" -H 'Content-Type: application/json' -d '{"type":"tap","query":{"testID":"ticket-t1"}}' "$base/sessions/$sid/actions"
+curl -fsS -H "$auth" "$base/sessions/$sid/screenshot.png" -o ticket.png
+curl -fsS -H "$auth" -X DELETE "$base/sessions/$sid"
+```
+
+Check the action report's `ok`, `code`, `detail` and `claims`, even for HTTP 200. Record the observed `revision` on an action to reject stale decisions. See [the API and persistence notes](ARCHITECTURE.md) for screenshot comparisons, waits, limits and recovery.
+
+## Run checks
+
+```bash
+cargo fetch --locked
+bash scripts/check.sh
+```
+
+The checks use Rust with rustfmt and Clippy, Python 3 and Node.js. Set `SURFACE_BROWSER_TEST=1` to include a Chromium smoke test with Playwright available to Node and its Chromium installed. Both server tests start separate ephemeral loopback instances. The Rust suite includes a 10,000-message view budget check.
+
+```bash
+./target/release/surface run --script examples/condo/check-ticket.json
+./target/release/surface chat
+./target/release/surface bench --sessions 100
+```
+
+The benchmark reports mean open time, elapsed time through the last ticket script and total process RSS with all sessions retained. Timings depend on the app and host. It excludes HTTP, chat I/O and screenshots.
+
+After changing the painter, rebuild with the wasm32-unknown-unknown Rust target installed.
+
+```bash
+cargo build --locked --target wasm32-unknown-unknown --release -p surface-wasm
+cp target/wasm32-unknown-unknown/release/surface_wasm.wasm crates/surface-cli/paint.wasm
+node scripts/wasm-parity.mjs
+cargo build --locked --release -p surface-cli
+```
+
+Yes, that is a hosted model.
+
+### What you would be offering
+
+- Users (or their agents) supply a task and a vision model (or you provide one).
+- You run the emulator or device fleet.
+- Your infrastructure handles:
+  - Device provisioning
+  - Screen capture / video stream
+  - Action execution (tap, swipe, type)
+  - Proxy / IP assignment
+  - Fingerprint and TLS metadata collection
+  - Ban-signal scoring and recovery actions
+- The user’s model only sees screenshots (or a stream) and returns actions; it never touches the device layer directly.
+
+### Who hosts what
+
+| Piece | Who provides it |
+|-------|-----------------|
+| Vision model | User or you |
+| Emulator / device | You |
+| Proxy / residential IP | You |
+| Fingerprint + TLS consistency | You |
+| Orchestrator + recovery | You |
+| Scheduling and isolation | You |
+
+### Practical implications
+
+- You are running a device farm / cloud-emulator service with an agent control plane on top.
+- Isolation matters: each customer’s accounts, proxies, and device state must stay separate.
+- Cost drivers are emulator/device capacity, residential proxies, and vision-model inference.
+- Compliance and platform terms of service become your problem, because the devices and network are under your control.
+
+So yes — users bring (or select) the model; you host the emulator fleet, the network, the fingerprinting, and the recovery loop.
+
+ “this device / these accounts should do a tick of work.”
+Inside a scheduler or worker loop that walks your fleet
+At the start (or end) of a session/task for a given device
+In a small CLI or cron-style entry point you run per device or per batch
+In whatever process currently launches or monitors a device agent

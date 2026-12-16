@@ -1,0 +1,20 @@
+[package]
+name = "surface-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Local simulator process and OptChat control API"
+
+[[bin]]
+name = "surface"
+path = "src/main.rs"
+
+[dependencies]
+serde_json = { workspace = true }
+surface-android = { path = "../surface-android" }
+surface-core = { path = "../surface-core" }
+surface-optchat = { path = "../surface-optchat" }
+surface-runtime = { path = "../surface-runtime" }
+getrandom = "0.3"
+httparse = "1"
+tungstenite = "0.24"

@@ -1,0 +1,1885 @@
+//! Real Android phones and emulators. The apps on them are the installed apps,
+//! not a drawing of one: screens come from the phone, and a tap is a real tap.
+//!
+//! Every phone remembers who is driving it, where they last touched, what they
+//! did, and the notes people left for them. An emulator that crashes or freezes
+//! is started again; one that somebody closed is left closed.
+
+pub mod adb;
+pub mod emulator;
+pub mod host;
+pub mod layers;
+pub mod record;
+pub mod sdk;
+mod slim;
+mod stats;
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::process::Child;
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::thread::{self, sleep};
+use std::time::{Duration, Instant};
+
+use serde_json::{json, Value};
+
+use adb::{quote, Adb};
+use emulator::Emulator;
+use layers::{Layer, Layers, Query};
+use record::{clip, word, Activity, Notes};
+use sdk::{How, Sdk};
+use slim::Slim;
+use stats::Stats;
+
+const QUICK: Duration = Duration::from_secs(10);
+const SLOW: Duration = Duration::from_secs(25);
+/// A healthy phone answers this in well under a tenth of a second.
+const PROBE: Duration = Duration::from_secs(4);
+
+/// `adb` loses sight of every phone for a moment when it restarts itself.
+const REALLY_GONE: Duration = Duration::from_secs(3);
+const START_LIMIT: Duration = Duration::from_secs(180);
+const BOOTING: &str = "still starting";
+const CLOSE_LIMIT: Duration = Duration::from_secs(20);
+/// The program needs a moment after it lets go of the phone's files.
+const CLOSED: Duration = Duration::from_secs(3);
+/// A phone that answers nothing for this long, and this often, is frozen. Less
+/// could be a computer that is only busy.
+const FROZEN: Duration = Duration::from_secs(30);
+const FROZEN_MISSES: u32 = 4;
+/// Longer, as a phone that starts says nothing for a while.
+const FROZEN_START: Duration = Duration::from_secs(50);
+/// A phone that keeps crashing is left alone after this many starts.
+const STARTS: usize = 3;
+const STARTS_WITHIN: Duration = Duration::from_secs(600);
+
+#[derive(Clone, Debug)]
+struct Info {
+    name: String,
+    model: String,
+    android: String,
+    width: f32,
+    height: f32,
+    density: f32,
+}
+
+#[derive(Default)]
+struct State {
+    app: String,
+    busy: bool,
+    /// Since when the phone has not answered, as a frozen one still looks connected.
+    silent: Option<Instant>,
+    misses: u32,
+    activity: Activity,
+    notes: Notes,
+    look: Look,
+    claim: Option<Claim>,
+}
+
+impl State {
+    fn miss(&mut self) {
+        self.silent.get_or_insert_with(Instant::now);
+        self.misses += 1;
+    }
+}
+
+/// The last numbered list of the screen that an agent was given.
+#[derive(Default)]
+struct Look {
+    number: u64,
+    /// Where each line is, its name, and whether it is a text field.
+    targets: Vec<((f32, f32), String, bool)>,
+    /// Cleared by anything that may show another screen.
+    holds: bool,
+}
+
+/// One agent has the phone to itself until this ends.
+struct Claim {
+    agent: String,
+    length: Duration,
+    until: Instant,
+}
+
+#[derive(Debug, Default)]
+enum Stage {
+    #[default]
+    On,
+    /// It was asked to close, and starts again when it has. `fresh` leaves its
+    /// saved state out.
+    Closing {
+        since: Instant,
+        fresh: bool,
+    },
+    Starting(Instant),
+    /// Surface could not bring it back, and why.
+    Stopped(String),
+}
+
+#[derive(Default)]
+struct Power {
+    stage: Stage,
+    missing: Option<Instant>,
+    starts: Vec<Instant>,
+    program: Option<Child>,
+}
+
+pub struct Phone {
+    serial: String,
+    adb: Adb,
+    info: Info,
+    /// None for a real phone, which Surface cannot start.
+    emulator: Option<Emulator>,
+    power: Mutex<Power>,
+    /// Held for a whole action, so two agents cannot mix their touches.
+    turn: Mutex<()>,
+    state: Mutex<State>,
+    slim: Mutex<Slim>,
+    stats: Mutex<Stats>,
+}
+
+/// A bug in one request must not lock everyone else out.
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+impl Phone {
+    fn connect(adb: &Adb, serial: &str, store: Option<&PathBuf>) -> Result<Self, String> {
+        let ask = "getprop sys.boot_completed; getprop ro.boot.qemu.avd_name; getprop ro.product.model; getprop ro.build.version.release; wm size; wm density";
+        let out = adb.shell(serial, ask, QUICK)?;
+        let lines: Vec<&str> = out.lines().map(str::trim).collect();
+        if lines.first() != Some(&"1") {
+            return Err(BOOTING.into());
+        }
+        let text = |index: usize| lines.get(index).unwrap_or(&"").to_string();
+        // An override, when there is one, comes after the physical value.
+        let last = |name: &str| {
+            lines
+                .iter()
+                .rev()
+                .find(|line| line.contains(name))
+                .and_then(|line| line.rsplit(' ').next())
+                .unwrap_or("")
+        };
+        let (width, height) = last(" size:").split_once('x').unwrap_or(("1080", "2400"));
+        let name = if text(1).is_empty() {
+            text(2)
+        } else {
+            text(1).replace('_', " ")
+        };
+        // An emulator's serial is only its port, so its own name tells it apart.
+        let key = if text(1).is_empty() {
+            serial.to_string()
+        } else {
+            format!("emulator-{}", text(1))
+        };
+        let key: String = key
+            .chars()
+            .map(|ch| {
+                if ch.is_ascii_alphanumeric() || "-_.".contains(ch) {
+                    ch
+                } else {
+                    '_'
+                }
+            })
+            .collect();
+        let notes = Notes::open(store.map(|dir| dir.join(format!("{key}.json"))))?;
+        let output = store.map(|dir| dir.join(format!("{key}.start.log")));
+        Ok(Self {
+            serial: serial.into(),
+            emulator: Emulator::find(adb, serial, &text(1), output),
+            power: Mutex::default(),
+            adb: adb.clone(),
+            info: Info {
+                name,
+                model: text(2),
+                android: text(3),
+                width: width.parse().unwrap_or(1080.0),
+                height: height.parse().unwrap_or(2400.0),
+                density: last(" density:").parse::<f32>().unwrap_or(160.0) / 160.0,
+            },
+            turn: Mutex::new(()),
+            state: Mutex::new(State {
+                notes,
+                ..State::default()
+            }),
+            slim: Mutex::default(),
+            stats: Mutex::default(),
+        })
+    }
+
+    fn shell(&self, line: &str) -> Result<String, String> {
+        self.adb.shell(&self.serial, line, QUICK)
+    }
+
+    fn see_app(&self) {
+        let ask = "head -3 /proc/meminfo; cat /proc/loadavg; dumpsys window displays | grep -E 'mCurrentFocus|mFocusedApp'";
+        let seen = self.adb.shell(&self.serial, ask, PROBE);
+        let Ok(out) = seen else {
+            return lock(&self.state).miss();
+        };
+        {
+            let mut stats = lock(&self.stats);
+            stats.memory = host::meminfo(&out);
+            stats.load = out
+                .lines()
+                .nth(3)
+                .and_then(|line| line.split(' ').next()?.parse().ok());
+        }
+        let mut state = lock(&self.state);
+        state.silent = None;
+        state.misses = 0;
+        if let Some(app) = focused_app(&out) {
+            state.app = app;
+        }
+    }
+
+    /// Close a phone that has stopped answering, so it can start again.
+    fn check_frozen(&self) {
+        let frozen = {
+            let state = lock(&self.state);
+            state.misses >= FROZEN_MISSES && state.silent.is_some_and(|at| at.elapsed() >= FROZEN)
+        };
+        if !frozen || self.emulator.is_none() || !matches!(lock(&self.power).stage, Stage::On) {
+            return;
+        }
+        lock(&self.stats).freezes += 1;
+        lock(&self.state).activity.cursor = None;
+        self.record("Phone froze", false, "It stopped answering");
+        let _ = self.cycle(true);
+    }
+
+    /// Close the phone and start it again.
+    fn cycle(&self, fresh: bool) -> Result<(), String> {
+        if self.emulator.is_none() {
+            return Err("Surface can only restart an emulated phone".into());
+        }
+        {
+            let mut power = lock(&self.power);
+            if !matches!(power.stage, Stage::On) {
+                return Ok(());
+            }
+            power.missing = None;
+            power.stage = Stage::Closing {
+                since: Instant::now(),
+                fresh,
+            };
+        }
+        // An error here shows as the phone not closing in time.
+        let _ = self.adb.console(&self.serial, "kill", PROBE);
+        Ok(())
+    }
+
+    /// Turn the phone off. It keeps its apps and data.
+    pub fn stop(&self) -> Result<(), String> {
+        if self.emulator.is_none() {
+            return Err("Surface can only turn off an emulated phone".into());
+        }
+        self.check_on()?;
+        self.adb.console(&self.serial, "kill", QUICK).map(|_| ())
+    }
+
+    /// Start a phone that was asked to close, once it has.
+    fn closing(&self, power: &mut Power, emulator: &Emulator, since: Instant, fresh: bool) {
+        if !emulator.is_locked() {
+            let closed = power.missing.get_or_insert_with(Instant::now);
+            if closed.elapsed() >= CLOSED {
+                self.start(power, emulator, fresh);
+            }
+            return;
+        }
+        if since.elapsed() < CLOSE_LIMIT {
+            return;
+        }
+        if let Some(mut program) = power.program.take() {
+            let _ = program.kill();
+            let _ = program.wait();
+            return self.start(power, emulator, fresh);
+        }
+        let reason = "It did not close when asked. Close the emulator yourself, then start it";
+        self.record("Phone stays off", false, reason);
+        power.stage = Stage::Stopped(reason.into());
+    }
+
+    /// An error while the phone is off says so at once, rather than waiting for it.
+    fn check_on(&self) -> Result<(), String> {
+        match &lock(&self.power).stage {
+            Stage::On => {}
+            Stage::Starting(_) | Stage::Closing { .. } => {
+                return Err("the phone is starting again, try again in half a minute".into())
+            }
+            Stage::Stopped(reason) => return Err(format!("the phone has stopped: {reason}")),
+        }
+        match lock(&self.state).silent {
+            Some(since) => Err(format!(
+                "the phone has not answered for {} s, try again in a moment",
+                since.elapsed().as_secs()
+            )),
+            None => Ok(()),
+        }
+    }
+
+    /// `adb` does not list this phone. Starts it again after a crash, and returns
+    /// false when it should leave the list: it was unplugged or closed.
+    fn gone(&self) -> bool {
+        let Some(emulator) = &self.emulator else {
+            return false;
+        };
+        let mut power = lock(&self.power);
+        let locked = emulator.is_locked();
+        match power.stage {
+            Stage::On if !locked => false,
+            Stage::On => {
+                lock(&self.state).miss();
+                let since = *power.missing.get_or_insert_with(Instant::now);
+                if since.elapsed() >= REALLY_GONE {
+                    if emulator.runs(&self.adb, &self.serial) {
+                        drop(power);
+                        self.check_frozen();
+                        return true;
+                    }
+                    lock(&self.stats).crashes += 1;
+                    lock(&self.state).activity.cursor = None;
+                    self.record("Phone crashed", false, "");
+                    self.start(&mut power, emulator, false);
+                }
+                true
+            }
+            Stage::Closing { since, fresh } => {
+                self.closing(&mut power, emulator, since, fresh);
+                true
+            }
+            Stage::Starting(since) => {
+                let ended = power
+                    .program
+                    .as_mut()
+                    .and_then(|program| program.try_wait().ok().flatten());
+                match ended {
+                    // Somebody closed it while it was starting.
+                    Some(status) if status.success() && !locked => false,
+                    None if since.elapsed() < START_LIMIT => true,
+                    _ => {
+                        self.start_failed(&mut power, emulator);
+                        true
+                    }
+                }
+            }
+            Stage::Stopped(_) => true,
+        }
+    }
+
+    /// `adb` lists this phone. Returns whether it can be used, or an error when
+    /// another phone has taken its place.
+    fn here(&self) -> Result<bool, ()> {
+        let Some(emulator) = &self.emulator else {
+            return Ok(true);
+        };
+        let since = {
+            let mut power = lock(&self.power);
+            if let Stage::Closing { since, fresh } = power.stage {
+                self.closing(&mut power, emulator, since, fresh);
+                return Ok(false);
+            }
+            power.missing = None;
+            match power.stage {
+                Stage::On => return Ok(true),
+                Stage::Starting(since) => Some(since),
+                _ => None,
+            }
+        };
+        let ask = "getprop sys.boot_completed; getprop ro.boot.qemu.avd_name";
+        let out = self.adb.shell(&self.serial, ask, PROBE).unwrap_or_default();
+        let mut lines = out.lines().map(str::trim);
+        let (booted, name) = (lines.next() == Some("1"), lines.next().unwrap_or(""));
+        if !name.is_empty() && name != emulator.name {
+            return Err(());
+        }
+        if !booted {
+            if since.is_some_and(|since| since.elapsed() >= START_LIMIT) {
+                self.start_failed(&mut lock(&self.power), emulator);
+            }
+            return Ok(false);
+        }
+        lock(&self.power).stage = Stage::On;
+        lock(&self.stats).back_after = since.map(|since| since.elapsed());
+        let app = {
+            let mut state = lock(&self.state);
+            state.silent = None;
+            state.misses = 0;
+            state.look.holds = false;
+            state.app.clone()
+        };
+        let took = since.map(|since| format!("started in {} s", since.elapsed().as_secs()));
+        self.record("Phone is back", true, &took.unwrap_or_default());
+        // Put the app back in front, as whoever used it expects it there.
+        if !app.is_empty() {
+            let _ = self.launch(&app);
+        }
+        Ok(true)
+    }
+
+    fn start(&self, power: &mut Power, emulator: &Emulator, fresh: bool) {
+        power.missing = None;
+        if let Some(mut crashed) = power.program.take() {
+            let _ = crashed.try_wait();
+        }
+        power.starts.retain(|at| at.elapsed() < STARTS_WITHIN);
+        let result = if power.starts.len() < STARTS {
+            power.starts.push(Instant::now());
+            emulator.start(fresh)
+        } else {
+            Err(format!(
+                "It did not stay on after {STARTS} restarts in 10 minutes"
+            ))
+        };
+        power.stage = match result {
+            Ok(program) => {
+                power.program = Some(program);
+                Stage::Starting(Instant::now())
+            }
+            Err(reason) => {
+                self.record("Phone stays off", false, &reason);
+                Stage::Stopped(reason)
+            }
+        };
+    }
+
+    fn start_failed(&self, power: &mut Power, emulator: &Emulator) {
+        // A stuck one would keep the next from starting. When ours has ended, the
+        // one that runs is somebody else's, and stays.
+        if let Some(mut program) = power.program.take() {
+            if matches!(program.try_wait(), Ok(None)) {
+                let _ = self.adb.console(&self.serial, "kill", QUICK);
+                let _ = program.kill();
+                let _ = program.wait();
+            }
+        }
+        let reason = emulator
+            .complaint()
+            .unwrap_or_else(|| "It did not start".into());
+        self.record("Starting the phone", false, &reason);
+        self.start(power, emulator, false);
+        if let Stage::Stopped(why) = &mut power.stage {
+            *why = format!("{why}. {reason}");
+        }
+    }
+
+    /// Start a stopped phone again because somebody asked.
+    pub fn restart(&self) -> Result<Value, String> {
+        {
+            let mut power = lock(&self.power);
+            match (&power.stage, &self.emulator) {
+                (Stage::Stopped(_), Some(emulator)) => {
+                    power.starts.clear();
+                    self.start(&mut power, emulator, false);
+                }
+                (Stage::Starting(_) | Stage::Closing { .. }, _) => {}
+                _ => return Err("the phone is running".into()),
+            }
+        }
+        Ok(self.summary())
+    }
+
+    /// Something that happened to the phone, not something an agent did.
+    fn record(&self, doing: &str, ok: bool, detail: &str) {
+        lock(&self.state)
+            .activity
+            .push("Surface".into(), doing.into(), ok, detail.into());
+    }
+
+    pub fn summary(&self) -> Value {
+        let (power, stopped) = match &lock(&self.power).stage {
+            Stage::On => ("on", String::new()),
+            Stage::Starting(_) | Stage::Closing { .. } => ("restarting", String::new()),
+            Stage::Stopped(reason) => ("stopped", reason.clone()),
+        };
+        let (health, slim) = (lock(&self.stats).json(), lock(&self.slim).json());
+        let state = lock(&self.state);
+        let activity = &state.activity;
+        json!({
+            "power": power, "stopped": stopped, "health": health, "slim": slim,
+            "emulated": self.emulator.is_some(), "claimed_by": state.claimed_by(),
+            "id": self.serial, "name": self.info.name, "model": self.info.model, "android": self.info.android,
+            "width": self.info.width, "height": self.info.height, "density": self.info.density,
+            "app": state.app, "agent": activity.agent, "actor": activity.actor,
+            "doing": activity.doing, "failed": activity.failed, "busy": state.busy, "answering": power == "on" && state.silent.is_none(),
+            "cursor": activity.cursor_json(),
+            "idle_ms": activity.acted.map(|at| at.elapsed().as_millis() as u64),
+            "actions": activity.count,
+            "open_notes": state.notes.waiting(),
+        })
+    }
+
+    pub fn log(&self) -> Value {
+        lock(&self.state).activity.log_json()
+    }
+
+    pub fn screenshot(&self) -> Result<Vec<u8>, String> {
+        self.check_on()?;
+        let png = self.adb.bytes(&self.serial, "screencap -p", SLOW)?;
+        if png.starts_with(b"\x89PNG") {
+            return Ok(png);
+        }
+        Err(format!(
+            "no picture: {}",
+            clip(&String::from_utf8_lossy(&png), 200)
+        ))
+    }
+
+    /// The live screen as raw H.264. Android ends a recording after three
+    /// minutes, so the reader asks again when the stream stops.
+    pub fn video(&self) -> Result<Child, String> {
+        self.check_on()?;
+        let scale = (720.0 / self.info.width.min(self.info.height)).min(1.0);
+        let even = |value: f32| (value * scale / 8.0).round() as u32 * 8;
+        let line = format!(
+            "screenrecord --output-format=h264 --bit-rate 6000000 --time-limit 175 --size {}x{} -",
+            even(self.info.width),
+            even(self.info.height)
+        );
+        self.adb.stream(&self.serial, &line)
+    }
+
+    pub fn layers(&self) -> Result<Layers, String> {
+        self.check_on()?;
+        let began = Instant::now();
+        let mut problem = String::new();
+        // It refuses while something on the screen moves, so give it a few tries.
+        for _ in 0..3 {
+            let out = self
+                .adb
+                .bytes(&self.serial, "uiautomator dump /dev/tty", SLOW)?;
+            match Layers::parse(&String::from_utf8_lossy(&out)) {
+                Ok(layers) => {
+                    lock(&self.stats).read(began.elapsed());
+                    return Ok(layers);
+                }
+                Err(err) => problem = err,
+            }
+        }
+        Err(problem)
+    }
+
+    /// The screen as a short numbered list. An agent acts on a line with
+    /// `{"type": "tap", "n": 3, "look": 7}`.
+    pub fn look(&self) -> Result<Value, String> {
+        let layers = self.layers()?;
+        let (targets, text) = layers.targets();
+        let mut state = lock(&self.state);
+        state.look = Look {
+            number: state.look.number + 1,
+            targets: targets
+                .into_iter()
+                .map(|layer| {
+                    (
+                        layer.center(),
+                        layers.name(layer),
+                        layer.role() == "textbox",
+                    )
+                })
+                .collect(),
+            holds: true,
+        };
+        Ok(
+            json!({"look": state.look.number, "app": state.app, "width": self.info.width, "height": self.info.height, "screen": text}),
+        )
+    }
+
+    /// Do one thing on the phone, as a finger would, or several in a row with
+    /// `actions`. They stop at the first that fails. With `"then": "look"` the
+    /// answer holds the screen that came of it.
+    pub fn act(&self, value: &Value) -> Value {
+        let _turn = lock(&self.turn);
+        let mut out = match value.get("actions").and_then(Value::as_array) {
+            None => self.act_once(value),
+            Some(actions) if actions.is_empty() || actions.len() > 50 => {
+                json!({"ok": false, "detail": "actions needs 1 to 50 of them", "done": 0})
+            }
+            Some(actions) => {
+                let mut out = Value::Null;
+                for (done, action) in actions.iter().enumerate() {
+                    let mut action = action.clone();
+                    for name in ["agent", "by"] {
+                        if let (Some(who), Some(fields)) = (value.get(name), action.as_object_mut())
+                        {
+                            fields.insert(name.into(), who.clone());
+                        }
+                    }
+                    out = self.act_once(&action);
+                    let ok = out["ok"] == true;
+                    out["done"] = json!(done + usize::from(ok));
+                    if !ok {
+                        break;
+                    }
+                }
+                out
+            }
+        };
+        if word(value, "then") == "look" {
+            match self.look() {
+                Ok(look) => out["look"] = look,
+                Err(err) => out["look_failed"] = json!(err),
+            }
+        }
+        out
+    }
+
+    fn act_once(&self, value: &Value) -> Value {
+        let allowed = self
+            .check_on()
+            .and_then(|()| lock(&self.state).check_claim(value));
+        if let Err(detail) = allowed {
+            return json!({"ok": false, "detail": detail, "app": "", "open_notes": self.summary()["open_notes"]});
+        }
+        {
+            let mut state = lock(&self.state);
+            state.activity.begin(value);
+            state.busy = true;
+        }
+        let result = self.perform(value);
+        {
+            let mut stats = lock(&self.stats);
+            match result {
+                Ok(_) => stats.worked += 1,
+                Err(_) => stats.failed += 1,
+            }
+        }
+        // Only these surely leave every line of the last look where it was.
+        if !matches!(word(value, "type"), "wait" | "assert") {
+            let mut state = lock(&self.state);
+            let field = line(value)
+                .and_then(|n| state.look.targets.get(n - 1))
+                .is_some_and(|target| target.2);
+            state.look.holds &= field && word(value, "type") == "tap";
+        }
+        if result.is_ok() {
+            sleep(Duration::from_millis(250));
+            self.see_app();
+        }
+        let mut state = lock(&self.state);
+        let (ok, detail) = match &result {
+            Ok(detail) => (true, detail.clone()),
+            Err(detail) => (false, detail.clone()),
+        };
+        state.busy = false;
+        state.activity.end(ok, &detail);
+        let open = state.notes.waiting();
+        json!({"ok": ok, "detail": detail, "app": state.app, "open_notes": open})
+    }
+
+    fn say(&self, doing: impl Into<String>) {
+        lock(&self.state).activity.doing = doing.into();
+    }
+
+    /// A touch or key, timed apart from finding out where to touch.
+    fn touch(&self, line: &str) -> Result<String, String> {
+        let began = Instant::now();
+        let out = self.shell(line)?;
+        lock(&self.stats).touched(began.elapsed());
+        Ok(out)
+    }
+
+    fn point(&self, at: (f32, f32)) {
+        lock(&self.state).activity.cursor = Some(at);
+    }
+
+    fn perform(&self, value: &Value) -> Result<String, String> {
+        let query = Query::read(value.get("query"));
+        match word(value, "type") {
+            "tap" => {
+                let at = self.aim(value, &query, "Tapping")?;
+                self.touch(&format!("input tap {:.0} {:.0}", at.0, at.1))?;
+                Ok("tapped".into())
+            }
+            "long_press" => {
+                let (x, y) = self.aim(value, &query, "Holding")?;
+                self.shell(&format!("input swipe {x:.0} {y:.0} {x:.0} {y:.0} 700"))?;
+                Ok("held".into())
+            }
+            "type" => self.type_text(value, &query),
+            "swipe" => {
+                self.say("Swiping");
+                let (from, to) = (pair(value.get("from")), pair(value.get("to")));
+                let (Some(from), Some(to)) = (from, to) else {
+                    return Err("swipe needs from and to, each [x, y]".into());
+                };
+                let ms = value
+                    .get("ms")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(300)
+                    .clamp(50, 5000);
+                self.swipe(from, to, ms)?;
+                Ok("swiped".into())
+            }
+            "scroll" => self.scroll(value, &query),
+            "back" => self.key("Going back", "BACK"),
+            "home" => self.key("Going to the home screen", "HOME"),
+            "key" => match word(value, "key") {
+                "enter" => self.key("Pressing Enter", "ENTER"),
+                "delete" => self.key("Deleting", "DEL"),
+                "recents" => self.key("Opening recent apps", "APP_SWITCH"),
+                other => Err(format!("unknown key {other}: use enter, delete or recents")),
+            },
+            "open" => self.open(value),
+            "look" => {
+                Err("to look at the screen use GET look, or \"then\": \"look\" in an action".into())
+            }
+            "wait" => {
+                self.say("Waiting");
+                sleep(Duration::from_millis(
+                    value
+                        .get("ms")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(1000)
+                        .min(10_000),
+                ));
+                Ok("waited".into())
+            }
+            "assert" => {
+                self.say("Checking the screen");
+                if !query.is_set() {
+                    return Err("assert needs a query".into());
+                }
+                let layers = self.layers()?;
+                let layer = layers
+                    .find(&query)
+                    .ok_or("nothing on the screen matches the query")?;
+                self.point(layer.center());
+                Ok(format!("found {}", layers.name(layer)))
+            }
+            other => Err(format!("unknown action {other}")),
+        }
+    }
+
+    /// Where to touch: a line of the last look, what the query finds, or the
+    /// given point.
+    fn aim(&self, value: &Value, query: &Query, verb: &str) -> Result<(f32, f32), String> {
+        if value.get("n").is_some() {
+            let (at, name) = {
+                let state = lock(&self.state);
+                let given = value.get("look").and_then(Value::as_u64);
+                if !state.look.holds || given.is_some_and(|given| given != state.look.number) {
+                    return Err("the screen may have changed since that look, look again".into());
+                }
+                line(value)
+                    .and_then(|n| state.look.targets.get(n - 1))
+                    .map(|target| (target.0, target.1.clone()))
+                    .ok_or("the last look has no such line")?
+            };
+            self.say(format!("{verb} {name}"));
+            self.point(at);
+            return Ok(at);
+        }
+        if query.is_set() {
+            self.say(format!("Looking for {}", describe(query)));
+            let layers = self.layers()?;
+            let layer = layers
+                .find(query)
+                .ok_or("nothing on the screen matches the query")?;
+            self.say(format!("{verb} {}", layers.name(layer)));
+            self.point(layer.center());
+            return Ok(layer.center());
+        }
+        let number = |name: &str| value.get(name).and_then(Value::as_f64).map(|n| n as f32);
+        let (Some(x), Some(y)) = (number("x"), number("y")) else {
+            return Err("needs a query, or x and y".into());
+        };
+        // Either side can be the long one, as the phone may be turned.
+        let long = self.info.width.max(self.info.height);
+        if !(0.0..=long).contains(&x) || !(0.0..=long).contains(&y) {
+            return Err(format!("{x}, {y} is outside the screen"));
+        }
+        let target = clip(word(value, "name"), 48);
+        self.say(if target.is_empty() {
+            format!("{verb} the screen")
+        } else {
+            format!("{verb} {target}")
+        });
+        self.point((x, y));
+        Ok((x, y))
+    }
+
+    fn type_text(&self, value: &Value, query: &Query) -> Result<String, String> {
+        let text = word(value, "text");
+        if let Some(odd) = text.chars().find(|ch| !matches!(ch, ' '..='~')) {
+            return Err(format!("the phone's keyboard command cannot type {odd:?}, only plain English letters, digits and signs"));
+        }
+        if query.is_set() || value.get("n").is_some() {
+            self.aim(value, query, "Typing in")
+                .and_then(|(x, y)| self.shell(&format!("input tap {x:.0} {y:.0}")))?;
+            sleep(Duration::from_millis(400));
+        } else {
+            self.say("Typing");
+        }
+        if value.get("replace").and_then(Value::as_bool) == Some(true) {
+            let layers = self.layers()?;
+            let length = layers
+                .all
+                .iter()
+                .find(|layer| layer.focused)
+                .map_or(0, |layer| layer.text.chars().count());
+            if length > 0 {
+                self.shell(&format!(
+                    "input keyevent MOVE_END {}",
+                    "DEL ".repeat(length.min(500))
+                ))?;
+            }
+        }
+        // `input text` reads %s as a space. A % before an s is sent on its own.
+        for piece in text.split_inclusive('%') {
+            if !piece.is_empty() {
+                self.touch(&format!("input text {}", quote(&piece.replace(' ', "%s"))))?;
+            }
+        }
+        if value.get("submit").and_then(Value::as_bool) == Some(true) {
+            self.shell("input keyevent ENTER")?;
+        }
+        Ok("typed".into())
+    }
+
+    fn swipe(&self, from: (f32, f32), to: (f32, f32), ms: u64) -> Result<(), String> {
+        self.point(from);
+        self.shell(&format!(
+            "input swipe {:.0} {:.0} {:.0} {:.0} {ms}",
+            from.0, from.1, to.0, to.1
+        ))?;
+        self.point(to);
+        Ok(())
+    }
+
+    /// `dy` is in pixels; a positive one shows what is further down.
+    fn scroll(&self, value: &Value, query: &Query) -> Result<String, String> {
+        let dy = value.get("dy").and_then(Value::as_f64).unwrap_or(0.0) as f32;
+        if dy == 0.0 {
+            return Err("scroll needs dy, other than 0".into());
+        }
+        self.say(if dy > 0.0 {
+            "Scrolling down"
+        } else {
+            "Scrolling up"
+        });
+        let given = |name: &str| value.get(name).and_then(Value::as_f64).map(|n| n as f32);
+        let (x, y, room) = if let (Some(x), Some(y)) = (given("x"), given("y")) {
+            (x, y, self.info.height * 0.5)
+        } else {
+            let layers = self.layers()?;
+            let found = if query.is_set() {
+                layers.find(query)
+            } else {
+                largest_scroll(&layers)
+            };
+            let layer = found.ok_or("nothing here scrolls")?;
+            let (x, y) = layer.center();
+            (x, y, layer.h * 0.7)
+        };
+        let move_by = dy.clamp(-room, room) * 0.5;
+        let keep = |y: f32| y.clamp(1.0, self.info.height.max(self.info.width) - 1.0);
+        self.swipe((x, keep(y + move_by)), (x, keep(y - move_by)), 350)?;
+        Ok("scrolled".into())
+    }
+
+    fn key(&self, doing: &str, code: &str) -> Result<String, String> {
+        self.say(doing);
+        self.touch(&format!("input keyevent {code}"))?;
+        Ok("pressed".into())
+    }
+
+    fn open(&self, value: &Value) -> Result<String, String> {
+        let (app, url) = (word(value, "app"), word(value, "url"));
+        if !app.is_empty() {
+            self.say(format!("Opening {}", app_name(app)));
+            self.wake(app)?;
+            return self.launch(app);
+        }
+        if url.is_empty() {
+            return Err("open needs an app or a url".into());
+        }
+        self.say("Opening a link");
+        let out = self.shell(&format!(
+            "am start -a android.intent.action.VIEW -d {} 2>&1",
+            quote(url)
+        ))?;
+        if out.contains("Error") {
+            return Err("no app on this phone opens that link".into());
+        }
+        Ok("opened".into())
+    }
+
+    fn launch(&self, app: &str) -> Result<String, String> {
+        let out = self.shell(&format!(
+            "monkey -p {} -c android.intent.category.LAUNCHER 1",
+            quote(app)
+        ));
+        match out {
+            Ok(out) if out.contains("Events injected: 1") => Ok("opened".into()),
+            _ => Err(format!("{app} is not installed on this phone")),
+        }
+    }
+
+    /// End an agent's claim.
+    pub fn release(&self, agent: &str) {
+        let mut state = lock(&self.state);
+        if state.claimed_by() == Some(agent) {
+            state.claim = None;
+        }
+    }
+
+    pub fn notes(&self) -> Value {
+        lock(&self.state).notes.json()
+    }
+
+    pub fn add_note(&self, value: &Value) -> Result<Value, String> {
+        let mut state = lock(&self.state);
+        let app = state.app.clone();
+        state.notes.add(value, &app)
+    }
+
+    /// Answer a note, or mark it as done.
+    pub fn update_note(&self, id: u64, value: &Value) -> Result<Value, String> {
+        lock(&self.state).notes.update(id, value)
+    }
+}
+
+impl State {
+    fn claimed_by(&self) -> Option<&str> {
+        let claim = self.claim.as_ref()?;
+        (claim.until > Instant::now()).then_some(claim.agent.as_str())
+    }
+
+    /// A claim keeps other agents away. A person at the page may always step in.
+    fn check_claim(&mut self, value: &Value) -> Result<(), String> {
+        let person = word(value, "agent").is_empty() && !word(value, "by").is_empty();
+        let Some(holder) = self.claimed_by().filter(|_| !person) else {
+            return Ok(());
+        };
+        if holder != clip(word(value, "agent"), 60) {
+            return Err(format!("{holder} has claimed this phone, claim another"));
+        }
+        if let Some(claim) = &mut self.claim {
+            claim.until = Instant::now() + claim.length;
+        }
+        Ok(())
+    }
+}
+
+/// The line of a look that an action is about, from 1.
+fn line(value: &Value) -> Option<usize> {
+    let n = value.get("n")?.as_u64()?;
+    usize::try_from(n).ok().filter(|n| *n > 0)
+}
+
+fn describe(query: &Query) -> String {
+    let parts = [&query.label, &query.contains, &query.test_id, &query.role];
+    clip(
+        parts
+            .into_iter()
+            .find(|text| !text.is_empty())
+            .map_or("", |text| text),
+        48,
+    )
+}
+
+fn largest_scroll(layers: &Layers) -> Option<&Layer> {
+    layers
+        .all
+        .iter()
+        .filter(|layer| layer.scrollable)
+        .max_by(|a, b| (a.w * a.h).total_cmp(&(b.w * b.h)))
+}
+
+fn pair(value: Option<&Value>) -> Option<(f32, f32)> {
+    let list = value?.as_array()?;
+    Some((
+        list.first()?.as_f64()? as f32,
+        list.get(1)?.as_f64()? as f32,
+    ))
+}
+
+/// The package in `mCurrentFocus=Window{a1 u0 org.chat/org.chat.Main}`.
+fn focused_app(out: &str) -> Option<String> {
+    let package = |line: &str| {
+        let before = line.split_once('/')?.0;
+        before
+            .rsplit(' ')
+            .next()
+            .filter(|name| name.contains('.'))
+            .map(str::to_string)
+    };
+    out.lines().find_map(package)
+}
+
+/// `org.telegram.messenger` reads as Telegram.
+fn app_name(package: &str) -> String {
+    let parts: Vec<&str> = package.split('.').collect();
+    let common = |part: &&&str| {
+        !matches!(
+            **part,
+            "com" | "org" | "net" | "io" | "android" | "google" | "apps"
+        )
+    };
+    let name = parts.iter().find(common).unwrap_or(&package);
+    let mut letters = name.chars();
+    letters
+        .next()
+        .map(|first| first.to_uppercase().collect::<String>() + letters.as_str())
+        .unwrap_or_default()
+}
+
+/// All phones `adb` can see.
+pub struct Phones {
+    adb: Adb,
+    store: Option<PathBuf>,
+    list: Mutex<BTreeMap<String, Arc<Phone>>>,
+    problem: Mutex<String>,
+    asked: Mutex<Option<Instant>>,
+    looked: Mutex<Option<Instant>>,
+    /// Phones that Surface was asked to start and `adb` does not know yet.
+    starting: Mutex<BTreeMap<String, Starting>>,
+}
+
+struct Starting {
+    program: Child,
+    since: Instant,
+    slim: bool,
+    how: How,
+    /// Since when `adb` knows it while it answers nothing.
+    silent: Option<Instant>,
+    failed: Option<String>,
+}
+
+impl Phones {
+    /// `store` is the folder where notes are kept.
+    pub fn new(adb: Adb, store: Option<PathBuf>) -> Self {
+        Self {
+            adb,
+            store,
+            list: Mutex::new(BTreeMap::new()),
+            problem: Mutex::new(String::new()),
+            asked: Mutex::new(None),
+            looked: Mutex::new(None),
+            starting: Mutex::default(),
+        }
+    }
+
+    fn output(&self, name: &str) -> Option<PathBuf> {
+        let file = format!("emulator-{name}.start.log");
+        self.store.as_ref().map(|dir| dir.join(file))
+    }
+
+    /// The phones made on this computer, and the memory left for another.
+    pub fn computer(&self) -> Result<Value, String> {
+        let sdk = Sdk::find(self.adb.program())?;
+        let running: Vec<String> = lock(&self.list)
+            .values()
+            .filter_map(|phone| Some(phone.emulator.as_ref()?.name.clone()))
+            .collect();
+        self.check_starting();
+        let starting = lock(&self.starting);
+        let phones: Vec<Value> = sdk
+            .phones()?
+            .into_iter()
+            .map(|name| {
+                let start = starting.get(&name);
+                let failed = start.and_then(|start| start.failed.clone());
+                let state = if running.contains(&name) {
+                    "on"
+                } else if start.is_some() && failed.is_none() {
+                    "starting"
+                } else {
+                    "off"
+                };
+                json!({"name": name, "state": state, "problem": failed})
+            })
+            .collect();
+        let memory = sdk.memory();
+        Ok(json!({
+            "phones": phones, "needs_mb": sdk::ROOM_MB,
+            "free_mb": memory.map(|memory| memory.free_mb), "total_mb": memory.map(|memory| memory.total_mb),
+        }))
+    }
+
+    /// Start an emulated phone by name, made first when there is none. It joins
+    /// the list when it has started.
+    pub fn start(&self, value: &Value) -> Result<(), String> {
+        let name = word(value, "name");
+        let is = |field: &str| value.get(field).and_then(Value::as_bool) == Some(true);
+        // One that was just closed must not count as on.
+        self.look();
+        let running = lock(&self.list).values().any(|phone| {
+            phone
+                .emulator
+                .as_ref()
+                .is_some_and(|emulator| emulator.name == name)
+        });
+        self.check_starting();
+        let mut starting = lock(&self.starting);
+        if running
+            || starting
+                .get(name)
+                .is_some_and(|start| start.failed.is_none())
+        {
+            return Err(format!("{name} is already on"));
+        }
+        let how = How {
+            window: is("window"),
+            force: is("force"),
+            fresh: false,
+        };
+        let program =
+            Sdk::find(self.adb.program())?.start(name, how, self.output(name).as_deref())?;
+        starting.insert(
+            name.into(),
+            Starting {
+                program,
+                since: Instant::now(),
+                slim: is("slim"),
+                how,
+                silent: None,
+                failed: None,
+            },
+        );
+        Ok(())
+    }
+
+    /// Why a phone that was being started gave up.
+    pub fn start_problem(&self, name: &str) -> Option<String> {
+        self.check_starting();
+        lock(&self.starting).get(name)?.failed.clone()
+    }
+
+    /// A phone on the list by the name it was made with, the name shown, or its id.
+    pub fn named(&self, name: &str) -> Option<Arc<Phone>> {
+        lock(&self.list)
+            .values()
+            .find(|phone| {
+                let made = phone
+                    .emulator
+                    .as_ref()
+                    .map(|emulator| emulator.name.as_str());
+                [made, Some(&phone.info.name), Some(&phone.serial)].contains(&Some(name))
+            })
+            .cloned()
+    }
+
+    /// Note which of the phones being started gave up.
+    fn check_starting(&self) {
+        for (name, start) in lock(&self.starting).iter_mut() {
+            let ended = matches!(start.program.try_wait(), Ok(Some(_)));
+            if start.failed.is_none() && (ended || start.since.elapsed() > START_LIMIT * 2) {
+                let said = self
+                    .output(name)
+                    .and_then(|path| emulator::last_complaint(&path));
+                start.failed = Some(said.unwrap_or_else(|| "It did not start".into()));
+            }
+        }
+    }
+
+    /// A phone can come back frozen from its saved state. It is then started once
+    /// more without it. `booting` is set when it said that it is on its way.
+    fn check_start(&self, serial: &str, booting: bool) {
+        if lock(&self.starting).is_empty() || !serial.starts_with("emulator-") {
+            return;
+        }
+        let name = self.adb.console(serial, "avd name", PROBE);
+        let Some(name) = name
+            .ok()
+            .and_then(|out| Some(out.lines().next()?.trim().to_string()))
+        else {
+            return;
+        };
+        let frozen = |start: &mut Starting| {
+            if booting {
+                start.silent = None;
+                return false;
+            }
+            let since = *start.silent.get_or_insert_with(Instant::now);
+            since.elapsed() >= FROZEN_START && !start.how.fresh && start.failed.is_none()
+        };
+        let Some(mut start) = ({
+            let mut starting = lock(&self.starting);
+            match starting.get_mut(&name).map(frozen) {
+                Some(true) => starting.remove(&name),
+                _ => None,
+            }
+        }) else {
+            return;
+        };
+        let _ = self.adb.console(serial, "kill", PROBE);
+        let asked = Instant::now();
+        while asked.elapsed() < CLOSE_LIMIT && matches!(start.program.try_wait(), Ok(None)) {
+            sleep(Duration::from_millis(200));
+        }
+        let _ = start.program.kill();
+        let _ = start.program.wait();
+        sleep(CLOSED);
+        start.how.fresh = true;
+        start.silent = None;
+        let again = Sdk::find(self.adb.program())
+            .and_then(|sdk| sdk.start(&name, start.how, self.output(&name).as_deref()));
+        match again {
+            Ok(program) => start.program = program,
+            Err(why) => start.failed = Some(why),
+        }
+        lock(&self.starting).insert(name, start);
+    }
+
+    /// Hand an agent a phone nobody uses, and keep others off it. The claim runs
+    /// on with each action, and ends by itself `seconds` after the last.
+    pub fn claim(&self, value: &Value) -> Result<Value, String> {
+        let agent = clip(word(value, "agent"), 60);
+        if agent.is_empty() {
+            return Err("a claim needs the agent's name".into());
+        }
+        let seconds = value.get("seconds").and_then(Value::as_u64).unwrap_or(60);
+        let length = Duration::from_secs(seconds.clamp(5, 3600));
+        let wants = word(value, "id");
+        self.look();
+        let mut phones: Vec<Arc<Phone>> = lock(&self.list).values().cloned().collect();
+        phones.retain(|phone| {
+            (wants.is_empty() || phone.serial == wants) && phone.check_on().is_ok()
+        });
+        // Its own first, then the one that has rested longest.
+        phones.sort_by_key(|phone| {
+            let state = lock(&phone.state);
+            let rested = state
+                .activity
+                .acted
+                .map_or(Duration::MAX, |at| at.elapsed());
+            (
+                state.claimed_by() != Some(agent.as_str()),
+                std::cmp::Reverse(rested),
+            )
+        });
+        for phone in phones {
+            let mut state = lock(&phone.state);
+            if state.claimed_by().is_some_and(|holder| holder != agent) {
+                continue;
+            }
+            state.claim = Some(Claim {
+                agent,
+                length,
+                until: Instant::now() + length,
+            });
+            drop(state);
+            return Ok(phone.summary());
+        }
+        Err("every phone is taken or off".into())
+    }
+
+    /// Keep the list current while anybody looks at it, and catch crashes of the
+    /// phones on it when nobody does. Call it again after the time it returns.
+    pub fn watch(&self) -> Duration {
+        let within = |at: &Mutex<Option<Instant>>, seconds| {
+            lock(at).is_some_and(|at| at.elapsed() < Duration::from_secs(seconds))
+        };
+        let idle = lock(&self.list).is_empty() || within(&self.looked, 5);
+        if !within(&self.asked, 10) && idle {
+            return Duration::from_millis(200);
+        }
+        self.look();
+        Duration::from_secs(2)
+    }
+
+    pub fn look(&self) {
+        *lock(&self.looked) = Some(Instant::now());
+        let (serials, waiting) = match self.adb.serials() {
+            Ok(found) => found,
+            Err(err) => {
+                *lock(&self.problem) = err;
+                for phone in lock(&self.list).values() {
+                    lock(&phone.state).miss();
+                }
+                return;
+            }
+        };
+        let known: Vec<Arc<Phone>> = lock(&self.list).values().cloned().collect();
+        for phone in known {
+            if !serials.contains(&phone.serial) && !phone.gone() {
+                lock(&self.list).remove(&phone.serial);
+            }
+        }
+        let visit = |serial: &String| -> Result<(), String> {
+            let known = lock(&self.list).get(serial).cloned();
+            match known.as_ref().map(|phone| (phone, phone.here())) {
+                Some((phone, Ok(true))) => {
+                    phone.see_app();
+                    phone.check_frozen();
+                    phone.wake_wanted();
+                    return Ok(());
+                }
+                Some((_, Ok(false))) => return Ok(()),
+                Some((_, Err(()))) => drop(lock(&self.list).remove(serial)),
+                None => {}
+            }
+            let phone = Phone::connect(&self.adb, serial, self.store.as_ref()).map_err(|err| {
+                self.check_start(serial, err == BOOTING);
+                format!("{serial}: {err}")
+            })?;
+            phone.see_app();
+            let _ = phone.slim_status();
+            let start = phone
+                .emulator
+                .as_ref()
+                .and_then(|emulator| lock(&self.starting).remove(&emulator.name));
+            let phone = lock(&self.list)
+                .entry(serial.clone())
+                .or_insert_with(|| Arc::new(phone))
+                .clone();
+            if let Some(start) = start {
+                let mut power = lock(&phone.power);
+                power.program = Some(start.program);
+                lock(&phone.stats).back_after = Some(start.since.elapsed());
+                drop(power);
+                if start.slim {
+                    thread::spawn(move || {
+                        if let Err(err) = phone.slim(&Value::Null) {
+                            phone.record("Slim mode", false, &err);
+                        }
+                    });
+                }
+            }
+            Ok(())
+        };
+        // All at once, so a frozen phone does not hide the others.
+        let problems: Vec<String> = thread::scope(|scope| {
+            for serial in &waiting {
+                scope.spawn(|| self.check_start(serial, false));
+            }
+            let visits: Vec<_> = serials
+                .iter()
+                .map(|serial| scope.spawn(|| visit(serial)))
+                .collect();
+            visits
+                .into_iter()
+                .filter_map(|visit| visit.join().ok()?.err())
+                .collect()
+        });
+        *lock(&self.problem) = problems.join(". ");
+    }
+
+    pub fn summary(&self) -> Value {
+        *lock(&self.asked) = Some(Instant::now());
+        let phones: Vec<Arc<Phone>> = lock(&self.list).values().cloned().collect();
+        json!({"devices": phones.iter().map(|phone| phone.summary()).collect::<Vec<_>>(), "problem": lock(&self.problem).clone()})
+    }
+
+    /// The same numbers for a monitoring program, in Prometheus's text form.
+    pub fn metrics(&self) -> String {
+        *lock(&self.asked) = Some(Instant::now());
+        let phones: Vec<Value> = lock(&self.list)
+            .values()
+            .map(|phone| phone.summary())
+            .collect();
+        let mut out = String::new();
+        let mut add = |name: &str, kind: &str, get: &dyn Fn(&Value) -> Value| {
+            out += &format!("# TYPE surface_phone_{name} {kind}\n");
+            for phone in &phones {
+                let number = match get(phone) {
+                    Value::Bool(is) => json!(u8::from(is)),
+                    other => other,
+                };
+                if number.is_number() {
+                    let id = phone["id"].as_str().unwrap_or("").replace(['"', '\\'], "_");
+                    out += &format!("surface_phone_{name}{{id=\"{id}\"}} {number}\n");
+                }
+            }
+        };
+        add("answering", "gauge", &|phone| phone["answering"].clone());
+        for (name, field) in [
+            ("actions_worked_total", "worked"),
+            ("actions_failed_total", "failed"),
+            ("crashes_total", "crashes"),
+            ("freezes_total", "freezes"),
+        ] {
+            add(name, "counter", &|phone| phone["health"][field].clone());
+        }
+        for (name, field) in [
+            ("last_restart_seconds", "restart_s"),
+            ("memory_free_megabytes", "memory_free_mb"),
+            ("load", "load"),
+        ] {
+            add(name, "gauge", &|phone| phone["health"][field].clone());
+        }
+        for (name, what, share) in [
+            ("touch_p50_milliseconds", "touch_ms", "p50"),
+            ("touch_p95_milliseconds", "touch_ms", "p95"),
+            ("read_p50_milliseconds", "read_ms", "p50"),
+            ("read_p95_milliseconds", "read_ms", "p95"),
+        ] {
+            add(name, "gauge", &|phone| phone["health"][what][share].clone());
+        }
+        out
+    }
+
+    /// A phone by its serial, looked up again when it is not known yet.
+    pub fn get(&self, serial: &str) -> Option<Arc<Phone>> {
+        let known = lock(&self.list).get(serial).cloned();
+        known.or_else(|| {
+            self.look();
+            lock(&self.list).get(serial).cloned()
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[cfg(unix)]
+    use std::fs;
+
+    /// A phone whose `adb` only prints its arguments.
+    fn phone() -> Phone {
+        Phone {
+            serial: "p".into(),
+            adb: Adb::new("echo"),
+            emulator: None,
+            power: Mutex::default(),
+            info: Info {
+                name: "Phone".into(),
+                model: "M".into(),
+                android: "14".into(),
+                width: 1080.0,
+                height: 2400.0,
+                density: 2.625,
+            },
+            turn: Mutex::new(()),
+            state: Mutex::default(),
+            slim: Mutex::default(),
+            stats: Mutex::default(),
+        }
+    }
+
+    #[test]
+    fn a_phone_that_does_not_answer_says_so() {
+        let mut phone = phone();
+        assert_eq!(phone.summary()["answering"], true);
+        phone.adb = Adb::new("no-such-adb");
+        phone.see_app();
+        assert_eq!(phone.summary()["answering"], false);
+        let began = Instant::now();
+        let out = phone.act(&json!({"type": "back"}));
+        assert!(
+            out["detail"].as_str().unwrap().contains("has not answered"),
+            "{out}"
+        );
+        assert!(
+            began.elapsed() < Duration::from_secs(1),
+            "said at once, not after a wait"
+        );
+    }
+
+    /// A stand-in `adb` and emulator made of files in `dir`: `on` is there while
+    /// the phone runs, and `broken` keeps it from starting.
+    #[cfg(unix)]
+    fn pretend(dir: &std::path::Path) -> Phones {
+        let make = r#"cd "$0" && mkdir -p avd/hardware-qemu.ini.lock && touch on
+: > disabled
+cat > adb <<END
+#!/bin/sh
+cd "$0"
+case "\$*" in
+  devices) echo List; [ -e on ] && printf 'emulator-5554\tdevice\n'; exit 0;;
+  *"emu avd path") echo "$0/avd"; exit 0;;
+  *"emu kill") [ -e stuck ] || rm -rf on frozen avd/hardware-qemu.ini.lock; exit 0;;
+  *"emu avd name") [ -e on ]; exit;;
+esac
+[ -e frozen ] && { echo "device offline" >&2; exit 1; }
+[ -e on ] || { echo "device not found" >&2; exit 1; }
+case "\$*" in
+  *"getprop sys.boot_completed; getprop ro.boot"*) printf '1\nPixel_A\nSdk\n14\nPhysical size: 1080x2400\nPhysical density: 420\n';;
+  *"dumpsys window"*) echo "mCurrentFocus=Window{1 u0 org.chat/org.chat.Main}";;
+  *monkey*) echo "\$*" >> opened; echo "Events injected: 1";;
+  *"settings get global surface_slim"*) cat slim 2>/dev/null || echo null; echo '12-16 10:00:00.000'; sed 's/^/package:/' disabled;;
+  *"settings put global surface_slim "*) echo "\$*" | sed 's/.* //' > slim;;
+  *"settings delete global surface_slim"*) rm -f slim;;
+  *"pm list packages -e"*) for p in com.google.android.gm com.google.android.youtube com.google.android.apps.maps org.chat; do grep -qx \$p disabled || echo package:\$p; done;;
+  *queriesPackages*) echo 'queriesPackages=[com.google.android.apps.maps, x]';;
+  *"pm disable-user"*) echo "\$*" | sed 's/.*for p in //;s/;.*//' | tr ' ' '\n' >> disabled;;
+  *"pm enable"*) for p in \$(echo "\$*" | sed 's/.*for p in //;s/;.*//'); do grep -vx \$p disabled > left; mv left disabled; done;;
+  *logcat*) echo '12-16 10:00:05.000'; cat asked 2>/dev/null;;
+esac
+END
+chmod +x adb
+echo 'cd "$1"; echo "$@" >> started; [ -e broken ] && { echo "ERROR | No disk space"; exit 1; }; mkdir -p avd/hardware-qemu.ini.lock; touch on; sleep 2' > emulator
+printf '%s\n' "$0" /bin/sh 4 sh "$0/emulator" "$0" -no-window > avd/emu-launch-params.txt"#;
+        fs::create_dir_all(dir).unwrap();
+        // A shell writes them: a file this program has open cannot be run.
+        let made = std::process::Command::new("sh")
+            .args(["-c", make])
+            .arg(dir)
+            .status()
+            .unwrap();
+        assert!(made.success());
+        Phones::new(
+            Adb::new(dir.join("adb").to_string_lossy()),
+            Some(dir.join("store")),
+        )
+    }
+
+    #[cfg(unix)]
+    fn pretend_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("surface-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        dir
+    }
+
+    /// Look until the phone is in this state, without waiting for a real crash.
+    #[cfg(unix)]
+    fn look_until(phones: &Phones, phone: &Phone, power: &str) {
+        for _ in 0..200 {
+            phones.look();
+            if let Some(at) = &mut lock(&phone.power).missing {
+                *at = at.checked_sub(REALLY_GONE).unwrap_or(*at);
+            }
+            if let Some(at) = &mut lock(&phone.state).silent {
+                *at = at.checked_sub(FROZEN).unwrap_or(*at);
+            }
+            if phone.summary()["power"] == power {
+                return;
+            }
+            sleep(Duration::from_millis(20));
+        }
+        panic!("never {power}: {}", phone.summary());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_crashed_phone_comes_back_with_its_app_and_history() {
+        let dir = pretend_dir("crash");
+        let phones = pretend(&dir);
+        let phone = phones.get("emulator-5554").expect("the phone");
+        assert_eq!(phone.summary()["power"], "on");
+        phone.act(&json!({"type": "back", "agent": "reply-check"}));
+
+        fs::remove_file(dir.join("on")).unwrap();
+        phones.look();
+        assert_eq!(
+            phone.summary()["power"],
+            "on",
+            "adb may only have looked away"
+        );
+        assert_eq!(phone.summary()["answering"], false);
+        look_until(&phones, &phone, "restarting");
+        let refused = phone.act(&json!({"type": "back"}));
+        assert!(refused["detail"]
+            .as_str()
+            .unwrap()
+            .contains("starting again"));
+        assert!(phone.restart().is_ok(), "already on its way");
+
+        look_until(&phones, &phone, "on");
+        let now = phone.summary();
+        assert_eq!(
+            (now["answering"].as_bool(), now["agent"].as_str()),
+            (Some(true), Some("reply-check"))
+        );
+        let log = phone.log();
+        let seen: Vec<_> = (0..3)
+            .map(|n| log["log"][n]["doing"].as_str().unwrap())
+            .collect();
+        assert_eq!(seen, ["Phone is back", "Phone crashed", "Going back"]);
+        let started = fs::read_to_string(dir.join("started")).unwrap();
+        assert!(
+            started.trim().ends_with("-no-window -port 5554"),
+            "{started}"
+        );
+        assert!(fs::read_to_string(dir.join("opened"))
+            .unwrap()
+            .contains("org.chat"));
+        assert!(phone.restart().is_err(), "it is running");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_frozen_phone_is_closed_and_started_fresh() {
+        let dir = pretend_dir("freeze");
+        let phones = pretend(&dir);
+        let phone = phones.get("emulator-5554").expect("the phone");
+        fs::write(dir.join("frozen"), "").unwrap();
+        phones.look();
+        assert_eq!(phone.summary()["power"], "on", "one miss is not a freeze");
+        assert_eq!(phone.summary()["answering"], false);
+        look_until(&phones, &phone, "restarting");
+        look_until(&phones, &phone, "on");
+        let health = phone.summary()["health"].clone();
+        assert_eq!(
+            (health["freezes"].as_u64(), health["crashes"].as_u64()),
+            (Some(1), Some(0))
+        );
+        let started = fs::read_to_string(dir.join("started")).unwrap();
+        assert!(started.contains("-no-snapshot-load"), "{started}");
+        assert!(phones
+            .metrics()
+            .contains("surface_phone_freezes_total{id=\"emulator-5554\"} 1"));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn slim_mode_can_be_undone_exactly() {
+        let dir = pretend_dir("slim");
+        let phones = pretend(&dir);
+        // Switched off by somebody else, so it stays off.
+        fs::write(dir.join("disabled"), "com.android.bips\n").unwrap();
+        let phone = phones.get("emulator-5554").expect("the phone");
+        let disabled = || fs::read_to_string(dir.join("disabled")).unwrap();
+        assert!(phone.slim(&json!({"keep": ["everything"]})).is_err());
+
+        let slim = phone.slim(&Value::Null).unwrap();
+        assert_eq!(
+            slim["off"],
+            json!(["com.google.android.youtube", "com.google.android.gm"])
+        );
+        assert!(
+            !disabled().contains("maps"),
+            "an installed app says it needs it"
+        );
+
+        // Another app opens one of them.
+        fs::write(
+            dir.join("asked"),
+            "I ActivityTaskManager: START u0 {act=x pkg=com.google.android.gm} from uid 1\n",
+        )
+        .unwrap();
+        phones.look();
+        assert!(!disabled().contains("android.gm"), "it was woken");
+        fs::remove_file(dir.join("asked")).unwrap();
+
+        let slim = phone.slim(&json!({"keep": ["media"]})).unwrap();
+        assert_eq!(slim["off"], json!(["com.google.android.gm"]));
+        assert_eq!(phone.unslim().unwrap()["on"], false);
+        assert_eq!(disabled(), "com.android.bips\n");
+        assert!(!dir.join("slim").exists(), "nothing is left on the phone");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_claimed_phone_is_for_one_agent() {
+        let dir = pretend_dir("claim");
+        let phones = pretend(&dir);
+        assert!(phones.claim(&json!({})).is_err());
+        let got = phones.claim(&json!({"agent": "first"})).unwrap();
+        assert_eq!(
+            (got["id"].as_str(), got["claimed_by"].as_str()),
+            (Some("emulator-5554"), Some("first"))
+        );
+        assert!(phones.claim(&json!({"agent": "second"})).is_err());
+        let phone = phones.get("emulator-5554").unwrap();
+        let act = |who: Value| {
+            let mut action = json!({"type": "back"});
+            action
+                .as_object_mut()
+                .unwrap()
+                .extend(who.as_object().unwrap().clone());
+            phone.act(&action)["ok"] == true
+        };
+        assert!(act(json!({"agent": "first"})));
+        assert!(!act(json!({"agent": "second"})));
+        assert!(!act(json!({})), "an agent without a name is not the first");
+        assert!(act(json!({"by": "You"})), "a person may step in");
+        phone.release("second");
+        assert!(phones.claim(&json!({"agent": "second"})).is_err());
+        phone.release("first");
+        assert!(phones.claim(&json!({"agent": "second"})).is_ok());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_crash_is_caught_when_nobody_is_looking() {
+        let dir = pretend_dir("unseen");
+        let phones = pretend(&dir);
+        assert_eq!(
+            phones.watch(),
+            Duration::from_millis(200),
+            "no phone, no work"
+        );
+        let phone = phones.get("emulator-5554").expect("the phone");
+        fs::remove_file(dir.join("on")).unwrap();
+        *lock(&phones.looked) = Instant::now().checked_sub(Duration::from_secs(6));
+        phones.watch();
+        assert_eq!(phone.summary()["answering"], false);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_closed_phone_stays_closed() {
+        let dir = pretend_dir("close");
+        let phones = pretend(&dir);
+        assert!(phones.get("emulator-5554").is_some());
+        fs::remove_dir(dir.join("avd/hardware-qemu.ini.lock")).unwrap();
+        fs::remove_file(dir.join("on")).unwrap();
+        phones.look();
+        assert_eq!(phones.summary()["devices"], json!([]));
+        assert!(!dir.join("started").exists());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_phone_that_cannot_start_is_left_alone_until_asked() {
+        let dir = pretend_dir("broken");
+        let phones = pretend(&dir);
+        let phone = phones.get("emulator-5554").expect("the phone");
+        fs::write(dir.join("broken"), "").unwrap();
+        fs::remove_file(dir.join("on")).unwrap();
+        look_until(&phones, &phone, "stopped");
+        let starts = || {
+            fs::read_to_string(dir.join("started"))
+                .unwrap()
+                .lines()
+                .count()
+        };
+        assert_eq!(starts(), STARTS);
+        let why = phone.summary()["stopped"].as_str().unwrap().to_string();
+        assert!(why.contains("No disk space"), "{why}");
+        phones.look();
+        assert_eq!(starts(), STARTS, "it is not tried for ever");
+
+        fs::remove_file(dir.join("broken")).unwrap();
+        phone.restart().unwrap();
+        look_until(&phones, &phone, "on");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn an_action_shows_who_did_what_and_where() {
+        let phone = phone();
+        let out = phone.act(
+            &json!({"type": "tap", "x": 100, "y": 200, "name": "Send", "agent": "reply-check"}),
+        );
+        assert_eq!(out["ok"], true, "{out}");
+        let now = phone.summary();
+        assert_eq!(
+            (now["actor"].as_str(), now["doing"].as_str()),
+            (Some("reply-check"), Some("Tapping Send"))
+        );
+        assert_eq!(now["cursor"], json!({"x": 100.0, "y": 200.0}));
+
+        phone.act(&json!({"type": "tap", "x": 1, "y": 1, "by": "You"}));
+        assert_eq!(phone.summary()["actor"], "You");
+        phone.act(&json!({"type": "back"}));
+        assert_eq!(
+            phone.summary()["actor"],
+            "reply-check",
+            "the phone still belongs to its agent"
+        );
+        assert_eq!(phone.log()["log"].as_array().unwrap().len(), 3);
+    }
+
+    #[test]
+    fn several_actions_run_in_a_row_and_stop_at_a_failure() {
+        let phone = phone();
+        let out = phone.act(&json!({"agent": "a", "actions": [{"type": "back"}, {"type": "tap", "x": 5, "y": 5}, {"type": "dance"}, {"type": "home"}]}));
+        assert_eq!(
+            (out["ok"].as_bool(), out["done"].as_u64()),
+            (Some(false), Some(2)),
+            "{out}"
+        );
+        assert_eq!(phone.summary()["actor"], "a");
+        assert_eq!(phone.summary()["health"]["worked"], 2);
+        assert_eq!(phone.act(&json!({"actions": []}))["ok"], false);
+    }
+
+    #[test]
+    fn a_line_of_a_look_holds_until_the_screen_may_change() {
+        let phone = phone();
+        let look = || Look {
+            number: 7,
+            targets: vec![
+                ((10.0, 20.0), "Message".into(), true),
+                ((30.0, 40.0), "Send".into(), false),
+            ],
+            holds: true,
+        };
+        let tap = |n: u64, look: u64| phone.act(&json!({"type": "tap", "n": n, "look": look}));
+        assert_eq!(tap(1, 7)["ok"], false, "there was no look yet");
+        lock(&phone.state).look = look();
+        assert_eq!(tap(1, 6)["ok"], false, "an older look");
+        lock(&phone.state).look = look();
+        assert_eq!(tap(1, 7)["ok"], true);
+        assert_eq!(phone.summary()["doing"], "Tapping Message");
+        assert_eq!(tap(2, 7)["ok"], true, "a text field moves nothing");
+        assert!(tap(2, 7)["detail"].as_str().unwrap().contains("look again"));
+        lock(&phone.state).look = look();
+        assert_eq!(tap(3, 7)["ok"], false);
+        assert_eq!(tap(0, 7)["ok"], false);
+    }
+
+    #[test]
+    fn a_wrong_action_fails_and_says_why() {
+        let phone = phone();
+        for (action, reason) in [
+            (json!({"type": "dance"}), "unknown action dance"),
+            (json!({"type": "tap"}), "needs a query"),
+            (
+                json!({"type": "tap", "x": 9000, "y": 1}),
+                "outside the screen",
+            ),
+            (
+                json!({"type": "swipe", "from": [1, 2]}),
+                "needs from and to",
+            ),
+            (json!({"type": "scroll"}), "needs dy"),
+            (json!({"type": "type", "text": "héllo"}), "cannot type 'é'"),
+            (json!({"type": "open"}), "an app or a url"),
+            (json!({"type": "key", "key": "power"}), "unknown key power"),
+        ] {
+            let out = phone.act(&action);
+            assert_eq!(out["ok"], false, "{action}");
+            assert!(
+                out["detail"].as_str().unwrap().contains(reason),
+                "{action}: {out}"
+            );
+        }
+        assert_eq!(phone.summary()["failed"], true);
+    }
+
+    #[test]
+    fn typed_text_stays_out_of_the_log() {
+        let phone = phone();
+        assert_eq!(
+            phone.act(&json!({"type": "type", "text": "48213"}))["ok"],
+            true
+        );
+        assert!(!phone.log().to_string().contains("48213"));
+    }
+
+    #[test]
+    fn notes_reach_the_agent_and_get_answered() {
+        let phone = phone();
+        assert!(phone.add_note(&json!({"text": "  "})).is_err());
+        let note = phone
+            .add_note(
+                &json!({"text": "Too close to the edge", "by": "You", "target": {"name": "Send"}}),
+            )
+            .unwrap();
+        let out = phone.act(&json!({"type": "back"}));
+        assert_eq!(out["open_notes"], 1, "the next action tells the agent");
+        phone
+            .update_note(
+                note["id"].as_u64().unwrap(),
+                &json!({"done": true, "reply": "Moved it"}),
+            )
+            .unwrap();
+        assert_eq!(phone.summary()["open_notes"], 0);
+        assert_eq!(phone.notes()["notes"][0]["reply"], "Moved it");
+        assert!(phone.update_note(99, &json!({})).is_err());
+    }
+
+    #[test]
+    fn the_app_in_front_is_read_and_named() {
+        let out = "  mCurrentFocus=Window{5c1 u0 org.telegram.messenger.web/org.telegram.ui.LaunchActivity}\n";
+        assert_eq!(
+            focused_app(out).as_deref(),
+            Some("org.telegram.messenger.web")
+        );
+        assert_eq!(focused_app("  mCurrentFocus=null\n"), None);
+        assert_eq!(app_name("org.telegram.messenger.web"), "Telegram");
+        assert_eq!(app_name("com.android.chrome"), "Chrome");
+    }
+}

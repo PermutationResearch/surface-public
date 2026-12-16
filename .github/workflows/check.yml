@@ -1,0 +1,47 @@
+name: Check
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    env:
+      SURFACE_OPTCHAT_URL: ''
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: cargo test --workspace --locked
+      - run: cargo build --locked --release -p surface-cli
+      - name: Run the program itself
+        run: |
+          bin=target/release/surface
+          if [[ "$RUNNER_OS" == Windows ]]; then bin+=.exe; fi
+          "$bin" run --script examples/condo/check-ticket.json
+          python scripts/test-server.py "$bin" -v
+      - uses: actions/upload-artifact@v4
+        with:
+          name: surface-${{ runner.os }}-${{ runner.arch }}
+          path: |
+            target/release/surface
+            target/release/surface.exe
+          retention-days: 7

@@ -1,0 +1,212 @@
+// The phone wall: every connected phone live, one selected for hands-on control
+// or an agent goal. Names stay in this browser; actions go through the server.
+const $ = (id) => document.getElementById(id);
+const grid = $("grid");
+const live = $("live");
+const maxSteps = 12;
+let phones = [];
+let selected = null;
+let running = false;
+let tick = 0;
+
+const names = JSON.parse(localStorage.getItem("phone-names") || "{}");
+const label = (p) => names[p.serial] || p.model;
+const states = { device: "connected", unauthorized: "waiting for approval on the phone", offline: "offline" };
+
+async function call(path, body, signal) {
+  const result = await fetch(path, body && {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+    signal,
+  });
+  const data = await result.json().catch(() => ({}));
+  if (!result.ok) throw Error(data.error || "Request failed.");
+  return data;
+}
+
+function note(text, error) {
+  const item = document.createElement("li");
+  item.textContent = text;
+  if (error) item.className = "error";
+  $("steps").append(item);
+  item.scrollIntoView({ block: "nearest" });
+}
+
+function empty(title, body) {
+  const box = document.createElement("div");
+  box.className = "empty";
+  const head = document.createElement("strong");
+  head.textContent = title;
+  box.append(head, body);
+  grid.replaceChildren(box);
+}
+
+function draw(adb) {
+  $("state").textContent = !adb
+    ? "Android tools missing"
+    : phones.length + (phones.length === 1 ? " phone" : " phones");
+  if (!adb)
+    return empty(
+      "Android tools are not installed",
+      "Install Android platform-tools (adb) on this Mac, then reload this page.",
+    );
+  if (!phones.length)
+    return empty(
+      "No phone connected",
+      "Plug in an Android phone by USB, turn on USB debugging in its Developer options, and accept the prompt on the phone. It appears here within a few seconds.",
+    );
+  const known = new Map([...grid.querySelectorAll(".tile")].map((t) => [t.dataset.serial, t]));
+  grid.querySelector(".empty")?.remove();
+  for (const p of phones) {
+    let tile = known.get(p.serial);
+    if (!tile) {
+      tile = document.createElement("button");
+      tile.className = "tile";
+      tile.dataset.serial = p.serial;
+      tile.append(new Image(), document.createElement("b"), document.createElement("span"));
+      tile.firstChild.alt = "";
+      tile.onclick = () => select(p.serial);
+      grid.append(tile);
+    }
+    known.delete(p.serial);
+    tile.setAttribute("aria-pressed", p.serial === selected);
+    tile.disabled = p.state !== "device";
+    tile.children[1].textContent = label(p);
+    tile.children[2].textContent = states[p.state];
+  }
+  for (const gone of known.values()) gone.remove();
+  if (selected && !phones.some((p) => p.serial === selected && p.state === "device")) select(null);
+}
+
+let stopper = null;
+function select(serial) {
+  if (serial !== selected) stopper?.abort();
+  selected = serial;
+  $("panel").hidden = !serial;
+  $("steps").replaceChildren();
+  if (serial) {
+    $("name").value = names[serial] || "";
+    live.src = "/phones/" + serial + "/screen.png?" + Date.now();
+  }
+  for (const tile of grid.querySelectorAll(".tile"))
+    tile.setAttribute("aria-pressed", tile.dataset.serial === serial);
+}
+
+async function refresh() {
+  try {
+    const data = await call("/phones/list");
+    phones = data.phones;
+    draw(data.adb);
+  } catch (e) {
+    $("state").textContent = e.message;
+  }
+}
+
+// Reload a screen only after the last one arrived, so a slow phone is never flooded.
+function reload(img, serial) {
+  if (img.dataset.loading) return;
+  img.dataset.loading = "1";
+  const next = new Image();
+  const done = () => delete img.dataset.loading;
+  next.onload = () => {
+    img.src = next.src;
+    done();
+  };
+  next.onerror = done;
+  next.src = "/phones/" + serial + "/screen.png?" + Date.now();
+}
+
+setInterval(() => {
+  if (document.hidden) return;
+  tick++;
+  if (selected) reload(live, selected);
+  if (tick % 3 === 0)
+    for (const tile of grid.querySelectorAll(".tile"))
+      if (phones.find((p) => p.serial === tile.dataset.serial)?.state === "device")
+        reload(tile.firstChild, tile.dataset.serial);
+  if (tick % 4 === 0) refresh();
+}, 1000);
+
+async function act(action) {
+  if (!selected) return;
+  try {
+    await call("/phones/" + selected + "/act", action);
+    setTimeout(() => reload(live, selected), 350);
+  } catch (e) {
+    note(e.message, true);
+  }
+}
+
+// A click taps and a drag swipes, in the phone's own pixels.
+let from = null;
+const spot = (e) => {
+  const box = live.getBoundingClientRect();
+  return {
+    x: Math.round(((e.clientX - box.left) / box.width) * live.naturalWidth),
+    y: Math.round(((e.clientY - box.top) / box.height) * live.naturalHeight),
+  };
+};
+live.onpointerdown = (e) => {
+  if (!live.naturalWidth) return;
+  from = spot(e);
+  live.setPointerCapture(e.pointerId);
+};
+live.onpointerup = (e) => {
+  if (!from) return;
+  const to = spot(e);
+  const start = from;
+  from = null;
+  if (Math.hypot(to.x - start.x, to.y - start.y) < 24) act({ type: "tap", ...start });
+  else act({ type: "swipe", x1: start.x, y1: start.y, x2: to.x, y2: to.y });
+};
+live.onpointercancel = () => (from = null);
+
+for (const key of document.querySelectorAll("[data-key]"))
+  key.onclick = () => act({ type: "key", key: key.dataset.key });
+
+$("typeForm").onsubmit = async (e) => {
+  e.preventDefault();
+  await act({ type: "text", text: $("typed").value });
+  $("typed").value = "";
+};
+
+$("name").onchange = () => {
+  const value = $("name").value.trim();
+  if (value) names[selected] = value;
+  else delete names[selected];
+  localStorage.setItem("phone-names", JSON.stringify(names));
+  refresh();
+};
+
+$("go").onclick = async () => {
+  if (running) return stopper.abort();
+  const goal = $("goal").value.trim();
+  if (!goal || !selected) return $("goal").focus();
+  const serial = selected;
+  const history = [];
+  running = true;
+  stopper = new AbortController();
+  $("go").textContent = "Stop";
+  $("steps").replaceChildren();
+  try {
+    for (let n = 1; n <= maxSteps; n++) {
+      const result = await call("/phones/" + serial + "/step", { goal, history }, stopper.signal);
+      history.push(n + ". " + result.note);
+      note(result.note);
+      reload(live, serial);
+      if (result.done) break;
+      if (n === maxSteps) note("Stopped after " + maxSteps + " steps. Run again to continue.");
+      await new Promise((wait) => setTimeout(wait, 900));
+      stopper.signal.throwIfAborted();
+    }
+  } catch (e) {
+    if (stopper.signal.aborted) note("Stopped.");
+    else note(e.message, true);
+  }
+  running = false;
+  $("go").textContent = "Run agent";
+};
+
+$("limit").textContent = "Up to " + maxSteps + " steps per run";
+refresh();

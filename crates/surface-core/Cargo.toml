@@ -1,0 +1,11 @@
+[package]
+name = "surface-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Retained view tree, flex subset, software frame, accessibility"
+
+[dependencies]
+flate2 = { workspace = true }
+ab_glyph = "0.2"
+taffy = "0.16"
