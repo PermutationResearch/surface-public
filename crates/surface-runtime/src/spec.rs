@@ -15,6 +15,10 @@ pub struct AppSpec {
     pub screens: Map<String, Value>,
     #[serde(default)]
     pub seed: Value,
+    /// Room every `Text` keeps around its words, in place of Surface's own 4.
+    /// A React Native screen sends 0, because a phone's `Text` keeps none.
+    #[serde(default, alias = "textInset", skip_serializing_if = "Option::is_none")]
+    pub text_inset: Option<f32>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -295,6 +299,7 @@ fn single_screen(name: &str, body: NodeSpec) -> AppSpec {
         entry: name.into(),
         screens,
         seed: Value::Object(Map::new()),
+        text_inset: None,
     }
 }
 
@@ -305,6 +310,12 @@ fn normalize_app(value: Value) -> Result<AppSpec, String> {
     }
     if !app.seed.is_object() {
         app.seed = Value::Object(Map::new());
+    }
+    if app
+        .text_inset
+        .is_some_and(|inset| !(0.0..=64.0).contains(&inset))
+    {
+        return Err("text_inset must be between 0 and 64".into());
     }
     Ok(app)
 }

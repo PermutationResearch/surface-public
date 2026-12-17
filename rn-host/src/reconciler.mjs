@@ -113,6 +113,15 @@ function convertStyle(raw, dropped) {
   return style;
 }
 
+// React Native lays a bundled picture out at its own size, and the style goes
+// on top. A style that sets only the width therefore keeps the picture's own
+// height, which is what `aspectRatio` then works from.
+function pictureStyle(props) {
+  const source = props.source && !Array.isArray(props.source) ? props.source : {};
+  const { width = props.width, height = props.height } = source;
+  return [{ width, height }, props.style];
+}
+
 export function textOf(node) {
   if (node.text != null) return node.text;
   return (node.children || []).map(textOf).join("");
@@ -122,7 +131,7 @@ function toSpec(node, dropped, tag) {
   if (node.text != null) return null;
   const props = node.props || {};
   const spec = { type: node.type };
-  const style = convertStyle(props.style, dropped);
+  const style = convertStyle(node.type === "Image" ? pictureStyle(props) : props.style, dropped);
   if (Object.keys(style).length) spec.style = style;
 
   const id = tag(node);
@@ -154,6 +163,8 @@ export function serialize(container, name = "RNApp", tag = () => null) {
   const dropped = new Set();
   const roots = container.children.map((child) => toSpec(child, dropped, tag)).filter(Boolean);
   const body = roots.length === 1 ? roots[0] : { type: "View", children: roots };
-  const app = { name, entry: "home", screens: { home: { body } } };
+  // A phone's `Text` is exactly as big as its words, so Surface's own room
+  // around text is switched off for these screens.
+  const app = { name, entry: "home", text_inset: 0, screens: { home: { body } } };
   return { app, droppedStyles: [...dropped] };
 }
