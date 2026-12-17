@@ -6,6 +6,7 @@
 //! is started again; one that somebody closed is left closed.
 
 pub mod adb;
+mod controls;
 pub mod emulator;
 pub mod host;
 pub mod layers;
@@ -854,8 +855,30 @@ impl Phone {
                 self.point(layer.center());
                 Ok(format!("found {}", layers.name(layer)))
             }
-            other => Err(format!("unknown action {other}")),
+            other => match controls::step(value) {
+                Some(step) => {
+                    // Said first, so one that is refused is not logged under
+                    // what the phone did before.
+                    self.say("Changing the phone");
+                    self.control(other, step?)
+                }
+                None => Err(format!("unknown action {other}")),
+            },
         }
+    }
+
+    /// Change the phone itself rather than touch its screen: see `controls`.
+    fn control(&self, action: &str, step: controls::Step) -> Result<String, String> {
+        self.say(step.doing);
+        let out = if step.console {
+            if !self.serial.starts_with("emulator-") {
+                return Err("the place can only be set on an emulator so far".into());
+            }
+            self.adb.console(&self.serial, &step.line, QUICK)?
+        } else {
+            self.hand(&step.line)?
+        };
+        controls::check(action, &out).map(|()| step.done)
     }
 
     /// Where to touch: a line of the last look, what the query finds, or the
@@ -1995,6 +2018,35 @@ printf '%s\n' "$0" /bin/sh 4 sh "$0/emulator" "$0" -no-window > avd/emu-launch-p
             );
         }
         assert_eq!(phone.summary()["failed"], true);
+    }
+
+    #[test]
+    fn the_phone_itself_can_be_changed_like_any_other_action() {
+        let phone = phone();
+        let out = phone.act(&json!({"type": "display", "dark": true, "agent": "theme-check"}));
+        assert_eq!(
+            (out["ok"].as_bool(), out["detail"].as_str()),
+            (Some(true), Some("dark mode on")),
+            "{out}"
+        );
+        assert_eq!(phone.summary()["doing"], "Changing the display");
+        assert_eq!(phone.log()["log"][0]["by"], "theme-check");
+
+        // This stand-in is not an emulator, and only an emulator takes a place.
+        let out = phone.act(&json!({"type": "location", "lat": 45.5, "lon": -73.57}));
+        assert!(
+            out["detail"]
+                .as_str()
+                .unwrap()
+                .contains("only be set on an emulator"),
+            "{out}"
+        );
+        let out = phone.act(&json!({"type": "erase_app", "app": "org.chat"}));
+        assert!(
+            out["detail"].as_str().unwrap().contains("cannot be undone"),
+            "{out}"
+        );
+        assert_eq!(phone.summary()["health"]["failed"], 2);
     }
 
     #[test]
