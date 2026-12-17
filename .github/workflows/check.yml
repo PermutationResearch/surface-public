@@ -30,6 +30,11 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+      - name: Check formatting and lints
+        if: runner.os == 'Linux'
+        run: |
+          cargo fmt --all -- --check
+          cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
       - run: cargo test --workspace --locked
       - run: cargo build --locked --release -p surface-cli
       - name: Run the program itself
@@ -38,6 +43,17 @@ jobs:
           if [[ "$RUNNER_OS" == Windows ]]; then bin+=.exe; fi
           "$bin" run --script examples/condo/check-ticket.json
           python scripts/test-server.py "$bin" -v
+      - name: Compare the WASM painter with the native one
+        if: runner.os == 'Linux'
+        run: node scripts/wasm-parity.mjs
+      - name: Use the page in a browser
+        if: runner.os == 'Linux'
+        env:
+          NODE_PATH: ${{ runner.temp }}/playwright/node_modules
+        run: |
+          npm install --prefix "$RUNNER_TEMP/playwright" --no-audit --no-fund playwright@1.65.2
+          "$NODE_PATH/.bin/playwright" install --with-deps --only-shell chromium
+          node scripts/test-canvas.cjs target/release/surface
       - uses: actions/upload-artifact@v4
         with:
           name: surface-${{ runner.os }}-${{ runner.arch }}
@@ -45,3 +61,22 @@ jobs:
             target/release/surface
             target/release/surface.exe
           retention-days: 7
+
+  node:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: rn-host/package-lock.json
+      - name: Test rn-host
+        working-directory: rn-host
+        run: |
+          npm ci
+          npm test
+      - name: Test social-vision
+        working-directory: social-vision
+        run: node --test tests/*.test.mjs

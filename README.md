@@ -2,6 +2,11 @@
 
 Surface runs mobile UI simulations in one local Rust process. Supply a JSON element tree or a supported JSX or SwiftUI fragment, drive the session with actions, then check its accessibility tree, assertions or pixels. OptChat adds a persistent chat and a scripted ticket demo.
 
+Two more programs are in this repository, each with its own README:
+
+- [`rn-host`](rn-host/README.md) runs a real React Native screen, with React itself, and turns it into an app that Surface can open. It has a simulated Bluetooth radio with fake devices, and a tool that grades Surface's drawing against the same screen on a real phone. It needs Node.js 22.15 or later.
+- [`social-vision`](social-vision/README.md) is a separate Mac dashboard that reads shared tabs, clips and screenshots, and drafts posts with a local model. It runs on its own port and posts nothing.
+
 ## Start a server
 
 ```bash
@@ -108,6 +113,15 @@ bash scripts/check.sh
 
 The checks use Rust with rustfmt and Clippy, Python 3 and Node.js. Set `SURFACE_BROWSER_TEST=1` to include a Chromium smoke test with Playwright available to Node and its Chromium installed. Both server tests start separate ephemeral loopback instances. The Rust suite includes a 10,000-message view budget check.
 
+The two Node.js programs have their own tests:
+
+```bash
+(cd rn-host && npm ci && npm test)
+(cd social-vision && node --test tests/*.test.mjs)
+```
+
+Each pull request runs the Rust tests and the program itself on Linux, macOS and Windows. Formatting, Clippy, the WASM comparison, the browser test and the Node.js tests run on Linux only.
+
 ```bash
 ./target/release/surface run --script examples/condo/check-ticket.json
 ./target/release/surface chat
@@ -124,44 +138,3 @@ cp target/wasm32-unknown-unknown/release/surface_wasm.wasm crates/surface-cli/pa
 node scripts/wasm-parity.mjs
 cargo build --locked --release -p surface-cli
 ```
-
-Yes, that is a hosted model.
-
-### What you would be offering
-
-- Users (or their agents) supply a task and a vision model (or you provide one).
-- You run the emulator or device fleet.
-- Your infrastructure handles:
-  - Device provisioning
-  - Screen capture / video stream
-  - Action execution (tap, swipe, type)
-  - Proxy / IP assignment
-  - Fingerprint and TLS metadata collection
-  - Ban-signal scoring and recovery actions
-- The user’s model only sees screenshots (or a stream) and returns actions; it never touches the device layer directly.
-
-### Who hosts what
-
-| Piece | Who provides it |
-|-------|-----------------|
-| Vision model | User or you |
-| Emulator / device | You |
-| Proxy / residential IP | You |
-| Fingerprint + TLS consistency | You |
-| Orchestrator + recovery | You |
-| Scheduling and isolation | You |
-
-### Practical implications
-
-- You are running a device farm / cloud-emulator service with an agent control plane on top.
-- Isolation matters: each customer’s accounts, proxies, and device state must stay separate.
-- Cost drivers are emulator/device capacity, residential proxies, and vision-model inference.
-- Compliance and platform terms of service become your problem, because the devices and network are under your control.
-
-So yes — users bring (or select) the model; you host the emulator fleet, the network, the fingerprinting, and the recovery loop.
-
- “this device / these accounts should do a tick of work.”
-Inside a scheduler or worker loop that walks your fleet
-At the start (or end) of a session/task for a given device
-In a small CLI or cron-style entry point you run per device or per batch
-In whatever process currently launches or monitors a device agent
