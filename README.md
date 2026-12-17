@@ -2,7 +2,7 @@
 
 Surface runs mobile UI simulations in one local Rust process. Supply a JSON element tree or a supported JSX or SwiftUI fragment, drive the session with actions, then check its accessibility tree, assertions or pixels. OptChat adds a persistent chat and a scripted ticket demo.
 
-Two more programs are in this repository, each with its own README:
+Three more programs are in this repository, each with its own README:
 
 - [`rn-host`](rn-host/README.md) runs a real React Native screen, with React itself, and turns it into an app that Surface can open. It has a simulated Bluetooth radio with fake devices, and a tool that grades Surface's drawing against the same screen on a real phone. It needs Node.js 22.15 or later.
 - [`social-vision`](social-vision/README.md) is a separate Mac dashboard that reads shared tabs, clips and screenshots, and drafts posts with a local model. It runs on its own port and posts nothing.
@@ -130,7 +130,7 @@ bash scripts/check.sh
 
 The checks use Rust with rustfmt and Clippy, Python 3 and Node.js. Set `SURFACE_BROWSER_TEST=1` to include a Chromium smoke test with Playwright available to Node and its Chromium installed. Both server tests start separate ephemeral loopback instances. The Rust suite includes a 10,000-message view budget check.
 
-The two Node.js programs have their own tests:
+The three Node.js programs have their own tests:
 
 ```bash
 (cd rn-host && npm ci && npm test)

@@ -26,7 +26,8 @@ export const SCREENS = {
   home: { app: "org.home", lines: [["button", "Chat"], ["button", "Bank"], ["button", "Shop"], ["button", "Settings"]], go: { Chat: "chat", Bank: "login", Shop: "robot" } },
   chat: CHAT,
   sent: { ...CHAT, lines: [...CHAT.lines, ["text", "You: On my way"]], go: {} },
-  login: { app: "org.bank", lines: [["text", "Welcome"], ["textbox", "PIN"], ["button", "Next"], ["button", "Help"]], password: true },
+  // A field of the app's own making: it says it is text, and that it is a password.
+  login: { app: "org.bank", lines: [["text", "Welcome"], ["text", "PIN"], ["button", "Next"], ["button", "Help"]], password: true },
   robot: { app: "org.shop", lines: [["text", "Just checking"], ["checkbox", "I'm not a robot"], ["button", "Next"], ["button", "Help"]] },
 };
 
@@ -35,7 +36,7 @@ export async function pretendPhones(serials = ["P1"]) {
   const layers = (phone) =>
     SCREENS[phone.screen].lines.map(([role, name], i) => ({
       name, role, label: role === "textbox" ? "" : name, clickable: role !== "text",
-      password: Boolean(SCREENS[phone.screen].password) && role === "textbox",
+      password: Boolean(SCREENS[phone.screen].password) && name === "PIN",
       frame: { x: 0, y: 100 * i, w: 1080, h: 100 },
     }));
   const api = { phones, broken: false, onAct: null };
@@ -69,6 +70,7 @@ export async function pretendPhones(serials = ["P1"]) {
       return send(200, { look: phone.look, app: screen.app, width: 1080, height: 2400, screen: text.join("\n") });
     }
     if (what === "tree") return send(200, { layers: layers(phone) });
+    if (what === "screenshot.png" && phone.secret) return send(400, { ok: false, detail: "no picture: " });
     if (what === "screenshot.png") {
       res.writeHead(200, { "Content-Type": "image/png" });
       return res.end(PNG());

@@ -108,10 +108,35 @@ test("Enter in a message and a step the model calls weighty also wait", async (t
   }
 });
 
+test("a model that calls harmless steps weighty does not wake the owner", async (t) => {
+  const careful = { weighty: true };
+  const model = scriptedModel(plan("home", careful), plan("scroll", { text: "down", ...careful }), plan("back", careful), plan("done"));
+  const { runner, add, reach, steps } = await setUp(t, { model });
+  const id = add("look around");
+  runner.start();
+  await reach(id, "done");
+  assert.equal(steps(id).length, 3);
+});
+
+test("an app that forbids pictures is worked from its lines", async (t) => {
+  const model = scriptedModel(tap(1), plan("tap", { x: 5, y: 5 }), tap(4), plan("done"));
+  const { phones, store, ana, runner, add, reach, steps } = await setUp(t, { model });
+  phones.phones.get("P1").secret = true;
+  const id = add("Tell Priya");
+  runner.start();
+  await reach(id, "waiting");
+  assert.equal(model.asked[0].image, null);
+  assert.match(steps(id)[1], /there is no picture/);
+  store.answer(ana.id, id, store.proposal(id).id, true, null);
+  await reach(id, "done");
+});
+
 test("a password or a robot check stops the task before the model is asked", async (t) => {
+  // Such screens often forbid pictures too, which must not get in the way.
   for (const [line, why] of [[2, /password/], [3, /not a robot/]]) {
     const model = scriptedModel(tap(line), tap(2));
     const { phones, store, ana, runner, add, reach } = await setUp(t, { model });
+    phones.phones.get("P1").secret = true;
     const id = add("Get in");
     runner.start();
     assert.match((await reach(id, "needs_person")).reason, why);

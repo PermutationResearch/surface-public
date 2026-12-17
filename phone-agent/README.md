@@ -40,6 +40,10 @@ Customers, phones and keys can be changed while the service runs.
 - The service has to support JSON schemas. An answer that does not fit is refused, whatever the service.
 - With Claude, a request that its safety checks decline is tried on another Claude model in the same call.
 
+The model has to be able to plan. VisionPsy2-850M, which is good enough to read text, could not open an app in 8 steps.
+
+Some apps forbid pictures of their screens. Those are worked from the screen's lines alone.
+
 A hosted model receives the goal, the screen's text and its picture at every step.
 
 ### The text reader
@@ -57,7 +61,7 @@ Use PaddleOCR unless memory is short. That is one picture, not a benchmark.
 
 These hold whatever the model answers:
 
-- **It asks before a step that counts.** A button such as Send, Post, Follow, Buy, Delete or Accept, and Enter outside a search field, waits for the owner, as does any step the model calls weighty. The task shows the exact step, what was typed and a picture. The yes is for that one step on that screen: it is used up before the phone is touched, and dropped if the screen has changed.
+- **It asks before a step that counts.** A button such as Send, Post, Follow, Buy, Delete or Accept, and Enter outside a search field, waits for the owner, as does any tap or swipe the model calls weighty. The task shows the exact step, what was typed and a picture. The yes is for that one step on that screen: it is used up before the phone is touched, and dropped if the screen has changed.
 - **A program cannot agree for the owner.** That takes the `approve` key. Keep it out of the program that gives tasks.
 - **It stops for a person** at a password field, a check for robots, a code, or a notice that the account is locked. It never signs in or gets past a check. Do that part on the phone, then `resume`.
 
@@ -97,3 +101,5 @@ They still share this computer, its Surface service and one database file, which
 ## Checks
 
 `npm test` runs the tests against a pretend phone service and a scripted model.
+
+By hand, on an Android 14 emulator with a person answering in the model's place: a text message was written, approved and sent, with the program killed half way, and a password screen stopped the task. The requests to Claude and to Ollama are only tested against pretend services so far.

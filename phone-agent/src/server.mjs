@@ -65,7 +65,7 @@ function showTask(store, task) {
     ...(asked && {
       approval: {
         id: asked.id, step: asked.proposal.name, app: asked.proposal.app, seen: asked.proposal.seen,
-        typed: asked.proposal.typed, picture: `/v1/tasks/${task.id}/approvals/${asked.id}.png`,
+        typed: asked.proposal.typed, picture: asked.picture && `/v1/tasks/${task.id}/approvals/${asked.id}.png`,
         until: date(task.hold_until),
       },
     }),

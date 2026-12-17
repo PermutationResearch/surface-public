@@ -21,7 +21,10 @@ export function connect({ url = "http://127.0.0.1:8787", token, tokenFile }) {
       signal?.throwIfAborted();
       throw new Failure(`Surface did not answer: ${error.cause?.code ?? error.name}`);
     }
-    throw new Failure(`Surface answered ${reply.status}: ${(await reply.text()).slice(0, 300)}`);
+    const why = (await reply.text()).slice(0, 300);
+    // Apps can forbid pictures of a screen, as banks do.
+    if (raw && reply.status === 400 && why.includes("no picture")) return null;
+    throw new Failure(`Surface answered ${reply.status}: ${why}`);
   }
   const phone = (serial) => "/v1/devices/" + encodeURIComponent(serial);
   return {
@@ -31,8 +34,10 @@ export function connect({ url = "http://127.0.0.1:8787", token, tokenFile }) {
     release: (serial, agent) => call("POST", phone(serial) + "/release", { agent }, { timeout: 5000 }),
     look: (serial, signal) => call("GET", phone(serial) + "/look", null, { signal }),
     tree: async (serial, signal) => (await call("GET", phone(serial) + "/tree", null, { signal })).layers,
+    // Null when the app forbids it.
     async picture(serial, signal) {
       const png = await call("GET", phone(serial) + "/screenshot.png", null, { signal, raw: true });
+      if (!png) return null;
       if (png.length < 24 || png.readUInt32BE(0) !== 0x89504e47) throw new Failure("Surface sent no picture");
       return { png, width: png.readUInt32BE(16), height: png.readUInt32BE(20) };
     },
