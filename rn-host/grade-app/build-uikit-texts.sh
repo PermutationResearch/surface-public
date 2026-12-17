@@ -1,7 +1,15 @@
 #!/bin/sh
-# Builds uikit-texts for this Mac. It needs Xcode, and no iOS Simulator.
+# Builds uikit-texts. It needs Xcode.
+#   sh build-uikit-texts.sh        for this Mac, with no simulator: uikit-texts
+#   sh build-uikit-texts.sh ios    for the iOS Simulator: uikit-texts-ios, run with
+#                                  xcrun simctl spawn booted "$PWD/uikit-texts-ios" texts.json out.png out.json
 set -eu
 cd "$(dirname "$0")"
+if [ "${1:-}" = ios ]; then
+  xcrun --sdk iphonesimulator swiftc -O -target "$(uname -m)-apple-ios17.0-simulator" \
+    uikit-texts.swift -o uikit-texts-ios
+  exit
+fi
 sdk=$(xcrun --sdk macosx --show-sdk-path)
 ios="$sdk/System/iOSSupport"
 xcrun swiftc -O -target "$(uname -m)-apple-ios17.0-macabi" -sdk "$sdk" \

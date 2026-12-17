@@ -88,7 +88,7 @@ Surface draws text in its own typeface, Inter, and the same on every computer. A
 
 Only a Mac can do this. Apple's typeface may not be shipped, so on Windows and Linux the same app stays in Inter. `font` in a session's `screen` says which one a screen got, and the page shows what the server drew. A React Native screen opened as `ios` asks for it by itself.
 
-Text drawn this way was compared with UIKit's own drawing of the same texts on a Mac and matched it pixel for pixel. It has not been compared with a picture from an iPhone yet. [The React Native notes](rn-host/README.md#grade-apples-text-without-an-iphone) say how, and what is still open.
+Text drawn this way was graded against iOS 26.5 in Xcode's Simulator, on a screen of 25 texts. No pixel was off, black text was identical, and the largest difference was 3 of 255, in an emoji. Emoji at other sizes can sit a phone pixel off, and whole screens have not been graded against iOS yet. [The React Native notes](rn-host/README.md#grade-apples-text) say how it was measured and what is still open.
 
 ## Connect an agent
 

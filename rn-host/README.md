@@ -141,7 +141,7 @@ two are now fixed, which leaves 15.9% off:
 Next: grade the same screen against iOS on a Mac, and bundle Roboto so that
 Android's text can be matched.
 
-### Grade Apple's text without an iPhone
+### Grade Apple's text
 
 A screen opened as `ios` is sent with `font: "apple"`, and on a Mac Surface then
 measures and draws its text with Core Text in the system typeface. To get the
@@ -152,46 +152,72 @@ node src/render.mjs examples/feed/Feed.jsx ios > /tmp/feed-ios.json
 ```
 
 `grade-app/uikit-texts.swift` makes the picture to grade that text against. It
-is UIKit itself, built for the Mac, so it needs Xcode and no simulator. It lays
-out and draws a list of texts with TextKit, as React Native does on an iPhone.
+lays out and draws a list of texts with UIKit's TextKit, as React Native does
+on an iPhone, and it builds two ways:
+
+- for the iOS Simulator, where it is iOS's own drawing and sets nothing by hand;
+- for the Mac, where it needs no simulator. A Mac's lines are a little taller
+  than an iPhone's and its text is thickened, so there the tool sets a line to
+  2444/2048 of the font size with its baseline 1950/2048 down, and switches the
+  thickening off.
+
+`grade-app/texts-screen.mjs` writes a screen of 25 texts both as the tool's
+list and as a Surface app: sizes 9 to 40, all nine weights, places off the
+pixel grid, centred, coloured and wrapped text, a line break, five scripts and
+emoji.
 
 ```bash
-sh grade-app/build-uikit-texts.sh
-grade-app/uikit-texts texts.json uikit.png uikit-texts.json
-cargo run -p surface-runtime --example grade -- app.json uikit.png out \
-  --scale 3 --texts uikit-texts.json
+node grade-app/texts-screen.mjs /tmp/texts               # texts.json and app.json
+sh grade-app/build-uikit-texts.sh ios                    # or with no word, for the Mac
+xcrun simctl boot "iPhone 17"
+xcrun simctl spawn booted "$PWD/grade-app/uikit-texts-ios" \
+  /tmp/texts/texts.json /tmp/texts/ios.png /tmp/texts/ios-texts.json
+xcrun simctl shutdown booted
+cargo run -p surface-runtime --example grade -- /tmp/texts/app.json /tmp/texts/ios.png /tmp/texts/out \
+  --scale 3 --texts /tmp/texts/ios-texts.json
 ```
 
-`texts.json` lists each text of `app.json` with its size, weight and place:
-`[{"text": "Follow", "size": 13, "weight": 600, "x": 16, "y": 210, "width": 358}]`,
-with `"color": "#rrggbb"` and `"align": "center"` where the text has them.
+The tool is done in seconds. Shut the simulator down afterwards: left running
+on the 16 GB Mac this was measured on, it took all the memory within ten
+minutes.
 
-Graded this way on macOS 26.5, on two screens of 37 texts in all (sizes 9 to
-40, all nine weights, places off the pixel grid, centred, coloured, wrapped,
-with a line break, in five scripts and with emoji):
+Graded on macOS 26.5 against iOS 26.5 in the simulator:
 
-| Screen | Inter, pixels off | Apple's text, pixels off |
+| The 25 texts | Pixels off | Largest difference |
 | --- | --- | --- |
-| 11 texts in rows | 5.68% | 0.00%, every pixel identical |
-| 26 texts placed by hand | 16.52% | 0.01% |
+| Inter | 13.79% | |
+| Apple's text | 0.00%, none of 329,160 | 3 of 255, in an emoji |
 
-The 19 pixels left on the second screen are where one text runs over another.
-Surface mixes the two at one pixel a unit and a phone at three. Coloured text
-and emoji are within 9 of 255 a channel, and black text is identical.
+- Black text is identical, pixel for pixel. Coloured text is within 1 of 255.
+- iOS measured every text as wide as Surface does, and every line 2444/2048 of
+  the font size tall with its baseline 1950/2048 down. A line with an emoji is
+  the one exception: iOS makes it 0.03% taller, and Surface does not.
+- Against the Mac build of the tool the text is identical too, but the three
+  emoji are not: 484 pixels are off. A Mac sets an emoji about two phone pixels
+  higher than an iPhone does at this size, and Surface follows the iPhone. Use
+  the Mac build for text without emoji.
 
-What this does not show:
+The iPhone's copy of the system typeface, `SFUI.ttf` in the simulator, was also
+compared with the Mac's `SFNS.ttf`, which Surface draws with. All 1,683
+characters the two share have the same outline, the same change with weight
+and the same width, and the table of letter spacing by size is the same. The
+line height is what differs, and Surface uses the iPhone's.
 
-- It is UIKit on a Mac, not an iPhone. Two things were set by hand to an
-  iPhone's values, in the tool and in Surface alike: a line is 2444/2048 of the
-  font size tall with its baseline 1950/2048 down, where a Mac's is a little
-  taller and in whole units, and text is not thickened as a Mac thickens it
-  for its own screens. Both are still to be confirmed against a picture from an
-  iPhone or the iOS Simulator.
-- Only text was compared. Pictures, corners and borders are drawn as before.
+What is still open:
+
+- **Emoji at other sizes.** The two systems have their own emoji fonts, and the
+  iPhone's sits lower in the line. Surface lowers an emoji by a fortieth of its
+  height, which was the closest single rule. On a screen of emoji at ten sizes
+  from 9 to 40, 0.55% of the pixels are still off: at some sizes an emoji is a
+  phone pixel higher or lower than on iOS.
+- **Whole screens.** Only text was compared. Pictures, corners, borders and
+  where Yoga puts each box have not been graded against iOS yet. That needs the
+  feed running in Expo Go in the simulator for some minutes.
+- **A real iPhone.** The simulator runs iOS's own UIKit and fonts on the Mac's
+  graphics. A picture from an iPhone has not been compared.
 - Surface still draws one pixel a unit. It matches an iPhone's picture averaged
-  down three to one, not its 1170 pixels across.
-- A box is placed on the phone's pixels only where it holds text. Yoga does it
-  for every box.
+  down three to one, not its 1170 pixels across, and where one text lies over
+  another the two are mixed at that one pixel.
 
 To keep a screen running and drive it, start the server and send it events. A
 target is the element's `id` from `interactive`, its `testID` or its visible text.

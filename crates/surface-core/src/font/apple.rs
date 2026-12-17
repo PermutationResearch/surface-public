@@ -73,6 +73,7 @@ extern "C" {
     fn CTLineGetGlyphRuns(line: Ref) -> Ref;
     fn CTRunGetAttributes(run: Ref) -> Ref;
     fn CTRunDraw(run: Ref, context: Ref, range: Range);
+    fn CTRunGetImageBounds(run: Ref, context: Ref, range: Range) -> Bounds;
     fn CTFontGetSymbolicTraits(font: Ref) -> u32;
     fn CTTypesetterCreateWithAttributedString(string: Ref) -> Ref;
     fn CTTypesetterSuggestLineBreak(typesetter: Ref, start: isize, width: f64) -> isize;
@@ -106,7 +107,17 @@ const RGBA: u32 = 1;
 /// `kCTFontTraitColorGlyphs`: the typeface's glyphs are pictures in colour.
 const COLOR_GLYPHS: u32 = 1 << 13;
 
-/// `CFRange`. A length of 0 means all of it to `CTRunDraw`.
+/// `CGRect`.
+#[repr(C)]
+struct Bounds {
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+}
+
+/// `CFRange`. A length of 0 means all of a run.
+#[derive(Clone, Copy)]
 #[repr(C)]
 struct Range {
     start: isize,
@@ -220,6 +231,11 @@ fn units(text: &str) -> Vec<u16> {
 /// units, so its numbers are not used.
 const ASCENT: f64 = 1950.0 / 2048.0;
 const DESCENT: f64 = 494.0 / 2048.0;
+/// How much lower an iPhone sets an emoji than a Mac does, as a share of the
+/// emoji's height. The two have their own emoji fonts, and the iPhone's sits
+/// lower in the line. Measured against iOS 26.5 at sizes 9 to 40, where this
+/// share left the least difference; it is within a phone pixel, not exact.
+const EMOJI_LOWER: f64 = 0.025;
 
 /// The height of one line, as an iPhone's text has it.
 pub fn line_height(style: TextStyle) -> f32 {
@@ -402,16 +418,18 @@ fn draw(line: &str, style: TextStyle, part: (f64, f64)) -> Option<Raster> {
                 // never does. Where a glyph goes among the pixels is left as
                 // UIKit has it.
                 CGContextSetShouldSmoothFonts(context, false);
-                CGContextSetTextPosition(context, left, height as f64 - baseline);
+                let up = height as f64 - baseline;
+                let all = Range {
+                    start: 0,
+                    length: 0,
+                };
                 for &(run, _) in runs.iter().filter(|run| run.1 == colored) {
-                    CTRunDraw(
-                        run,
-                        context,
-                        Range {
-                            start: 0,
-                            length: 0,
-                        },
-                    );
+                    CGContextSetTextPosition(context, left, up);
+                    if colored {
+                        let tall = CTRunGetImageBounds(run, context, all).height;
+                        CGContextSetTextPosition(context, left, up - tall * EMOJI_LOWER);
+                    }
+                    CTRunDraw(run, context, all);
                 }
             }
         })
