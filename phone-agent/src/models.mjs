@@ -1,0 +1,177 @@
+// One way to ask any model: `ask({ system, prompt, image, schema, signal })`
+// gives `{ value, usage }`, where `value` follows the schema. `image` is
+// `{ png, width, height }`. `points(image)` says which numbers the model should
+// use for a place on the picture, and `place` turns them back into the phone's.
+import { Failure, postJson } from "./http.mjs";
+
+export const DEFAULT_CLAUDE = "claude-opus-5-5";
+
+function parse(text, who) {
+  try {
+    return JSON.parse(text);
+  } catch {
+    throw new Failure(`${who} gave no usable answer`);
+  }
+}
+
+const base = (url) => url.replace(/\/+$/, "");
+const data = (image) => image.png.toString("base64");
+
+// Claude shrinks a picture over its limits and then counts pixels on the small
+// one. This is the size it ends up with, as documented for these models.
+export function shrunk(width, height, maxEdge, maxTokens) {
+  const cells = (n) => Math.ceil(n / 28);
+  const fits = (w, h) => cells(w) * 28 <= maxEdge && cells(h) * 28 <= maxEdge && cells(w) * cells(h) <= maxTokens;
+  if (fits(width, height)) return [width, height];
+  if (height > width) return shrunk(height, width, maxEdge, maxTokens).reverse();
+  // Halves go to the even neighbour there.
+  const round = (n) => (n % 1 === 0.5 ? 2 * Math.round(n / 2) : Math.round(n));
+  let low = 1;
+  let high = width;
+  while (low + 1 < high) {
+    const middle = (low + high) >> 1;
+    if (fits(middle, Math.max(round((middle * height) / width), 1))) low = middle;
+    else high = middle;
+  }
+  return [low, Math.max(round((low * height) / width), 1)];
+}
+
+const makers = {
+  ollama({ url = "http://127.0.0.1:11434", model }) {
+    return async ({ system, prompt, image, schema, signal }) => {
+      const reply = await postJson(base(url) + "/api/chat", {
+        who: "Ollama",
+        signal,
+        body: {
+          model,
+          messages: [
+            { role: "system", content: system },
+            { role: "user", content: prompt, ...(image && { images: [data(image)] }) },
+          ],
+          format: schema,
+          stream: false,
+          think: false,
+          options: { temperature: 0, num_ctx: 8192, num_predict: 1000 },
+        },
+      });
+      if (reply.done_reason === "length") throw new Failure("Ollama ran out of room for its answer");
+      return {
+        value: parse(reply.message?.content, "Ollama"),
+        usage: { input: reply.prompt_eval_count ?? 0, output: reply.eval_count ?? 0 },
+      };
+    };
+  },
+
+  // llama-server, vLLM and the hosted services that speak the same language.
+  openai({ url, model, key }) {
+    return async ({ system, prompt, image, schema, signal }) => {
+      const reply = await postJson(base(url) + "/chat/completions", {
+        who: "The model",
+        signal,
+        headers: key ? { Authorization: "Bearer " + key } : {},
+        body: {
+          model,
+          messages: [
+            { role: "system", content: system },
+            {
+              role: "user",
+              content: [
+                ...(image ? [{ type: "image_url", image_url: { url: "data:image/png;base64," + data(image) } }] : []),
+                { type: "text", text: prompt },
+              ],
+            },
+          ],
+          response_format: { type: "json_schema", json_schema: { name: "answer", strict: true, schema } },
+        },
+      });
+      const choice = reply.choices?.[0];
+      if (choice?.message?.refusal) throw new Failure("The model declined this task", true, "The model declined this task.");
+      if (choice?.finish_reason === "length") throw new Failure("The model ran out of room for its answer");
+      return {
+        value: parse(choice?.message?.content, "The model"),
+        usage: { input: reply.usage?.prompt_tokens ?? 0, output: reply.usage?.completion_tokens ?? 0 },
+      };
+    };
+  },
+
+  anthropic({ url = "https://api.anthropic.com", model = DEFAULT_CLAUDE, key, token, effort = "medium" }) {
+    // When these decline, the service can try another model in the same call.
+    const fallback = /^claude-(fable-5-[12]|opus-5(-5)?|sonnet-5-5)$/.test(model);
+    return async ({ system, prompt, image, schema, signal }) => {
+      const reply = await postJson(base(url) + "/v1/messages", {
+        who: "Claude",
+        signal,
+        // Long enough for a model that thinks before it answers.
+        timeout: 600_000,
+        headers: {
+          "anthropic-version": "2026-10-21",
+          ...(key ? { "x-api-key": key } : { Authorization: "Bearer " + token }),
+          ...(fallback && { "anthropic-beta": "server-side-fallback-2026-07-01" }),
+        },
+        body: {
+          model,
+          max_tokens: 16000,
+          system,
+          ...(fallback && { fallbacks: "default" }),
+          output_config: { ...(effort && { effort }), format: { type: "json_schema", schema } },
+          messages: [
+            {
+              role: "user",
+              content: [
+                ...(image
+                  ? [{ type: "image", source: { type: "base64", media_type: "image/png", data: data(image) } }]
+                  : []),
+                { type: "text", text: prompt },
+              ],
+            },
+          ],
+        },
+      });
+      if (reply.stop_reason === "refusal") throw new Failure("Claude declined this task", true, "The model declined this task.");
+      if (reply.stop_reason === "max_tokens") throw new Failure("Claude ran out of room for its answer");
+      const text = (reply.content ?? []).filter((part) => part.type === "text").map((part) => part.text);
+      return {
+        value: parse(text.join(""), "Claude"),
+        usage: { input: reply.usage?.input_tokens ?? 0, output: reply.usage?.output_tokens ?? 0 },
+      };
+    };
+  },
+};
+
+// `settings` is `{ kind, model, url, keyEnv, vision, points, effort }`. A key is
+// named by its environment variable, so it is never written to the database.
+export function checkModel(settings) {
+  const { kind, model, url, keyEnv, vision, points, effort } = settings ?? {};
+  if (!Object.hasOwn(makers, kind ?? "")) throw Error("The model's kind is ollama, openai or anthropic.");
+  if (!model && kind !== "anthropic") throw Error(`Name the model for ${kind}.`);
+  if (kind === "openai" && !url) throw Error("An openai model needs its url, such as http://127.0.0.1:8080/v1.");
+  if (url && !/^https?:$/.test(new URL(url).protocol)) throw Error("The model's url starts with http or https.");
+  if (points !== undefined && points !== 1000 && points !== "pixels") throw Error('points is "pixels" or 1000.');
+  return { kind, model, url, keyEnv, vision, points, effort };
+}
+
+export function makeModel(settings, env = process.env) {
+  const checked = checkModel(settings);
+  const { kind, keyEnv } = checked;
+  const key = keyEnv ? env[keyEnv] : kind === "anthropic" ? env.ANTHROPIC_API_KEY : undefined;
+  const token = kind === "anthropic" && !key && !keyEnv ? env.ANTHROPIC_AUTH_TOKEN : undefined;
+  if (keyEnv && !key) throw new Failure(`${keyEnv} is not set`, true);
+  if (kind === "anthropic" && !key && !token) throw new Failure("Set ANTHROPIC_API_KEY, or name another variable in keyEnv", true);
+  const name = checked.model ?? DEFAULT_CLAUDE;
+  const older = /^claude-(opus|sonnet)-4-[0-6]\b|^claude-haiku-4/.test(name);
+  const points = ({ width, height }) => {
+    if (checked.points === 1000) return [1000, 1000];
+    if (kind !== "anthropic") return [width, height];
+    return older ? shrunk(width, height, 1568, 1568) : shrunk(width, height, 2576, 4784);
+  };
+  return {
+    vision: checked.vision !== false,
+    ask: makers[kind]({ ...checked, model: name, key, token }),
+    points,
+    place(image, x, y) {
+      const [w, h] = points(image);
+      const on = (n, size, full) => Math.round((Math.min(Math.max(n, 0), size) * (full - 1)) / size);
+      return [on(x, w, image.width), on(y, h, image.height)];
+    },
+  };
+}
