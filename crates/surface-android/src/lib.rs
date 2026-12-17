@@ -337,6 +337,13 @@ impl Phone {
         Ok(())
     }
 
+    /// The Android that lite phones are made from is built not to draw, which
+    /// leaves its pictures and video black. Apps opened after this draw.
+    fn draw_screen(&self) {
+        let ask = "[ \"$(getprop debug.hwui.drawing_enabled)\" = 0 ] && su 0 setprop debug.hwui.drawing_enabled 1";
+        let _ = self.adb.shell(&self.serial, ask, PROBE);
+    }
+
     /// A phone that keeps no saved state closes like one that lost power, and
     /// what it wrote in its last seconds is gone unless it is written out first.
     fn write_out(&self, limit: Duration) {
@@ -486,6 +493,7 @@ impl Phone {
         }
         lock(&self.power).stage = Stage::On;
         lock(&self.stats).back_after = since.map(|since| since.elapsed());
+        self.draw_screen();
         let app = {
             let mut state = lock(&self.state);
             state.silent = None;
@@ -1185,6 +1193,7 @@ impl Phones {
     /// The phones made on this computer, and the memory left for another.
     pub fn computer(&self) -> Result<Value, String> {
         let sdk = Sdk::find(self.adb.program())?;
+        let is_lite = sdk.is_lite();
         let running: Vec<String> = lock(&self.list)
             .values()
             .filter_map(|phone| Some(phone.emulator.as_ref()?.name.clone()))
@@ -1204,12 +1213,12 @@ impl Phones {
                 } else {
                     "off"
                 };
-                json!({"name": name, "state": state, "problem": failed})
+                json!({"name": name, "state": state, "problem": failed, "lite": is_lite(&name)})
             })
             .collect();
         let memory = sdk.memory();
         Ok(json!({
-            "phones": phones, "needs_mb": sdk::ROOM_MB, "small_needs_mb": sdk::SMALL_ROOM_MB,
+            "phones": phones, "needs_mb": sdk::ROOM_MB, "small_needs_mb": sdk::SMALL_ROOM_MB, "lite_needs_mb": sdk::LITE_ROOM_MB,
             "free_mb": memory.map(|memory| memory.free_mb), "total_mb": memory.map(|memory| memory.total_mb),
         }))
     }
@@ -1241,6 +1250,7 @@ impl Phones {
             force: is("force"),
             fresh: false,
             small: is("small"),
+            lite: is("lite"),
         };
         let program =
             Sdk::find(self.adb.program())?.start(name, how, self.output(name).as_deref())?;
@@ -1432,6 +1442,7 @@ impl Phones {
                 self.check_start(serial, err == BOOTING);
                 format!("{serial}: {err}")
             })?;
+            phone.draw_screen();
             phone.see_app();
             let _ = phone.slim_status();
             let start = phone

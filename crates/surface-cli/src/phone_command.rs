@@ -12,7 +12,7 @@ use crate::flag;
 const BOOT_LIMIT: Duration = Duration::from_secs(360);
 
 pub const USAGE: &str = "usage: surface phone list
-       surface phone start NAME [--small] [--slim] [--window] [--force]
+       surface phone start NAME [--small | --lite] [--slim] [--window] [--force]
        surface phone stop NAME
        surface phone slim NAME [--keep maps,messages] [--restart]
        surface phone unslim NAME";
@@ -28,7 +28,7 @@ pub fn run(phones: &Phones, args: &[String]) -> Result<String, String> {
         Some("start") if !name.is_empty() => {
             phones.look();
             phones
-                .start(&json!({"name": name, "window": is("--window"), "force": is("--force"), "small": is("--small")}))?;
+                .start(&json!({"name": name, "window": is("--window"), "force": is("--force"), "small": is("--small"), "lite": is("--lite")}))?;
             eprintln!("starting {name}");
             let phone = wait_for(phones, name)?;
             if is("--slim") {
@@ -103,7 +103,8 @@ fn list(computer: &Value) -> String {
         .flatten()
         .map(|phone| {
             let text = |name: &str| phone[name].as_str().unwrap_or("").to_string();
-            format!("{:<24} {}", text("name"), text("state"))
+            let kind = if phone["lite"] == true { "  lite" } else { "" };
+            format!("{:<24} {}{kind}", text("name"), text("state"))
         })
         .collect();
     if lines.is_empty() {
@@ -119,6 +120,9 @@ fn list(computer: &Value) -> String {
         );
         if let Some(small) = computer["small_needs_mb"].as_u64() {
             line += &format!(", with --small {:.1} GB", gb(small));
+        }
+        if let Some(lite) = computer["lite_needs_mb"].as_u64() {
+            line += &format!(", a lite one {:.1} GB", gb(lite));
         }
         lines.push(line);
     }
@@ -137,10 +141,16 @@ mod tests {
         assert!(text.contains("Pixel_A                  on"), "{text}");
         assert!(text.ends_with("2.0 GB of memory free, a phone needs about 3.0 GB"));
         assert!(list(&json!({"phones": []})).contains("surface phone start"));
-        let text =
-            list(&json!({"phones": [], "free_mb": 2048, "needs_mb": 3072, "small_needs_mb": 2048}));
+        let text = list(&json!({
+            "phones": [{"name": "Lite_A", "state": "off", "lite": true}],
+            "free_mb": 2048, "needs_mb": 3072, "small_needs_mb": 2048, "lite_needs_mb": 1536,
+        }));
         assert!(
-            text.ends_with("needs about 3.0 GB, with --small 2.0 GB"),
+            text.starts_with("Lite_A                   off  lite\n"),
+            "{text}"
+        );
+        assert!(
+            text.ends_with("needs about 3.0 GB, with --small 2.0 GB, a lite one 1.5 GB"),
             "{text}"
         );
     }

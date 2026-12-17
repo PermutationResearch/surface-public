@@ -31,6 +31,7 @@ The same page shows real phones next to the simulators: [Home](http://127.0.0.1:
 ```bash
 surface phone list
 surface phone start Pixel_A --small --slim
+surface phone start Lite_A --lite
 surface phone slim Pixel_A --keep maps,messages
 surface phone unslim Pixel_A
 surface phone stop Pixel_A
@@ -40,7 +41,9 @@ Surface puts a small helper in `/data/local/tmp` on the phone, which reads the s
 
 A phone needs about 3 GB of free memory, and a new one about 4 GB the first time. Surface refuses to start one that does not fit. `--force` starts it anyway.
 
-`--small`, or **Small phone** on the page, gives the phone 1.5 GB of memory instead of 2.5 GB, which takes about 0.9 GB less of the computer's. It suits one or two apps at a time, best with slim mode. A small phone keeps no saved state, which frees about 2.5 GB of disk, so every start takes about 20 seconds instead of a few. It keeps its apps and data whichever way it starts. Android 14 gets slow and ends apps with less memory than that, so Surface offers nothing smaller.
+`--small`, or **Small phone** on the page, gives the phone 1.5 GB of memory instead of 2.5 GB, which takes about 0.9 GB less of the computer's. It suits one or two apps at a time, best with slim mode. A small phone keeps no saved state, which frees about 2.5 GB of disk, so every start takes about 20 seconds instead of a few. It keeps its apps and data whichever way it starts. Android 14 gets slow and ends apps with less memory than that, so Surface offers nothing smaller on that Android.
+
+`--lite`, or **Lite phone** on the page, makes a new phone from the Android that Google builds for automated tests, and gives it 1 GB of memory. With an app open it takes about 1.6 GB of the computer's memory and 0.6 GB of disk. That Android is bare: it has no Google apps or services, no launcher, no settings app and no on-screen keyboard, so it suits an app that needs none of them. It is also built not to draw its screen, which Surface switches back on when the phone starts. A phone stays what it was made as, and a lite one starts in about 15 seconds every time. Get the image once with `sdkmanager "system-images;android-34;aosp_atd;x86_64"`, which takes 8 GB of disk shared by all lite phones.
 
 Slim mode switches off up to 26 Google apps such as YouTube, Gmail and the assistant, which leaves more of the phone's memory for the app you test. An app that another installed app says it uses stays on. One that somebody opens is switched on again. Undo switches on exactly what slim mode switched off, also after a crash, because the list is kept on the phone.
 
