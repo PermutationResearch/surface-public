@@ -15,6 +15,7 @@ pub mod sdk;
 mod session;
 mod slim;
 mod stats;
+pub mod throwaway;
 
 use std::collections::{BTreeMap, VecDeque};
 use std::path::PathBuf;
@@ -309,7 +310,11 @@ impl Phone {
             let state = lock(&self.state);
             state.misses >= FROZEN_MISSES && state.silent.is_some_and(|at| at.elapsed() >= FROZEN)
         };
-        if !frozen || self.emulator.is_none() || !matches!(lock(&self.power).stage, Stage::On) {
+        let restarts = self
+            .emulator
+            .as_ref()
+            .is_some_and(|emulator| !emulator.is_throwaway());
+        if !frozen || !restarts || !matches!(lock(&self.power).stage, Stage::On) {
             return;
         }
         lock(&self.stats).freezes += 1;
@@ -435,6 +440,9 @@ impl Phone {
                         return true;
                     }
                     lock(&self.stats).crashes += 1;
+                    if emulator.is_throwaway() {
+                        return false;
+                    }
                     lock(&self.state).activity.cursor = None;
                     self.record("Phone crashed", false, "");
                     self.start(&mut power, emulator, false);
@@ -1334,6 +1342,7 @@ impl Phones {
             fresh: false,
             small: is("small"),
             lite: is("lite"),
+            once: is("once"),
         };
         let sdk = Sdk::find(self.adb.program())?;
         let plan = sdk.plan(name, how)?;
@@ -2086,6 +2095,35 @@ printf '%s\n' "$0" /bin/sh 4 sh "$0/emulator" "$0" -no-window > avd/emu-launch-p
         assert_eq!(phones.summary()["devices"], json!([]));
         assert!(!dir.join("started").exists());
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_throwaway_phone_is_not_started_again() {
+        for file in ["crash", "frozen"] {
+            let dir = pretend_dir(&format!("once-{file}"));
+            let phones = pretend(&dir);
+            fs::write(dir.join("avd.throwaway"), "").unwrap();
+            let phone = phones.get("emulator-5554").expect("the phone");
+            if file == "crash" {
+                fs::remove_file(dir.join("on")).unwrap();
+            } else {
+                fs::write(dir.join(file), "").unwrap();
+            }
+            for _ in 0..10 {
+                phones.look();
+                if let Some(at) = &mut lock(&phone.power).missing {
+                    *at = at.checked_sub(REALLY_GONE).unwrap_or(*at);
+                }
+                if let Some(at) = &mut lock(&phone.state).silent {
+                    *at = at.checked_sub(FROZEN).unwrap_or(*at);
+                }
+            }
+            assert!(!dir.join("started").exists(), "{file}");
+            assert_eq!(phone.summary()["answering"], false, "{file}");
+            assert_eq!(phones.named("Pixel_A").is_some(), file == "frozen");
+            fs::remove_dir_all(&dir).unwrap();
+        }
     }
 
     #[cfg(unix)]

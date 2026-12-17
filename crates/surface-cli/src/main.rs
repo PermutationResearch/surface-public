@@ -14,7 +14,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use serde_json::Value;
-use surface_android::{adb::Adb, sdk::Sdk, Phones};
+use surface_android::{adb::Adb, sdk::Sdk, throwaway, Phones};
 use surface_runtime::{condo_app, condo_script, report_json, Session};
 
 use crate::world::World;
@@ -32,16 +32,35 @@ fn main() {
         "chat" => cmd_chat(&args),
         "bench" => cmd_bench(&args),
         "phone" => {
-            let store = data_folder().join("phones");
-            let phones = Phones::new(Adb::new(adb_program(&args)), Some(store));
-            println!(
-                "{}",
-                phone_command::run(&phones, &args).unwrap_or_else(fatal)
-            );
+            // What follows -- is for another program.
+            let rest = args.iter().position(|arg| arg == "--");
+            let rest = args.split_off(rest.unwrap_or(args.len()));
+            let adb = Adb::new(adb_program(&args));
+            match args.first().map(String::as_str) {
+                Some("run") => {
+                    let command = rest.get(1..).unwrap_or_default();
+                    let code = phone_command::run_with_phone(adb, &args, command);
+                    exit(code.unwrap_or_else(fatal));
+                }
+                // Left behind by `run`, see `Throwaway::guard`.
+                Some("clean-after") => {
+                    let name = args.get(1).map_or("", String::as_str);
+                    Sdk::find(adb.program())
+                        .and_then(|sdk| throwaway::clean_after(&sdk, name))
+                        .unwrap_or_else(fatal);
+                }
+                _ => {
+                    let phones = Phones::new(adb, Some(data_folder().join("phones")));
+                    println!(
+                        "{}",
+                        phone_command::run(&phones, &args).unwrap_or_else(fatal)
+                    );
+                }
+            }
         }
         _ => {
             eprintln!("usage: surface serve [--bind 127.0.0.1:8787] [--apps examples] [--adb path/to/adb]");
-            eprintln!("       surface phone list | start | stop | slim | unslim");
+            eprintln!("       surface phone list | start | run | stop | slim | unslim");
             eprintln!("       surface run [--script examples/condo/check-ticket.json]");
             eprintln!("       surface chat [--task \"check the lobby ticket\"]");
             eprintln!("       surface bench [--sessions 1..100000]");
@@ -112,6 +131,9 @@ fn cmd_serve(args: &[String]) -> Result<(), String> {
         );
     }
     let adb = Adb::new(adb_program(args));
+    if let Ok(sdk) = Sdk::find(adb.program()) {
+        std::thread::spawn(move || phone_command::clean_up(&sdk));
+    }
     let phones = Phones::new(adb, Some(world.root.join("phones")));
     http::serve(world, phones, listener, token).map_err(|e| e.to_string())
 }
