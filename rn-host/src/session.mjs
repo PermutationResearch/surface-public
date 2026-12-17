@@ -98,7 +98,8 @@ export class Session {
     const tag = (node) => {
       const props = node.props || {};
       const field = node.type === "TextInput";
-      const pressable = typeof props.onPress === "function" || node.type === "Button";
+      const toggle = node.type === "Switch";
+      const pressable = typeof props.onPress === "function" || node.type === "Button" || toggle;
       if (!field && !pressable) return null;
       const id = this.idFor(node, field);
       this.byId.set(id, node);
@@ -109,6 +110,7 @@ export class Session {
         label: props.title ?? props.accessibilityLabel ?? textOf(node),
         pressable,
         field,
+        ...(toggle && { value: Boolean(props.value) }),
         disabled: Boolean(props.disabled) || props.editable === false,
       });
       return id;
@@ -165,9 +167,13 @@ export class Session {
       this.system.answer(answer.allow);
       return this.refresh();
     }
-    const fn = this.target(id).onPress;
-    if (typeof fn !== "function") throw new Error(id + " has no onPress");
-    this.fire(fn, { nativeEvent: {} });
+    const props = this.target(id);
+    if (this.byId.get(id).type === "Switch") {
+      if (typeof props.onValueChange === "function") this.fire(props.onValueChange, !props.value);
+      return this.refresh();
+    }
+    if (typeof props.onPress !== "function") throw new Error(id + " has no onPress");
+    this.fire(props.onPress, { nativeEvent: {} });
     return this.refresh();
   }
 

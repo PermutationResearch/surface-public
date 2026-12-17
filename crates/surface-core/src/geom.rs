@@ -194,8 +194,11 @@ pub struct Style {
     pub direction: Direction,
     pub width: AxisSize,
     pub height: AxisSize,
-    pub min_width: f32,
-    pub min_height: f32,
+    pub min_width: AxisSize,
+    pub min_height: AxisSize,
+    /// `Auto` is no limit.
+    pub max_width: AxisSize,
+    pub max_height: AxisSize,
     pub padding: Padding,
     pub gap: f32,
     pub flex_grow: f32,
@@ -215,10 +218,32 @@ pub struct Style {
     pub font_size: f32,
     pub border: Option<Color>,
     pub border_width: f32,
+    /// How thick the border is on each side, when the sides differ. They are
+    /// drawn as straight lines, so the corners stay square, and they take the
+    /// place of `border_width`, which is then 0.
+    pub side_borders: Padding,
     /// Corner radius of the background, border and picture.
     pub radius: f32,
     /// How heavy the text is, counted the way CSS does: 400 is regular.
     pub weight: u16,
+    /// The height of each line of text, when it is not the typeface's own. The
+    /// words sit in the middle of it, as React Native sets them on an iPhone.
+    pub line_height: Option<f32>,
+    /// The most lines a text may take, the last one cut short with an ellipsis.
+    pub max_lines: Option<usize>,
+    /// How much of the node and everything in it shows, from 0 to 1. Each thing
+    /// in it fades by itself, so one seen through another shows more than on a
+    /// phone, which fades the whole as one picture.
+    pub opacity: f32,
+    /// A node with a higher number is drawn over its siblings with a lower one,
+    /// and touched first. Equal ones keep their order.
+    pub z_index: i32,
+    /// Shows a whole picture in the middle of its box, with the background beside
+    /// it, instead of filling the box with the middle of the picture.
+    pub contain: bool,
+    /// A text field with no look of its own, as on a phone: no background, no
+    /// border, as tall as its line, and the words in the middle.
+    pub plain_field: bool,
     /// Text in Apple's typeface, as an iPhone draws it, where the computer
     /// can. See `font::APPLE_TEXT`.
     pub apple_text: bool,
@@ -240,8 +265,10 @@ impl Default for Style {
             direction: Direction::Column,
             width: AxisSize::Auto,
             height: AxisSize::Auto,
-            min_width: 0.0,
-            min_height: 0.0,
+            min_width: AxisSize::Px(0.0),
+            min_height: AxisSize::Px(0.0),
+            max_width: AxisSize::Auto,
+            max_height: AxisSize::Auto,
             padding: Padding::all(0.0),
             gap: 0.0,
             flex_grow: 0.0,
@@ -260,8 +287,15 @@ impl Default for Style {
             font_size: 16.0,
             border: None,
             border_width: 0.0,
+            side_borders: Padding::all(0.0),
             radius: 0.0,
             weight: 400,
+            line_height: None,
+            max_lines: None,
+            opacity: 1.0,
+            z_index: 0,
+            contain: false,
+            plain_field: false,
             apple_text: false,
             phone_pixels: 1,
             cuts: false,
@@ -275,5 +309,7 @@ pub const PAPER: Color = Color::rgb(255, 255, 255);
 pub const ACCENT: Color = Color::rgb(37, 99, 235);
 pub const FIELD: Color = Color::rgb(247, 248, 250);
 pub const LINE: Color = Color::rgb(150, 156, 168);
+/// A phone's own colour for the words an empty field shows.
+pub const PHONE_PLACEHOLDER: Color = Color::rgba(60, 60, 67, 77);
 pub const DESK: Color = Color::rgb(26, 25, 22);
 pub const STUB: Color = Color::rgb(138, 58, 43);

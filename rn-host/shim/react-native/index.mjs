@@ -20,7 +20,8 @@ export const Image = host("Image");
 export const ScrollView = host("ScrollView");
 export const TextInput = host("TextInput");
 export const Pressable = host("Pressable");
-export const SafeAreaView = host("View");
+export const Switch = host("Switch");
+export const SafeAreaView = host("SafeAreaView");
 export const KeyboardAvoidingView = host("View");
 
 // RN's Button is a composite with a `title` prop; keep that shape.
@@ -76,7 +77,7 @@ export const Dimensions = {
 // name. Surface renders an unknown tag as a labelled Stub, so a missing
 // component shows up on screen and in the ledger instead of crashing.
 const defined = {
-  View, Text, Image, ScrollView, TextInput, Pressable, SafeAreaView,
+  View, Text, Image, ScrollView, TextInput, Pressable, Switch, SafeAreaView,
   KeyboardAvoidingView, Button, FlatList, StyleSheet, AppRegistry, Platform,
   Dimensions, missing, default: undefined,
 };

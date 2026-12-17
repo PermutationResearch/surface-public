@@ -8,7 +8,7 @@
 use std::sync::Arc;
 
 use crate::font::{
-    block_height, box_side, glyphs, layout_text, line_height, one_line_width, TextStyle,
+    box_side, glyphs, layout_text, line_height, one_line_width, TextStyle, APPLE_TEXT,
 };
 use crate::frame::Frame;
 use crate::geom::{
@@ -53,7 +53,9 @@ pub struct Node {
     pub label: String,
     pub command: String,
     pub field_name: String,
-    pub center_text: bool,
+    /// Where each line of the text stands in the room it has: 0 is left, 0.5 the
+    /// middle and 1 right.
+    pub text_align: f32,
     pub frame: Rect,
     /// The part of the node that can be touched and counts as visible: what
     /// every view around it leaves of its frame.
@@ -78,7 +80,7 @@ impl Node {
             label: String::new(),
             command: String::new(),
             field_name: String::new(),
-            center_text: false,
+            text_align: 0.0,
             frame: Rect::new(0.0, 0.0, 0.0, 0.0),
             clip: Rect::new(0.0, 0.0, 0.0, 0.0),
             drawn: Rect::new(0.0, 0.0, 0.0, 0.0),
@@ -252,6 +254,22 @@ fn on_grid(value: f32, grid: u8) -> f32 {
     ((scaled.floor() + f64::from(u8::from(up))) / f64::from(grid)) as f32
 }
 
+/// The same for a text, whose place Yoga takes down to the pixel it starts in
+/// and whose far edge it takes up, so that no word loses its last pixel.
+fn text_on_grid(value: f32, grid: u8, up: bool) -> f32 {
+    let scaled = f64::from(value) * f64::from(grid);
+    let near = scaled.round();
+    // Yoga works in fewer digits, so this close counts as on the pixel.
+    let whole = if (scaled - near).abs() < 0.001 {
+        near
+    } else if up {
+        scaled.ceil()
+    } else {
+        scaled.floor()
+    };
+    (whole / f64::from(grid)) as f32
+}
+
 /// Map one node's style onto a Taffy style. `scroll` turns on vertical
 /// overflow so the content keeps its natural height instead of being squashed.
 ///
@@ -308,11 +326,13 @@ fn to_taffy(style: &Style, scroll: bool, in_row: bool) -> TStyle {
             height: dim(height),
         },
         min_size: TSize {
-            width: length(style.min_width),
-            height: length(style.min_height),
+            width: lpa(style.min_width),
+            height: lpa(style.min_height),
         },
         max_size: TSize {
-            width: if in_row
+            width: if style.max_width != AxisSize::Auto {
+                lpa(style.max_width)
+            } else if in_row
                 && matches!(width, AxisSize::Auto)
                 && style.position == Position::Relative
             {
@@ -320,7 +340,7 @@ fn to_taffy(style: &Style, scroll: bool, in_row: bool) -> TStyle {
             } else {
                 auto()
             },
-            height: auto(),
+            height: lpa(style.max_height),
         },
         align_content: AlignContent::FLEX_START,
         padding: TRect {
@@ -330,7 +350,12 @@ fn to_taffy(style: &Style, scroll: bool, in_row: bool) -> TStyle {
             bottom: length(style.padding.bottom),
         },
         // A border takes room inside its box, as padding does.
-        border: TRect::length(style.border_width),
+        border: TRect {
+            left: length(style.border_width + style.side_borders.left),
+            right: length(style.border_width + style.side_borders.right),
+            top: length(style.border_width + style.side_borders.top),
+            bottom: length(style.border_width + style.side_borders.bottom),
+        },
         gap: TSize {
             width: gap,
             height: gap,
@@ -438,12 +463,24 @@ fn read_back(
         // A phone puts every box on its pixels the way Yoga does: the place
         // within its parent goes to the nearest pixel, and each size is what
         // lies between the box's two edges once both are on a pixel.
-        let on = |value: f32| on_grid(value, grid);
+        let text = matches!(surface.nodes[id].widget, Widget::Text(_));
+        let start = |value: f32| match text {
+            true => text_on_grid(value, grid, false),
+            false => on_grid(value, grid),
+        };
+        // A text as long as whole pixels keeps that length.
+        let end = |from: f32, size: f32| match text {
+            true => {
+                let whole = text_on_grid(size, grid, false) == text_on_grid(size, grid, true);
+                text_on_grid(from + size, grid, !whole)
+            }
+            false => on_grid(from + size, grid),
+        };
         Rect::new(
-            origin.shown.0 + on(loc.x),
-            origin.shown.1 + on(loc.y),
-            on(exact.0 + w) - on(exact.0),
-            on(exact.1 + h) - on(exact.1),
+            origin.shown.0 + start(loc.x),
+            origin.shown.1 + start(loc.y),
+            end(exact.0, w) - start(exact.0),
+            end(exact.1, h) - start(exact.1),
         )
     };
     let self_clip = clip.intersect(frame);
@@ -519,6 +556,45 @@ fn text_style(node: &Node) -> TextStyle {
     }
 }
 
+/// How far down each line of a node's text starts after the one before it.
+fn line_step(node: &Node) -> f32 {
+    let own = || line_height(text_style(node));
+    node.style.line_height.unwrap_or_else(own)
+}
+
+/// A node's text broken into the lines it shows, at most as many as it may
+/// take. What does not fit on the last one is cut, and an ellipsis says so.
+fn lines_of(text: &str, node: &Node, width: f32) -> Vec<String> {
+    let style = text_style(node);
+    let mut lines = layout_text(text, style, width);
+    let Some(most) = node.style.max_lines.filter(|most| lines.len() > *most) else {
+        return lines;
+    };
+    let rest = lines.split_off(most - 1).join(" ");
+    let ends: Vec<usize> = rest.char_indices().map(|(at, _)| at).collect();
+    // An iPhone sets the ellipsis apart, with no kerning between it and the last
+    // letter, and so does this. Inter has no kerning here and no glyph for the
+    // character that keeps the two apart.
+    let apart = if style.apple && APPLE_TEXT {
+        "\u{200c}"
+    } else {
+        ""
+    };
+    let dots = one_line_width("…", style);
+    let wide = |end: usize| one_line_width(rest[..end].trim_end(), style) + dots;
+    let fits = ends.partition_point(|&end| wide(end) <= width);
+    let end = ends[fits.saturating_sub(1)];
+    lines.push(format!("{}{apart}…", rest[..end].trim_end()));
+    lines
+}
+
+/// A node's children from the one drawn first to the one drawn last.
+fn in_order(surface: &Surface, id: usize) -> Vec<usize> {
+    let mut children = surface.nodes[id].children.clone();
+    children.sort_by_key(|&child| surface.nodes[child].style.z_index);
+    children
+}
+
 /// Content size of a leaf widget. `avail` is the space inside the node's padding.
 /// Taffy adds that padding and applies the node's own width/height, flex and
 /// min-size on top.
@@ -547,11 +623,25 @@ fn measure_leaf(surface: &Surface, id: usize, avail: TSize<AvailableSpace>) -> (
         _ => natural,
     };
     // `paint_lines` insets text and captions by this much, so wrap them the same.
-    let text_h = |text: &str| block_height(text, fs, (fill - around_x(text_inset(node))).max(1.0));
+    let text_h = |text: &str| {
+        let width = (fill - around_x(text_inset(node))).max(1.0);
+        lines_of(text, node, width).len() as f32 * line_step(node)
+    };
     let height = match &node.widget {
         Widget::Text(t) if t.is_empty() => 0.0,
-        Widget::Text(t) => box_side(text_h(t), fs) + around_y(text_inset(node)),
+        Widget::Text(t) => {
+            // With a line height of its own an iPhone's text is always a little
+            // over its lines, so it gets the next phone pixel even when they end
+            // on one. Read from iOS 26.5 for 60 sizes, line heights and lengths.
+            let over = if node.style.line_height.is_some() && fs.apple {
+                0.01
+            } else {
+                0.0
+            };
+            box_side(text_h(t) + over, fs) + around_y(text_inset(node))
+        }
         Widget::Button(l) => control(44.0, pad.vertical()).max(text_h(l) + around_y(8.0)),
+        Widget::TextField { .. } if node.style.plain_field => box_side(line_step(node), fs),
         Widget::TextField { .. } => {
             control(44.0, pad.vertical()).max(line_height(fs) + around_y(12.0))
         }
@@ -605,8 +695,8 @@ fn hit_walk(surface: &Surface, id: usize, x: f32, y: f32) -> Option<usize> {
     if !node.clip.contains(x, y) || !node.frame.contains(x, y) {
         return None;
     }
-    for child in node.children.iter().rev() {
-        if let Some(hit) = hit_walk(surface, *child, x, y) {
+    for child in in_order(surface, id).into_iter().rev() {
+        if let Some(hit) = hit_walk(surface, child, x, y) {
             return Some(hit);
         }
     }
@@ -797,11 +887,15 @@ impl Draw for Recorder {
 
 fn paint_node(draw: &mut dyn Draw, surface: &Surface, id: usize, opacity: f32) {
     let node = &surface.nodes[id];
+    let opacity = opacity * node.style.opacity;
+    if opacity <= 0.0 {
+        return;
+    }
     // Rounding to whole pixels would leave a 1px edge of a fully clipped node.
     if node.drawn.w > 0.0 && node.drawn.h > 0.0 {
         paint_own(draw, node, opacity);
     }
-    for &child in &node.children {
+    for child in in_order(surface, id) {
         paint_node(draw, surface, child, opacity);
     }
 }
@@ -818,7 +912,9 @@ fn paint_own(draw: &mut dyn Draw, node: &Node, opacity: f32) {
         Widget::Button(_) if node.children.is_empty() => {
             Some(node.style.background.unwrap_or(crate::geom::ACCENT))
         }
-        Widget::TextField { .. } => Some(node.style.background.unwrap_or(crate::geom::FIELD)),
+        Widget::TextField { .. } if !node.style.plain_field => {
+            Some(node.style.background.unwrap_or(crate::geom::FIELD))
+        }
         _ => node.style.background,
     };
     let bg = bg.map(|bg| bg.scale_alpha(opacity));
@@ -832,9 +928,30 @@ fn paint_own(draw: &mut dyn Draw, node: &Node, opacity: f32) {
     let over_picture = matches!(node.widget, Widget::Image { .. });
     let with_fill = border.filter(|_| !over_picture);
     paint_box(draw, node.frame, radius, (bg, with_fill), clip, grid);
+    if let Some(color) = node.style.border {
+        let (at, sides) = (snap(node.frame, grid), node.style.side_borders);
+        // As with any border, at least one of the phone's pixels, and whole ones.
+        let thick = |side: f32| match grid {
+            1 => side,
+            _ if side > 0.0 => on_grid(side, grid).max(1.0 / f32::from(grid)),
+            _ => 0.0,
+        };
+        let (right, bottom) = (thick(sides.right), thick(sides.bottom));
+        for line in [
+            Rect::new(at.x, at.y, at.w, thick(sides.top)),
+            Rect::new(at.x, at.y + at.h - bottom, at.w, bottom),
+            Rect::new(at.x, at.y, thick(sides.left), at.h),
+            Rect::new(at.x + at.w - right, at.y, right, at.h),
+        ] {
+            if line.w > 0.0 && line.h > 0.0 {
+                let color = Some(color.scale_alpha(opacity));
+                paint_box(draw, line, 0.0, (color, None), clip, grid);
+            }
+        }
+    }
     match &node.widget {
-        Widget::Button(label) => paint_lines(draw, label, node, true, opacity),
-        Widget::Text(text) => paint_lines(draw, text, node, node.center_text, opacity),
+        Widget::Button(label) => paint_lines(draw, label, node, 0.5, opacity),
+        Widget::Text(text) => paint_lines(draw, text, node, node.text_align, opacity),
         Widget::TextField {
             value,
             placeholder,
@@ -845,15 +962,27 @@ fn paint_own(draw: &mut dyn Draw, node: &Node, opacity: f32) {
             } else {
                 node.style.border.unwrap_or(crate::geom::LINE)
             };
-            let line = Some((1.0, border.scale_alpha(opacity)));
-            paint_box(draw, node.frame, radius, (None, line), clip, grid);
+            let plain = node.style.plain_field;
+            if !plain {
+                let line = Some((1.0, border.scale_alpha(opacity)));
+                paint_box(draw, node.frame, radius, (None, line), clip, grid);
+            }
             let shown = if value.is_empty() { placeholder } else { value };
-            let color = if value.is_empty() {
-                crate::geom::LINE
-            } else {
-                node.style.color
+            let color = match (value.is_empty(), plain) {
+                (true, true) => crate::geom::PHONE_PLACEHOLDER,
+                (true, false) => crate::geom::LINE,
+                (false, _) => node.style.color,
             };
-            let inset = inset(node, 8.0, 12.0);
+            let mut inset = if plain {
+                node.style.padding
+            } else {
+                inset(node, 8.0, 12.0)
+            };
+            if plain {
+                let edges = 2.0 * node.style.border_width;
+                let room = node.frame.h - edges - inset.vertical();
+                inset.top += (room - line_step(node)) * 0.5;
+            }
             paint_string(
                 draw,
                 shown,
@@ -861,12 +990,17 @@ fn paint_own(draw: &mut dyn Draw, node: &Node, opacity: f32) {
                 inset,
                 text_style(node),
                 color.scale_alpha(opacity),
-                false,
+                0.0,
             );
         }
         Widget::Image { src, .. } => match &node.image {
             Some(picture) => {
-                paint_picture(draw, picture, node.frame, (radius, opacity), clip, grid);
+                let (at, radius) = if node.style.contain {
+                    (contained(picture, node.frame), 0.0)
+                } else {
+                    (node.frame, radius)
+                };
+                paint_picture(draw, picture, at, (radius, opacity), clip, grid);
             }
             None => {
                 let missing = Some(crate::geom::LINE.scale_alpha(opacity));
@@ -878,7 +1012,7 @@ fn paint_own(draw: &mut dyn Draw, node: &Node, opacity: f32) {
                     Padding::all(4.0),
                     12.0.into(),
                     crate::geom::INK.scale_alpha(opacity),
-                    false,
+                    0.0,
                 );
             }
         },
@@ -893,7 +1027,7 @@ fn paint_own(draw: &mut dyn Draw, node: &Node, opacity: f32) {
                 bottom: 8.0,
                 left: 6.0,
             };
-            paint_string(draw, &caption, node, inset, 14.0.into(), color, false);
+            paint_string(draw, &caption, node, inset, 14.0.into(), color, 0.0);
         }
         Widget::View | Widget::Scroll => {}
     }
@@ -902,14 +1036,13 @@ fn paint_own(draw: &mut dyn Draw, node: &Node, opacity: f32) {
     }
 }
 
-fn paint_lines(draw: &mut dyn Draw, text: &str, node: &Node, center: bool, opacity: f32) {
+fn paint_lines(draw: &mut dyn Draw, text: &str, node: &Node, align: f32, opacity: f32) {
     let mut inset = inset(node, text_inset(node), text_inset(node));
     if matches!(node.widget, Widget::Button(_)) {
         // A button's caption sits in its middle, however tall it is.
-        let style = text_style(node);
         let edges = 2.0 * node.style.border_width;
         let width = (node.frame.w - edges - inset.horizontal()).max(1.0);
-        let tall = layout_text(text, style, width).len() as f32 * line_height(style);
+        let tall = lines_of(text, node, width).len() as f32 * line_step(node);
         inset.top += ((node.frame.h - edges - inset.top - inset.bottom - tall) * 0.5).max(0.0);
     }
     paint_string(
@@ -919,7 +1052,7 @@ fn paint_lines(draw: &mut dyn Draw, text: &str, node: &Node, center: bool, opaci
         inset,
         text_style(node),
         node.style.color.scale_alpha(opacity),
-        center,
+        align,
     );
 }
 
@@ -930,7 +1063,7 @@ fn paint_string(
     inset: Padding,
     style: TextStyle,
     color: Color,
-    center: bool,
+    align: f32,
 ) {
     // The words start inside the border and the padding.
     let edge = node.style.border_width;
@@ -938,14 +1071,20 @@ fn paint_string(
     let y = node.frame.y + edge + inset.top;
     let max_width = (node.frame.w - 2.0 * edge - inset.horizontal()).max(1.0);
     let clip = node.drawn;
-    let step = line_height(style);
-    for (index, line) in layout_text(text, style, max_width).iter().enumerate() {
-        let slack = if center {
-            (max_width - one_line_width(line, style)).max(0.0) * 0.5
+    // Captions of Surface's own come in a size that is not the node's.
+    let (lines, step) = if style == text_style(node) {
+        (lines_of(text, node, max_width), line_step(node))
+    } else {
+        (layout_text(text, style, max_width), line_height(style))
+    };
+    let lead = (step - line_height(style)) * 0.5;
+    for (index, line) in lines.iter().enumerate() {
+        let slack = if align > 0.0 {
+            (max_width - one_line_width(line, style)).max(0.0) * align
         } else {
             0.0
         };
-        for glyph in glyphs(line, style, (x, y), (slack, index as f32 * step)) {
+        for glyph in glyphs(line, style, (x, y), (slack, index as f32 * step + lead)) {
             for (row, coverage) in glyph.rows().enumerate() {
                 let py = glyph.y + row as i32;
                 let hidden = (py + 1) as f32 <= clip.y || py as f32 >= clip.y + clip.h;
@@ -1193,6 +1332,19 @@ fn taps(
         }
     }
     all
+}
+
+/// The largest box with the picture's own shape that fits the middle of `rect`.
+fn contained(picture: &Frame, rect: Rect) -> Rect {
+    let (pw, ph) = (picture.width.max(1) as f32, picture.height.max(1) as f32);
+    let scale = (rect.w / pw).min(rect.h / ph);
+    let (w, h) = (pw * scale, ph * scale);
+    Rect::new(
+        rect.x + (rect.w - w) * 0.5,
+        rect.y + (rect.h - h) * 0.5,
+        w,
+        h,
+    )
 }
 
 /// Scales the picture until it covers `rect`, then shows its middle.

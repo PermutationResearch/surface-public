@@ -59,3 +59,13 @@ test("liking a post in the feed fills its heart and adds one like", async () => 
   session.press(session.resolve("Unlike"));
   assert.match(seen(), /"1,204 likes"/);
 });
+
+test("pressing a switch turns it over and says so", async () => {
+  const path = fileURLToPath(new URL("../examples/feed/Account.jsx", import.meta.url));
+  const session = new Session(...(await loadScreen(path, { os: "ios" })));
+  const quiet = () => session.spec().interactive.find((e) => e.label === "Quiet hours");
+  assert.equal(quiet().value, false);
+  session.press(session.resolve("Quiet hours"));
+  assert.equal(quiet().value, true);
+  session.close();
+});

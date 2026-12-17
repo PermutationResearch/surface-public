@@ -97,8 +97,63 @@ const STYLE_KEYS = new Set([
   "paddingTop", "paddingRight", "paddingBottom", "paddingLeft",
   "paddingHorizontal", "paddingVertical", "alignSelf",
   "borderRadius", "borderWidth", "borderColor", "fontWeight", "textAlign",
-  "overflow",
+  "overflow", "minWidth", "minHeight", "maxWidth", "maxHeight",
+  "lineHeight", "opacity", "zIndex",
+  "borderTopWidth", "borderRightWidth", "borderBottomWidth", "borderLeftWidth",
 ]);
+
+// What an iPhone gives every app, in units. The keyboard and the bars are not
+// drawn; only the room they leave counts here. Measured on iOS 26.5, on an
+// iPhone 16e, whose screen is the 390 by 844 that Surface draws.
+const SAFE_AREA = { top: 47, bottom: 34 };
+const BLUE = "#007aff";
+
+// The style React Native itself gives a component on an iPhone.
+const IOS_STYLE = {
+  Text: { color: "#000000", fontSize: 14 },
+  TextInput: { color: "#000000", fontSize: 14 },
+  ScrollView: { flexGrow: 1, flexShrink: 1 },
+  Switch: { width: 63, height: 28, alignSelf: "flex-start" },
+};
+
+// A screen that is as tall as the phone has the room taken off at both ends.
+// One that does not reach an edge would have less taken off on a phone.
+function safeAreaStyle(style) {
+  const own = StyleSheet.flatten(style);
+  const pad = (side) => own[side] ?? own.paddingVertical ?? own.padding ?? 0;
+  return [own, {
+    paddingTop: pad("paddingTop") + SAFE_AREA.top,
+    paddingBottom: pad("paddingBottom") + SAFE_AREA.bottom,
+  }];
+}
+
+// An iPhone's own button: blue words in the middle of 8 units of room.
+const iosButton = (props) => ({
+  type: "Pressable",
+  label: String(props.title ?? ""),
+  children: [{
+    type: "Text",
+    text: String(props.title ?? ""),
+    style: {
+      margin: 8, textAlign: "center", fontSize: 18,
+      color: props.disabled ? "#cdcdcd" : props.color || BLUE,
+    },
+  }],
+});
+
+// The switch, drawn from plain boxes of the sizes an iPhone has.
+const iosSwitch = (props, style) => ({
+  type: "Pressable",
+  style: { ...style, borderRadius: 14, backgroundColor: props.value ? "#34c759" : "#c5c5c7" },
+  label: `${props.accessibilityLabel ?? "Switch"}, ${props.value ? "on" : "off"}`,
+  children: [{
+    type: "View",
+    style: {
+      position: "absolute", top: 2, left: props.value ? 24 : 2,
+      width: 37, height: 24, borderRadius: 12, backgroundColor: "#ffffff",
+    },
+  }],
+});
 
 // Surface takes padding in points only, so "10%" is reported, not sent.
 const supported = (key, value) =>
@@ -107,7 +162,7 @@ const supported = (key, value) =>
 function convertStyle(raw, dropped) {
   const style = {};
   for (const [key, value] of Object.entries(StyleSheet.flatten(raw))) {
-    if (value == null) continue;
+    if (value == null || key === "resizeMode") continue;
     if (supported(key, value)) style[key] = value;
     else dropped.add(key);
   }
@@ -128,18 +183,32 @@ export function textOf(node) {
   return (node.children || []).map(textOf).join("");
 }
 
-function toSpec(node, dropped, tag) {
+function toSpec(node, dropped, tag, os) {
   if (node.text != null) return null;
   const props = node.props || {};
-  const spec = { type: node.type };
-  const style = convertStyle(node.type === "Image" ? pictureStyle(props) : props.style, dropped);
-  if (Object.keys(style).length) spec.style = style;
+  const ios = os === "ios";
+  const own = {
+    Image: () => pictureStyle(props),
+    SafeAreaView: () => (ios ? safeAreaStyle(props.style) : props.style),
+  }[node.type]?.() ?? props.style;
+  const style = convertStyle(ios ? [IOS_STYLE[node.type], own] : own, dropped);
+  if (node.type === "Text" && props.numberOfLines > 0) style.maxLines = props.numberOfLines;
+
+  const mode = node.type === "Image" ? props.resizeMode ?? StyleSheet.flatten(props.style).resizeMode : null;
+  if (mode === "contain") style.resizeMode = mode;
+  else if (mode && mode !== "cover") dropped.add(`resizeMode ${mode}`);
+
+  const spec = { type: node.type === "SafeAreaView" ? "View" : node.type };
+  if (ios && node.type === "Button") Object.assign(spec, iosButton(props));
+  else if (ios && node.type === "Switch") Object.assign(spec, iosSwitch(props, style));
+  else if (Object.keys(style).length) spec.style = style;
 
   const id = tag(node);
   if (id) spec.testID = id;
   else if (props.testID) spec.testID = props.testID;
-  if (props.accessibilityLabel) spec.label = props.accessibilityLabel;
+  if (props.accessibilityLabel && node.type !== "Switch") spec.label = props.accessibilityLabel;
 
+  if (ios && (node.type === "Button" || node.type === "Switch")) return spec;
   if (node.type === "Button") {
     spec.text = props.title != null ? String(props.title) : "";
   } else if (node.type === "Text") {
@@ -153,7 +222,7 @@ function toSpec(node, dropped, tag) {
     if (id) spec.name = id;
   } else {
     const children = (node.children || [])
-      .map((child) => toSpec(child, dropped, tag))
+      .map((child) => toSpec(child, dropped, tag, os))
       .filter(Boolean);
     if (children.length) spec.children = children;
   }
@@ -162,7 +231,7 @@ function toSpec(node, dropped, tag) {
 
 export function serialize(container, name = "RNApp", tag = () => null, os = "surface") {
   const dropped = new Set();
-  const roots = container.children.map((child) => toSpec(child, dropped, tag)).filter(Boolean);
+  const roots = container.children.map((child) => toSpec(child, dropped, tag, os)).filter(Boolean);
   const body = roots.length === 1 ? roots[0] : { type: "View", children: roots };
   // A phone's `Text` is exactly as big as its words, so Surface's own room
   // around text is switched off for these screens.
@@ -173,6 +242,7 @@ export function serialize(container, name = "RNApp", tag = () => null, os = "sur
   if (os === "ios") {
     app.font = "apple";
     app.pixels = 3;
+    app.plain_fields = true;
   }
   return { app, droppedStyles: [...dropped] };
 }

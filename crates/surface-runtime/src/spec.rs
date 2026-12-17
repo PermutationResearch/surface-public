@@ -30,6 +30,14 @@ pub struct AppSpec {
     /// with 1, they are drawn on Surface's own pixels.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pixels: Option<u8>,
+    /// Text fields have no look of their own, as on a phone: the app's style is
+    /// all there is. Without it Surface gives them a background and a border.
+    #[serde(
+        default,
+        alias = "plainFields",
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    pub plain_fields: bool,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -226,6 +234,49 @@ pub struct StyleSpec {
     pub font_weight: Option<Value>,
     #[serde(default, alias = "textAlign", skip_serializing_if = "Option::is_none")]
     pub text_align: Option<String>,
+    #[serde(default, alias = "minWidth", skip_serializing_if = "Option::is_none")]
+    pub min_width: Option<Value>,
+    #[serde(default, alias = "minHeight", skip_serializing_if = "Option::is_none")]
+    pub min_height: Option<Value>,
+    #[serde(default, alias = "maxWidth", skip_serializing_if = "Option::is_none")]
+    pub max_width: Option<Value>,
+    #[serde(default, alias = "maxHeight", skip_serializing_if = "Option::is_none")]
+    pub max_height: Option<Value>,
+    #[serde(default, alias = "lineHeight", skip_serializing_if = "Option::is_none")]
+    pub line_height: Option<f32>,
+    #[serde(default, alias = "maxLines", skip_serializing_if = "Option::is_none")]
+    pub max_lines: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opacity: Option<f32>,
+    #[serde(default, alias = "zIndex", skip_serializing_if = "Option::is_none")]
+    pub z_index: Option<i32>,
+    #[serde(
+        default,
+        alias = "borderTopWidth",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub border_top_width: Option<f32>,
+    #[serde(
+        default,
+        alias = "borderRightWidth",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub border_right_width: Option<f32>,
+    #[serde(
+        default,
+        alias = "borderBottomWidth",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub border_bottom_width: Option<f32>,
+    #[serde(
+        default,
+        alias = "borderLeftWidth",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub border_left_width: Option<f32>,
+    /// `"contain"` shows the whole picture. Without it the picture covers its box.
+    #[serde(default, alias = "resizeMode", skip_serializing_if = "Option::is_none")]
+    pub resize_mode: Option<String>,
     /// `"hidden"` cuts off what sticks out of the box, and so does `"scroll"`,
     /// as on a phone's plain view. `"visible"`, the usual, lets it show.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -318,6 +369,7 @@ fn single_screen(name: &str, body: NodeSpec) -> AppSpec {
         text_inset: None,
         font: None,
         pixels: None,
+        plain_fields: false,
     }
 }
 

@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 
 use serde_json::{Map, Value};
-use surface_core::{AxisSize, Direction, Node, Style, Surface, Widget, ACCENT, FIELD, INK, PAPER};
+use surface_core::{AxisSize, Direction, Node, Style, Surface, Widget, ACCENT, INK, PAPER};
 
 use crate::spec::{screen_spec, AppSpec, NodeSpec, PressSpec, StyleSpec};
 
@@ -58,6 +58,7 @@ pub fn build(
     for node in &mut surface.nodes {
         node.style.apple_text = apple_text;
         node.style.phone_pixels = phone_pixels;
+        node.style.plain_field = app.plain_fields;
     }
     surface_core::layout(&mut surface);
     Ok(Built { surface, missing })
@@ -93,7 +94,7 @@ fn add_chrome(
     let mut title = Node::new(Widget::Text(chrome.title.clone()));
     title.label = chrome.title.clone();
     title.test_id = format!("chrome-{screen}");
-    title.center_text = true;
+    title.text_align = 0.5;
     title.style.flex_grow = 1.0;
     title.style.flex_basis = AxisSize::Px(0.0);
     title.style.font_size = 18.0;
@@ -239,7 +240,7 @@ fn build_one(
             if test_id.is_empty() {
                 node.test_id = format!("stub-{api}");
             }
-            node.style.min_height = 36.0;
+            node.style.min_height = AxisSize::Px(36.0);
             node
         }
     };
@@ -255,7 +256,11 @@ fn build_one(
     node.command = command(spec.on_press.as_ref(), ctx);
     apply_style(&mut node.style, &spec.style, &kind)?;
     if let Some(align) = &spec.style.text_align {
-        node.center_text = align == "center";
+        node.text_align = match align.as_str() {
+            "center" => 0.5,
+            "right" => 1.0,
+            _ => 0.0,
+        };
     }
 
     let id = surface.add(parent, node);
@@ -291,7 +296,7 @@ fn map_kind(kind: &str) -> Mapped {
 fn style_button(node: &mut Node) {
     node.style.background = Some(ACCENT);
     node.style.color = PAPER;
-    node.style.min_height = 44.0;
+    node.style.min_height = AxisSize::Px(44.0);
     node.style.font_size = 16.0;
 }
 
@@ -389,6 +394,29 @@ fn apply_style(style: &mut Style, spec: &StyleSpec, kind: &Mapped) -> Result<(),
     if let Some(height) = spec.height.as_ref() {
         style.height = parse_size(height)?;
     }
+    for (side, value) in [
+        (&mut style.min_width, &spec.min_width),
+        (&mut style.min_height, &spec.min_height),
+        (&mut style.max_width, &spec.max_width),
+        (&mut style.max_height, &spec.max_height),
+    ] {
+        if let Some(value) = value {
+            *side = parse_size(value)?;
+        }
+    }
+    if let Some(tall) = spec.line_height {
+        if !(1.0..=1024.0).contains(&tall) {
+            return Err("line height must be 1 to 1024".into());
+        }
+        style.line_height = Some(tall);
+    }
+    // React Native takes 0 lines to mean as many as it needs.
+    style.max_lines = spec.max_lines.filter(|most| *most > 0);
+    if let Some(opacity) = spec.opacity {
+        style.opacity = opacity.clamp(0.0, 1.0);
+    }
+    style.z_index = spec.z_index.unwrap_or(0);
+    style.contain = spec.resize_mode.as_deref() == Some("contain");
     if let Some(align) = &spec.align_items {
         style.align = parse_align(align).unwrap_or(surface_core::Align::Stretch);
     }
@@ -482,6 +510,32 @@ fn apply_style(style: &mut Style, spec: &StyleSpec, kind: &Mapped) -> Result<(),
             .border
             .get_or_insert(surface_core::Color::rgb(0, 0, 0));
     }
+    let sides = [
+        spec.border_top_width,
+        spec.border_right_width,
+        spec.border_bottom_width,
+        spec.border_left_width,
+    ];
+    if sides.iter().any(Option::is_some) {
+        // A side without a width of its own has the one of the whole border.
+        let all = std::mem::take(&mut style.border_width);
+        let [top, right, bottom, left] = sides.map(|side| side.unwrap_or(all));
+        if ![top, right, bottom, left]
+            .iter()
+            .all(|side| (0.0..=65536.0).contains(side))
+        {
+            return Err("invalid border width".into());
+        }
+        style.side_borders = surface_core::Padding {
+            top,
+            right,
+            bottom,
+            left,
+        };
+        style
+            .border
+            .get_or_insert(surface_core::Color::rgb(0, 0, 0));
+    }
     if let Some(color) = spec
         .border_color
         .as_deref()
@@ -507,9 +561,6 @@ fn apply_style(style: &mut Style, spec: &StyleSpec, kind: &Mapped) -> Result<(),
             None if weight == "bold" => 700,
             None => 400,
         };
-    }
-    if matches!(kind, Mapped::Field) && style.background.is_none() {
-        style.background = Some(FIELD);
     }
     Ok(())
 }
