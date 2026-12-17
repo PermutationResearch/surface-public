@@ -1,0 +1,21 @@
+// Shows the unchanged feed screen in a 390 x 844 box, the size Surface draws,
+// on a magenta ground so the box can be found in the phone's picture.
+import React from "react";
+import { AppRegistry, Platform, StatusBar, View } from "react-native";
+import "./feed/Feed.jsx";
+
+// On Android the box starts 60 units down, clear of the top of the screen. An
+// iPhone of 390 x 844 units has no room for that, so there it starts at the top.
+const TOP = Platform.OS === "android" ? 60 : 0;
+
+function Box({ children }) {
+  return (
+    <View style={{ flex: 1, backgroundColor: "#ff00ff" }}>
+      <StatusBar hidden />
+      <View style={{ marginTop: TOP, width: 390, height: 844, overflow: "hidden" }}>{children}</View>
+    </View>
+  );
+}
+
+AppRegistry.setWrapperComponentProvider(() => Box);
+AppRegistry.registerRunnable("main", (params, mode) => AppRegistry.getRunnable("Feed")(params, mode));
