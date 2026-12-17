@@ -1,0 +1,9 @@
+{
+  "expo": {
+    "name": "SurfaceGrading",
+    "slug": "surface-grading",
+    "version": "1.0.0",
+    "sdkVersion": "59.0.0",
+    "platforms": ["android", "ios"]
+  }
+}

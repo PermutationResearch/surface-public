@@ -90,6 +90,37 @@ and the mean error, and writes both pictures and a picture of the differences
 to `out`. With `--texts`, the phone's own list of texts and their places, it
 also names each text that sits somewhere else or has another size.
 
+`grade-app` is the small app that shows the feed in that box on a phone. It
+runs in Expo Go, so nothing has to be compiled. `npm start` copies
+`examples/feed` into it first, and the phone then runs those very files.
+
+On Android, with a phone or an emulator that `adb` sees and has Expo Go:
+
+```bash
+cd grade-app && npm install && npm start -- --localhost    # leave it running
+adb shell wm size 1170x3000 && adb shell wm density 480     # 3 pixels to a unit
+adb reverse tcp:8081 tcp:8081
+adb shell am start -a android.intent.action.VIEW -d exp://127.0.0.1:8081 host.exp.exponent
+adb exec-out screencap -p > phone.png                       # the box starts at 0,180
+adb shell uiautomator dump /sdcard/ui.xml && adb pull /sdcard/ui.xml
+node texts-android.mjs ui.xml 0,180 3 > phone-texts.json
+adb shell wm size reset && adb shell wm density reset
+```
+
+On a Mac, with Xcode's iOS Simulator. This part is written but has not been
+run yet, because the first grading was done on a Windows PC:
+
+```bash
+cd grade-app && npm install && npm start -- --ios           # installs Expo Go in the simulator
+xcrun simctl io booted screenshot phone-ios.png             # in a second terminal, once the feed shows
+```
+
+Use an iPhone simulator whose screen is at least 390 by 844 units at 3 pixels
+to a unit, which is every current iPhone except the SE. There the box starts
+at the top left, so grade with `--at 0,0 --scale 3`. Close Expo Go's first
+note before taking the picture. iOS has no list of texts to give `--texts`,
+and it draws its home bar over the bottom of a screen that is 844 units tall.
+
 The first grading of `examples/feed/Feed.jsx`, against React Native 0.89 on
 Android 14, had 63.7% of the pixels off. It found three things, and the first
 two are now fixed, which leaves 15.9% off:
@@ -105,6 +136,9 @@ two are now fixed, which leaves 15.9% off:
 - Android draws Roboto and Surface draws Inter. Texts differ in width, and a
   line of Roboto is taller on Android (14.67 units at size 11 against 13.31),
   which moves what is below the stories up by 1.4 units. This is still open.
+
+Next: grade the same screen against iOS on a Mac, and bundle Roboto so that
+Android's text can be matched.
 
 To keep a screen running and drive it, start the server and send it events. A
 target is the element's `id` from `interactive`, its `testID` or its visible text.
