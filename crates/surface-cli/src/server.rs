@@ -390,7 +390,7 @@ fn capabilities() -> Value {
             "look": "GET /v1/devices/:id/look, then {type: tap, n: line, look: number}",
             "several": "POST /v1/devices/:id/actions {agent, actions: [...], then: look}",
             "claim": "POST /v1/devices/claim {agent, seconds}",
-            "start": "POST /v1/phones {name, slim, small, lite}",
+            "start": "POST /v1/phones {name, slim, small, lite, force}; the reply has `waiting` when the start is held until memory is free, and {name, cancel: true} takes it out",
             "slim": "POST /v1/devices/:id/slim {keep: [...]} or {on: false}",
             "numbers": "GET /v1/metrics"
         }

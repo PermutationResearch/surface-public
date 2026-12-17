@@ -39,7 +39,7 @@ surface phone stop Pixel_A
 
 Surface puts a small helper in `/data/local/tmp` on the phone, which reads the screen in about 30 ms. Android's own `uiautomator dump` takes two seconds, and is used when the helper cannot run. Android lets one program at a time read the screen, so other test tools can do it a minute after Surface last did. The helper's source is in `crates/surface-android/helper`, and `build.sh` there builds it again after a change.
 
-A phone needs about 3 GB of free memory, and a new one about 4 GB the first time. Surface refuses to start one that does not fit. `--force` starts it anyway.
+A phone needs about 3 GB of free memory, and a new one about 4 GB the first time. Surface holds the start of one that does not fit, and starts it by itself when enough memory is free, first come first served. The page shows it as waiting, with **Cancel** beside it, and `surface phone start` stays until its turn. `--force` starts it at once. A phone that is still starting has its memory kept apart for it, so two started together do not both count the same free memory. Phones that wait are forgotten when Surface stops.
 
 `--small`, or **Small phone** on the page, gives the phone 1.5 GB of memory instead of 2.5 GB, which takes about 0.9 GB less of the computer's. It suits one or two apps at a time, best with slim mode. A small phone keeps no saved state, which frees about 2.5 GB of disk, so every start takes about 20 seconds instead of a few. It keeps its apps and data whichever way it starts. Android 14 gets slow and ends apps with less memory than that, so Surface offers nothing smaller on that Android.
 

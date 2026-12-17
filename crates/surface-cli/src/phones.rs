@@ -6,7 +6,7 @@ use std::{
     net::{Shutdown, TcpStream},
     thread,
 };
-use surface_android::Phones;
+use surface_android::{Phones, Start};
 
 fn ok(value: Value) -> Response {
     (200, "application/json", value.to_string().into_bytes())
@@ -73,14 +73,22 @@ pub fn route(phones: &Phones, method: &str, parts: &[&str], body: &[u8]) -> Resu
 }
 
 /// The phones made on this computer: `GET /v1/phones` lists them, a POST with a
-/// name starts one.
+/// name starts one. A start the computer has no memory for is held until it
+/// has, and the reply says what it waits for. `cancel` takes it out again.
 pub fn computer(phones: &Phones, method: &str, body: &[u8]) -> Result<Response> {
     match method {
         "GET" => Ok(ok(phones.computer().map_err(ApiError::bad)?)),
         "POST" => {
             let value: Value = serde_json::from_slice(body).map_err(ApiError::bad)?;
-            phones.start(&value).map_err(ApiError::bad)?;
-            Ok(ok(json!({"ok": true})))
+            if value["cancel"] == true {
+                let name = value["name"].as_str().unwrap_or_default();
+                phones.cancel(name).map_err(ApiError::bad)?;
+                return Ok(ok(json!({"ok": true})));
+            }
+            Ok(ok(match phones.start(&value).map_err(ApiError::bad)? {
+                Start::Now => json!({"ok": true}),
+                Start::Waiting(why) => json!({"ok": true, "waiting": why}),
+            }))
         }
         _ => Err(ApiError::missing()),
     }
