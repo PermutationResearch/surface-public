@@ -1,0 +1,16 @@
+{
+  "name": "surface-grading",
+  "version": "1.0.0",
+  "private": true,
+  "main": "index.js",
+  "scripts": {
+    "screen": "node copy-screen.mjs",
+    "prestart": "node copy-screen.mjs",
+    "start": "expo start"
+  },
+  "dependencies": {
+    "expo": "^59.0.3",
+    "react": "19.3.0",
+    "react-native": "0.89.1"
+  }
+}
