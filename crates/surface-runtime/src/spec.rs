@@ -5,6 +5,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
+use crate::keyboard::{AvoidSpec, KeyboardSpec, Taps};
 use crate::syntax::{parse_jsx, parse_swiftui};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -38,6 +39,9 @@ pub struct AppSpec {
         skip_serializing_if = "std::ops::Not::not"
     )]
     pub plain_fields: bool,
+    /// The `name` of the field that has the focus when the app opens.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub focus: String,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -80,6 +84,30 @@ pub struct NodeSpec {
     pub repeat_from: String,
     #[serde(default, alias = "onPress")]
     pub on_press: Option<PressSpec>,
+    /// The phone's keyboard this field brings up when it gets the focus.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keyboard: Option<KeyboardSpec>,
+    /// What a touch in this scroll view does to a keyboard that is up.
+    #[serde(
+        default,
+        alias = "keyboardTaps",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub keyboard_taps: Option<Taps>,
+    /// Dragging this scroll view puts the keyboard away.
+    #[serde(
+        default,
+        alias = "dragHidesKeyboard",
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    pub drag_hides_keyboard: bool,
+    /// This view makes room for the keyboard.
+    #[serde(
+        default,
+        alias = "avoidKeyboard",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub avoid_keyboard: Option<AvoidSpec>,
     #[serde(default)]
     pub children: Vec<NodeSpec>,
 }
@@ -370,6 +398,7 @@ fn single_screen(name: &str, body: NodeSpec) -> AppSpec {
         font: None,
         pixels: None,
         plain_fields: false,
+        focus: String::new(),
     }
 }
 

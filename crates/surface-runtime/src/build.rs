@@ -6,11 +6,20 @@ use std::collections::BTreeMap;
 use serde_json::{Map, Value};
 use surface_core::{AxisSize, Direction, Node, Style, Surface, Widget, ACCENT, INK, PAPER};
 
+use crate::keyboard::Rules;
 use crate::spec::{screen_spec, AppSpec, NodeSpec, PressSpec, StyleSpec};
 
 pub struct Built {
     pub surface: Surface,
     pub missing: Vec<String>,
+    pub keyboard: Rules,
+}
+
+/// What is gathered on the way through the spec, besides the nodes.
+#[derive(Default)]
+struct Found {
+    missing: Vec<String>,
+    keyboard: Rules,
 }
 
 #[derive(Clone)]
@@ -36,7 +45,7 @@ pub fn build(
     let mut surface = Surface::new(width, height);
     surface.nodes[0].style.background = Some(PAPER);
     surface.nodes[0].style.direction = Direction::Column;
-    let mut missing = Vec::new();
+    let mut found = Found::default();
     let ctx = Ctx {
         storage,
         fields,
@@ -52,16 +61,29 @@ pub fn build(
     wrapper.style.flex_basis = AxisSize::Px(0.0);
     wrapper.style.direction = Direction::Column;
     let body = surface.add(0, wrapper);
-    build_node(&mut surface, body, &spec.body, &ctx, focused, &mut missing)?;
+    build_node(&mut surface, body, &spec.body, &ctx, focused, &mut found)?;
     let apple_text = app.font.as_deref() == Some("apple");
     let phone_pixels = app.pixels.unwrap_or(1);
-    for node in &mut surface.nodes {
+    let dress = |node: &mut Node| {
         node.style.apple_text = apple_text;
         node.style.phone_pixels = phone_pixels;
         node.style.plain_field = app.plain_fields;
-    }
+    };
+    surface.nodes.iter_mut().for_each(dress);
     surface_core::layout(&mut surface);
-    Ok(Built { surface, missing })
+    let Found {
+        missing,
+        mut keyboard,
+    } = found;
+    if keyboard.raise(&mut surface)? {
+        surface.nodes.last_mut().map(dress);
+        surface_core::layout(&mut surface);
+    }
+    Ok(Built {
+        surface,
+        missing,
+        keyboard,
+    })
 }
 
 fn add_chrome(
@@ -111,11 +133,11 @@ fn build_node(
     spec: &NodeSpec,
     ctx: &Ctx,
     focused: &str,
-    missing: &mut Vec<String>,
+    found: &mut Found,
 ) -> Result<(), String> {
     if spec.kind == "Fragment" {
         for child in &spec.children {
-            build_node(surface, parent, child, ctx, focused, missing)?;
+            build_node(surface, parent, child, ctx, focused, found)?;
         }
         return Ok(());
     }
@@ -129,11 +151,11 @@ fn build_node(
         for item in items {
             let mut child_ctx = ctx.clone();
             child_ctx.item = Some(item);
-            build_one(surface, parent, spec, &child_ctx, focused, missing)?;
+            build_one(surface, parent, spec, &child_ctx, focused, found)?;
         }
         return Ok(());
     }
-    build_one(surface, parent, spec, ctx, focused, missing)
+    build_one(surface, parent, spec, ctx, focused, found)
 }
 
 fn build_one(
@@ -142,7 +164,7 @@ fn build_one(
     spec: &NodeSpec,
     ctx: &Ctx,
     focused: &str,
-    missing: &mut Vec<String>,
+    found: &mut Found,
 ) -> Result<(), String> {
     if surface.nodes.len() >= 4096 {
         return Err("screen exceeds 4096 nodes".into());
@@ -232,8 +254,8 @@ fn build_one(
             })
         }
         Mapped::Stub(api) => {
-            if !missing.iter().any(|item| item == api) {
-                missing.push(api.clone());
+            if !found.missing.iter().any(|item| item == api) {
+                found.missing.push(api.clone());
             }
             let mut node = Node::new(Widget::Stub { api: api.clone() });
             node.label = format!("missing {api}");
@@ -264,8 +286,21 @@ fn build_one(
     }
 
     let id = surface.add(parent, node);
+    let rules = &mut found.keyboard;
+    if let Some(keyboard) = &spec.keyboard {
+        rules.fields.insert(id, keyboard.clone());
+    }
+    if let Some(taps) = spec.keyboard_taps {
+        rules.taps.insert(id, taps);
+    }
+    if spec.drag_hides_keyboard {
+        rules.hides_on_drag.push(id);
+    }
+    if let Some(avoid) = &spec.avoid_keyboard {
+        rules.avoids.insert(id, avoid.clone());
+    }
     for child in &spec.children {
-        build_node(surface, id, child, ctx, focused, missing)?;
+        build_node(surface, id, child, ctx, focused, found)?;
     }
     Ok(())
 }

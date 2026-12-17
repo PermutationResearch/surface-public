@@ -990,7 +990,7 @@ fn paint_own(draw: &mut dyn Draw, node: &Node, opacity: f32) {
                 inset,
                 text_style(node),
                 color.scale_alpha(opacity),
-                0.0,
+                node.text_align,
             );
         }
         Widget::Image { src, .. } => match &node.image {

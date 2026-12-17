@@ -10,6 +10,9 @@
 //! pixel is compared. A pixel is off when a colour channel differs by more than
 //! the tolerance, 12 unless given.
 //!
+//! While a keyboard is up only what is above it counts: Surface draws a plain
+//! box there, not the keys.
+//!
 //! `--texts` is what the phone says is on screen, as
 //! `[{"text": "...", "x": 0, "y": 0, "w": 0, "h": 0}]` in Surface's units, from
 //! the screen's top left corner. Each text Surface shows is looked up there and
@@ -118,6 +121,12 @@ fn grade(ask: &Ask) -> Result<(), String> {
         .scale
         .unwrap_or((picture.width.saturating_sub(ask.at.0) / ours.width).max(1));
     let theirs = shrink(&picture, ask.at, scale, ours.width, ours.height)?;
+    let keyboard = session.screen()["keyboard"]["y"].as_f64();
+    let rows = keyboard.map_or(ours.height, |y| (y as u32).min(ours.height));
+    let (ours, theirs) = (top(ours, rows), top(theirs, rows));
+    if rows < session.device.height as u32 {
+        println!("a keyboard is up: only the {rows} rows above it count");
+    }
 
     let (stats, off) = diff_frames(&ours, &theirs, ask.tolerance);
     let (exact, _) = diff_frames(&ours, &theirs, 0);
@@ -203,6 +212,15 @@ fn grade(ask: &Ask) -> Result<(), String> {
         "report.json",
         serde_json::to_vec_pretty(&report).map_err(|err| err.to_string())?,
     )
+}
+
+/// The first rows of a picture.
+fn top(mut picture: Frame, rows: u32) -> Frame {
+    picture.height = rows;
+    picture
+        .pixels
+        .truncate(picture.width as usize * rows as usize * 4);
+    picture
 }
 
 /// Averages each `scale` by `scale` block of the phone's picture into one pixel.

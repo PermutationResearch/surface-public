@@ -238,6 +238,7 @@ fn doing(kind: &str, input: &Value, session: &Session) -> Option<String> {
         "scroll" if input["dy"].as_f64() < Some(0.0) => "Scrolling up".into(),
         "scroll" => "Scrolling down".into(),
         "back" => "Going back".into(),
+        "return" => "Pressing return".into(),
         "open" => format!("Opening {}", input["url"].as_str().unwrap_or("a link")),
         "assert" => "Checking the screen".into(),
         "wait" => "Waiting".into(),

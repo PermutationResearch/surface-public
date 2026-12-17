@@ -17,12 +17,17 @@ Android. Each screen has 329,160 pixels.
 | `Account` | 81,087 (24.63%) | 76 (0.02%) | form with switches and buttons |
 | `Inbox` | 13,773 (4.18%), with most fixes in | 193 (0.06%) | message list |
 | `Booking` | did not open | **431 (0.13%)** | booking page |
+| `Reply` | keyboard not shown | 0 of the 198,510 above the keyboard | message thread, keyboard up |
+| `Signup` | keyboard not shown | 163 (0.08%) of the 209,040 above it | code to type in, number pad up |
 | `Parts` | 43,960 (13.36%) | 6,117 (1.86%) | one feature to a band, hard on purpose |
 
 **Read `Booking` as the score to expect.** Rules were worked out on all the
 others, so their grades flatter Surface. `Booking` was written last and nothing
 about the drawing was changed after it. It did need two things before it could
 open properly: `TouchableOpacity` and `contentContainerStyle`.
+
+`Signup` was 0.91% off at first, all of it a field that ignored `textAlign`. The
+room it makes for the keyboard was right the first time.
 
 Places, on `Account`, against what iOS's accessibility tree says: all 10 texts
 are within a unit on every side, and the centres of all 6 controls within 0.46 of
@@ -68,6 +73,10 @@ SURFACE_ASSETS=$PWD/examples/feed cargo run -p surface-runtime --example grade -
 bash grade-app/ios-probe.sh
 ```
 
+`grade-app/Keyboards.jsx` logs the keyboard of every kind of field. If none comes
+up, the simulator has been given a hardware keyboard: turn off I/O, Keyboard,
+Connect Hardware Keyboard.
+
 ## 2 and 3. The gaps, and the smallest fix for each
 
 Closed, in the order they were:
@@ -85,13 +94,13 @@ Closed, in the order they were:
 | Texts in a taller row sat a pixel low | A text's start goes down to a phone pixel and its end up, as in Yoga |
 | A flick ran too far or too short | iOS's own slowing, 0.998 a millisecond. Two flicks rest within 4% |
 | `TouchableOpacity`, `contentContainerStyle` | Added |
+| **Keyboard** | See below |
 | An unknown component stopped the screen | It is a labelled stub, and is listed as missing |
 
 Open, most important for an agent first:
 
 | Gap | What iOS does | Smallest fix |
 | --- | --- | --- |
-| **Keyboard** | Covers the lowest 335 units, 308 for numbers, 208 on its side, and slides in over 0.38 s | When a field has the focus, lay a plain box there that takes the touches, and say `keyboard` in the state. Draw no keys; `type` stays the way in |
 | **Dynamic Island and other sizes** | iPhone 17 is 402 by 874 with 62 units on top, not 47 | A small table of phones, each with its size and room, chosen when the session opens |
 | **Turning the phone** | Room becomes 47 left and right, 20 below, none on top. No status bar | Swap width and height, and take the room from the same table |
 | **Dark mode** | Colours read by `ios-probe.sh`, such as `#000000` behind and `#ffffff` for text | `useColorScheme` and one `scheme` in the session. Apps bring their own colours, so only defaults change |
@@ -103,6 +112,31 @@ Open, most important for an agent first:
 | **Percent padding** | 725 pixels on `Parts` | Work it out from the parent's width |
 | **Status bar** | 47 units tall, clock and battery | Leave it out. Its room is kept, and an agent reads the time elsewhere |
 | **Pulling past the end of a list** | Springs back | Leave it out. A list stops at its end and rests in the same place |
+
+### The keyboard
+
+It is up while a field has the focus, as a plain box without keys.
+
+| What iOS does | In Surface |
+| --- | --- |
+| Covers the lowest 335 units. 308 for a pad of numbers, and when both `autoCorrect` and `spellCheck` are off | The same. The state says `keyboard: {y, h, return}`, or null |
+| What is under it cannot be touched | A touch there is refused, and the answer says why |
+| **The first touch in a scroll view only hides it.** The button that was touched does nothing until the second | The same, and the answer says so. `keyboardShouldPersistTaps` is followed |
+| A button outside a scroll view works at once, and the keyboard stays | The same |
+| Return hides it, or starts a new line in a `multiline` field. Number pads have no return key | The `return` action, refused on a number pad |
+| `KeyboardAvoidingView` makes room by `padding`, `height` or `position` | The same sums as React Native 0.89. The first two were graded, the third was only tested |
+| `Keyboard` events, `onFocus`, `onBlur`, `autoFocus`, `ref.focus()` | The same, but the keyboard is up at once instead of after 0.38 s |
+
+Not there:
+
+- `automaticallyAdjustKeyboardInsets` and `keyboardDismissMode="interactive"`,
+  which are listed as dropped, and `InputAccessoryView`, which is listed as missing.
+- The caret and the keys.
+- The keyboard of a phone on its side, 208 units.
+- **The Node host does not know where things are on the screen.** It follows the
+  rule for touches in a scroll view, but a `press` by name reaches a button even
+  when the keyboard covers it. A Surface session does refuse it, so an agent that
+  drives the host should compare the button's frame with `keyboard.y` first.
 
 ## 4. The emulator
 
@@ -142,11 +176,11 @@ or a native module. Those need the simulator or a phone.
 | Every text | within 1 unit on each side | yes, on one screen |
 | A flick comes to rest | within 5% of iOS | within 4%, on two |
 | Dropped styles and missing APIs | always listed | those found so far are |
-| The keyboard | covers what it covers on iOS | **no** |
+| The keyboard | covers what it covers on iOS, and touches do the same | yes, on two screens |
 | One script of 20 steps on both, same end | 20 of 20 | **not tried** |
 | A real iPhone | the first three tests again | **not tried** |
 | Memory | under 50 MB a session | 23 MB, without Node |
 
-So it is good enough today for an agent to read a still React Native screen and
-tap on it. It is not yet good enough for forms, where the keyboard would cover
-something, or to stand in for a real iPhone without a check on one.
+So it is good enough today for an agent to read a React Native screen, tap on it
+and fill in a form with the phone upright. It is not yet good enough to stand in
+for a real iPhone without a check on one.

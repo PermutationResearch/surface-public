@@ -35,7 +35,9 @@ export function loadScreen(sourcePath, { os } = {}) {
 // `system` is the phone `loadScreen` gave the screen, which says what OS it is.
 export function specFor(name, Component, system) {
   const tree = renderToTree(React.createElement(Component));
-  const { app, droppedStyles } = serialize(tree, name, undefined, system?.os);
+  // Only a field with the focus needs a name here: nothing else is driven.
+  const tag = (node) => (node === tree.field ? "f0" : null);
+  const { app, droppedStyles } = serialize(tree, name, tag, system?.os, tree.field ? "f0" : "");
   return { app, droppedStyles, missing: [...RN.missing] };
 }
 

@@ -64,7 +64,15 @@ export const PermissionsAndroid = {
   },
 };
 
-const own = { Platform, PermissionsAndroid, StyleSheet };
+// The on-screen keyboard. It is up while a field has the focus, on an iPhone.
+export const Keyboard = {
+  dismiss: () => system.keyboard.dismiss(),
+  isVisible: () => system.keyboard.metrics != null,
+  metrics: () => system.keyboard.metrics ?? undefined,
+  addListener: (name, listener) => system.keyboard.listen(name, listener),
+};
+
+const own = { Platform, PermissionsAndroid, StyleSheet, Keyboard };
 export default new Proxy(base, {
   get(target, name) {
     if (Object.hasOwn(own, name)) return own[name];

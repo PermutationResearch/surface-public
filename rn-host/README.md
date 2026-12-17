@@ -308,10 +308,15 @@ POST   /sessions            {"path": "examples/Tickets.jsx"}
 GET    /sessions/:id
 POST   /sessions/:id/press  {"target": "New request"}
 POST   /sessions/:id/type   {"target": "f0", "text": "leak"}
+POST   /sessions/:id/return {}
 GET    /sessions/:id/bluetooth
 POST   /sessions/:id/bluetooth  {"action": "add", ...}
 DELETE /sessions/:id
 ```
+
+On an iPhone a field that gets the focus brings the keyboard up. Replies then
+have `keyboard`, with where it starts, and `note`, for when a press only hid it.
+[IOS.md](IOS.md#the-keyboard) has the rules.
 
 A handler that throws fails its request. One that fails later, after an `await`,
 is listed in `errors` on the next reads. A bug in a timer is only logged. None of

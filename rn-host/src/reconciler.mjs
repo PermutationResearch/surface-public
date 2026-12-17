@@ -28,8 +28,15 @@ const hostConfig = {
   now,
   getCurrentEventPriority: () => DefaultEventPriority,
 
-  createInstance(type, props) {
-    return { type, props, children: [] };
+  createInstance(type, props, container) {
+    const instance = { type, props, children: [] };
+    // What a screen can do to a field through a ref.
+    if (type === "TextInput") {
+      instance.focus = () => container.focus?.(instance);
+      instance.blur = () => container.focused?.() === instance && container.focus?.(null);
+      instance.isFocused = () => container.focused?.() === instance;
+    }
+    return instance;
   },
   createTextInstance(text) {
     return { text: String(text) };
@@ -45,7 +52,7 @@ const hostConfig = {
   clearContainer: (container) => (container.children = []),
 
   shouldSetTextContent: () => false,
-  finalizeInitialChildren: () => false,
+  finalizeInitialChildren: (_instance, type, props) => type === "TextInput" && Boolean(props.autoFocus),
   prepareUpdate: () => true,
   commitUpdate(instance, _payload, _type, _old, props) {
     instance.props = props;
@@ -61,7 +68,8 @@ const hostConfig = {
   resetAfterCommit: noop,
   preparePortalMount: noop,
   detachDeletedInstance: noop,
-  commitMount: noop,
+  // Only a field with `autoFocus` asks for this.
+  commitMount: (instance) => instance.focus(),
 };
 
 export const reconciler = Reconciler(hostConfig);
@@ -83,6 +91,8 @@ export function run(change) {
 
 export function renderToTree(element) {
   const { container, root } = createRoot();
+  container.focus = (field) => (container.field = field);
+  container.focused = () => container.field;
   update(root, element);
   return container;
 }
@@ -155,6 +165,18 @@ const iosSwitch = (props, style) => ({
   }],
 });
 
+// How much of the screen an iPhone's keyboard covers. The row of suggestions
+// above the keys is missing on a pad of numbers, and when an app turns off both
+// correcting and checking. Measured with grade-app/Keyboards.jsx.
+const PADS = new Set(["numeric", "number-pad", "decimal-pad", "phone-pad"]);
+export function keyboardOf(props) {
+  const pad = PADS.has(props.keyboardType);
+  const plain = props.autoCorrect === false && props.spellCheck === false;
+  const submit = props.submitBehavior ?? (props.multiline ? "newline" : "blurAndSubmit");
+  const keys = { submit: "submit", newline: props.multiline ? "newline" : "done" };
+  return { height: pad || plain ? 308 : 335, return_key: pad ? "none" : keys[submit] ?? "done" };
+}
+
 // Surface takes padding in points only, so "10%" is reported, not sent.
 const supported = (key, value) =>
   STYLE_KEYS.has(key) && !(key.startsWith("padding") && typeof value !== "number");
@@ -183,6 +205,27 @@ export function textOf(node) {
   return (node.children || []).map(textOf).join("");
 }
 
+// What an iPhone's keyboard means for a field, a scroll view and a view that
+// makes room for it.
+function aroundKeyboard(type, props, dropped) {
+  if (type === "TextInput") return { keyboard: keyboardOf(props) };
+  if (type === "KeyboardAvoidingView" && props.behavior && props.enabled !== false) {
+    return { avoid_keyboard: { by: props.behavior, offset: props.keyboardVerticalOffset ?? 0 } };
+  }
+  if (type !== "ScrollView") return {};
+  if (props.automaticallyAdjustKeyboardInsets) dropped.add("automaticallyAdjustKeyboardInsets");
+  if (props.keyboardDismissMode === "interactive") dropped.add("keyboardDismissMode interactive");
+  const taps = scrollTaps(props);
+  return {
+    ...(taps !== "never" && { keyboard_taps: taps }),
+    ...(props.keyboardDismissMode === "on-drag" && { drag_hides_keyboard: true }),
+  };
+}
+
+// `true` and `false` are the old way to say "always" and "never".
+export const scrollTaps = ({ keyboardShouldPersistTaps: taps }) =>
+  ({ true: "always", false: "never" })[taps] ?? taps ?? "never";
+
 function toSpec(node, dropped, tag, os) {
   if (node.text != null) return null;
   const props = node.props || {};
@@ -199,7 +242,9 @@ function toSpec(node, dropped, tag, os) {
   if (mode === "contain") style.resizeMode = mode;
   else if (mode && mode !== "cover") dropped.add(`resizeMode ${mode}`);
 
-  const spec = { type: node.type === "SafeAreaView" ? "View" : node.type };
+  const avoids = node.type === "KeyboardAvoidingView";
+  const spec = { type: avoids || node.type === "SafeAreaView" ? "View" : node.type };
+  if (ios) Object.assign(spec, aroundKeyboard(node.type, props, dropped));
   if (ios && node.type === "Button") Object.assign(spec, iosButton(props));
   else if (ios && node.type === "Switch") Object.assign(spec, iosSwitch(props, style));
   else if (Object.keys(style).length) spec.style = style;
@@ -230,7 +275,7 @@ function toSpec(node, dropped, tag, os) {
   return spec;
 }
 
-export function serialize(container, name = "RNApp", tag = () => null, os = "surface") {
+export function serialize(container, name = "RNApp", tag = () => null, os = "surface", focus = "") {
   const dropped = new Set();
   const roots = container.children.map((child) => toSpec(child, dropped, tag, os)).filter(Boolean);
   const body = roots.length === 1 ? roots[0] : { type: "View", children: roots };
@@ -244,6 +289,7 @@ export function serialize(container, name = "RNApp", tag = () => null, os = "sur
     app.font = "apple";
     app.pixels = 3;
     app.plain_fields = true;
+    if (focus) app.focus = focus;
   }
   return { app, droppedStyles: [...dropped] };
 }

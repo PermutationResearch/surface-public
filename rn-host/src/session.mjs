@@ -3,7 +3,7 @@
 // tree to a Surface AppSpec. This is what turns the snapshot (Phases 1–2) into
 // a running app: tap "New request" and the next spec shows the updated count.
 import React from "react";
-import { createRoot, run, serialize, textOf, update } from "./reconciler.mjs";
+import { createRoot, run, scrollTaps, serialize, textOf, update } from "./reconciler.mjs";
 import { System } from "./system.mjs";
 
 // We flush renders ourselves; we are not a test runner.
@@ -54,6 +54,18 @@ function withDialog(body, title) {
   };
 }
 
+// The views around a node, outermost first, or null when it is not on screen.
+function around(parent, node) {
+  for (const child of parent.children ?? []) {
+    if (child === node) return [parent];
+    const path = around(child, node);
+    if (path) return [parent, ...path];
+  }
+  return null;
+}
+
+const ONLY_HID = "The press only hid the keyboard, as on a phone. Press again.";
+
 export class Session {
   constructor(name, Component, system = new System()) {
     this.name = name;
@@ -64,8 +76,11 @@ export class Session {
     this.ids = new WeakMap(); // instance → stable id, kept across re-renders
     this.byId = new Map(); // current id → instance, rebuilt each spec()
     this.counter = 0;
+    this.note = null; // what the last event did that its sender may not expect
     this.errors = []; // what async handlers and native listeners failed with, latest last
     system.report = (error) => this.report(error);
+    container.focus = (field) => system.keyboard.focus(field);
+    container.focused = () => system.keyboard.field;
     update(root, React.createElement(Component));
   }
 
@@ -93,6 +108,8 @@ export class Session {
   // Serialize the current tree, assigning ids to interactive nodes and
   // recording them so events can target them by id.
   refresh() {
+    const { keyboard } = this.system;
+    if (keyboard.field && !around(this.container, keyboard.field)) run(() => keyboard.gone());
     this.byId = new Map();
     const interactive = [];
     const tag = (node) => {
@@ -111,12 +128,20 @@ export class Session {
         pressable,
         field,
         ...(toggle && { value: Boolean(props.value) }),
+        ...(field && { focused: keyboard.field === node }),
         disabled: Boolean(props.disabled) || props.editable === false,
       });
       return id;
     };
-    const { app, droppedStyles } = serialize(this.container, this.name, tag, this.system.os);
-    const rest = { droppedStyles, errors: [...this.errors], missing: [...this.system.missing] };
+    const { app, droppedStyles } = serialize(
+      this.container, this.name, tag, this.system.os, keyboard.field ? this.idFor(keyboard.field, true) : "",
+    );
+    const up = keyboard.metrics;
+    const rest = {
+      keyboard: up && { y: up.screenY, h: up.height, return: keyboard.returnKey },
+      note: this.note,
+      droppedStyles, errors: [...this.errors], missing: [...this.system.missing],
+    };
     const { dialog } = this.system;
     if (!dialog) return { app, interactive, dialog: null, ...rest };
 
@@ -161,14 +186,32 @@ export class Session {
     return node.props;
   }
 
+  // Whether a touch on this element only puts the keyboard away: a scroll view
+  // takes it, unless the app says otherwise. Another field just gets the focus.
+  onlyHides(node) {
+    return this.system.keyboard.metrics != null
+      && around(this.container, node).some((view) => view.type === "ScrollView" && scrollTaps(view.props) === "never");
+  }
+
   press(id) {
+    this.note = null;
     const answer = this.system.dialog && ANSWERS.find((a) => a.id === id);
     if (answer) {
       this.system.answer(answer.allow);
       return this.refresh();
     }
     const props = this.target(id);
-    if (this.byId.get(id).type === "Switch") {
+    const node = this.byId.get(id);
+    if (node.type === "TextInput") {
+      run(() => node.focus());
+      return this.refresh();
+    }
+    if (this.onlyHides(node)) {
+      run(() => this.system.keyboard.dismiss());
+      this.note = ONLY_HID;
+      return this.refresh();
+    }
+    if (node.type === "Switch") {
       if (typeof props.onValueChange === "function") this.fire(props.onValueChange, !props.value);
       return this.refresh();
     }
@@ -178,16 +221,41 @@ export class Session {
   }
 
   type(id, text) {
+    this.note = null;
     const fn = this.target(id).onChangeText;
     if (typeof fn !== "function") throw new Error(id + " has no onChangeText");
-    this.fire(fn, String(text));
+    const node = this.byId.get(id);
+    run(() => node.focus());
+    this.write(node, String(text));
+    return this.refresh();
+  }
+
+  write(node, text) {
+    node.typed = text;
+    if (typeof node.props.onChangeText === "function") this.fire(node.props.onChangeText, text);
+  }
+
+  // Press the keyboard's return key.
+  pressReturn() {
+    this.note = null;
+    this.refresh();
+    const { keyboard } = this.system;
+    const { field, returnKey } = keyboard;
+    if (this.system.dialog || !field) throw this.notFound("no field has the focus");
+    if (returnKey === "none") throw new Error("this keyboard has no return key");
+    const { value, defaultValue, onSubmitEditing } = field.props;
+    const text = value ?? field.typed ?? defaultValue ?? "";
+    if (returnKey === "newline") this.write(field, text + "\n");
+    else if (typeof onSubmitEditing === "function") this.fire(onSubmitEditing, { nativeEvent: { text } });
+    // The handler may have moved the focus on to the next field itself.
+    if (returnKey === "done" && keyboard.field === field) run(() => keyboard.dismiss());
     return this.refresh();
   }
 
   // Resolve an event target given an id, the app's own testID or a visible label.
   resolve(target, wantField = false) {
     const { interactive } = this.refresh();
-    const usable = interactive.filter((e) => (wantField ? e.field : e.pressable));
+    const usable = interactive.filter((e) => (wantField ? e.field : e.pressable || e.field));
     for (const key of ["id", "testID", "label"]) {
       const hit = usable.find((e) => e[key] === target);
       if (hit) return hit.id;

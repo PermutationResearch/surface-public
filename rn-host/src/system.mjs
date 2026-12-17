@@ -2,6 +2,7 @@
 // allowed, the permission pop-ups waiting for an answer, and the simulated
 // hardware. Nothing here touches the real computer's Bluetooth or permissions.
 import { Bluetooth } from "./bluetooth.mjs";
+import { Keyboard } from "./keyboard.mjs";
 
 export const SYSTEMS = ["surface", "ios", "android"];
 
@@ -28,6 +29,7 @@ export class System {
     this.missing = new Set(); // native calls a screen made that are not simulated
     this.report = (error) => console.error("A screen failed:", error);
     this.bluetooth = new Bluetooth(this);
+    this.keyboard = new Keyboard(this);
     if (load) systems.set(load, this);
   }
 

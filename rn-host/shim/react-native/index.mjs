@@ -26,7 +26,14 @@ export const TouchableHighlight = Pressable;
 export const TouchableWithoutFeedback = Pressable;
 export const Switch = host("Switch");
 export const SafeAreaView = host("SafeAreaView");
-export const KeyboardAvoidingView = host("View");
+
+// The view inside is there for `behavior="position"`, which moves it.
+export function KeyboardAvoidingView({ contentContainerStyle, children, ...rest }) {
+  const inner = rest.behavior === "position"
+    ? React.createElement(View, { style: contentContainerStyle }, children)
+    : children;
+  return React.createElement("KeyboardAvoidingView", rest, inner);
+}
 
 // RN's Button is a composite with a `title` prop; keep that shape.
 export const Button = host("Button");
