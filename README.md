@@ -51,7 +51,7 @@ A phone needs about 3 GB of free memory, and a new one about 4 GB the first time
 surface phone run --small -- ./gradlew connectedAndroidTest
 ```
 
-The command finds its phone in `ANDROID_SERIAL`, which `adb` and Gradle use by themselves. The phone is named `Throwaway_` and a number. It takes the same options as `start`, waits for memory in the same way, and needs as much as a new phone. Runs that go on at once each have their own phone, and start them one after another, so that each counts the memory that is really left; `--force` skips both waits.
+The command finds its phone in `ANDROID_SERIAL`, which `adb` and Gradle use by themselves. The phone is named `Throwaway_` and a number. It takes the same options as `start`, waits for memory in the same way, and needs as much as a new phone. Every run waits for a first start, which takes minutes on a slow disk, and Surface gives it up after 15. The command begins when the phone can keep files. Runs that go on at once each have their own phone, and start them one after another, so that each counts the memory that is really left; `--force` skips both waits.
 
 The phone is removed however the run ends: its emulator is closed, and its apps, data, saved notes and log are deleted. When Surface itself is killed, a small program it left behind removes the phone, but the command is not stopped. After the computer went off, the next `surface phone run` or `surface serve` removes it. Surface does not start a throwaway phone again when it crashes or freezes, so the test sees that it did. One empty file, `throwaway-turn.lock`, stays in the folder of Android's phones.
 

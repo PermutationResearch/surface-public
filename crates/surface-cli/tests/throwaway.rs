@@ -23,6 +23,7 @@ case "$*" in
   *"emu avd path") echo "$root/avd/$name.avd";;
   *"emu avd name") echo "$name";;
   *"getprop sys.boot_completed; getprop ro.boot"*) printf '1\n%s\nSdk\n14\nPhysical size: 1080x2400\nPhysical density: 420\n' "$name";;
+  */sdcard/*) [ -e "$root/on/$2/files" ] && exit; touch "$root/on/$2/files"; echo "No such file or directory" >&2; exit 1;;
   *"dumpsys window"*) echo "mCurrentFocus=Window{1 u0 org.chat/org.chat.Main}";;
 esac
 END
@@ -132,7 +133,11 @@ fn first_line(child: &mut Child) -> String {
 fn a_run_gets_a_phone_of_its_own_and_leaves_nothing() {
     let computer = Computer::new("own");
     let on = computer.0.join("on");
-    let script = format!("cat '{}'/$ANDROID_SERIAL/name; exit 7", on.display());
+    // The phone can keep files by the time the test begins.
+    let script = format!(
+        "cd '{}'/$ANDROID_SERIAL && cat name && [ -e files ] && exit 7",
+        on.display()
+    );
     let out = computer.run(&["--force"], &script).output().unwrap();
     let (printed, errors) = said(&out);
     assert!(printed.starts_with("Throwaway_"), "{printed}{errors}");

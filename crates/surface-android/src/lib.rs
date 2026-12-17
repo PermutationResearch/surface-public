@@ -48,6 +48,9 @@ const PROBE: Duration = Duration::from_secs(4);
 /// `adb` loses sight of every phone for a moment when it restarts itself.
 const REALLY_GONE: Duration = Duration::from_secs(3);
 const START_LIMIT: Duration = Duration::from_secs(180);
+/// A throwaway phone always starts for the first time, which took over six
+/// minutes on a slow disk. One whose emulator ends is noticed at once.
+pub const FIRST_START_LIMIT: Duration = Duration::from_secs(900);
 const BOOTING: &str = "still starting";
 const CLOSE_LIMIT: Duration = Duration::from_secs(20);
 /// The program needs a moment after it lets go of the phone's files.
@@ -1339,7 +1342,9 @@ impl Phones {
         let how = How {
             window: is("window"),
             force: is("force"),
-            fresh: false,
+            // It has no saved state to come back frozen from. Its first start may
+            // say nothing for minutes on a slow disk, and is left to go on.
+            fresh: is("once"),
             small: is("small"),
             lite: is("lite"),
             once: is("once"),
@@ -1508,7 +1513,12 @@ impl Phones {
     fn check_starting(&self) {
         for (name, start) in lock(&self.starting).iter_mut() {
             let ended = matches!(start.program.try_wait(), Ok(Some(_)));
-            if start.failed.is_none() && (ended || start.since.elapsed() > START_LIMIT * 2) {
+            let limit = if start.how.once {
+                FIRST_START_LIMIT
+            } else {
+                START_LIMIT * 2
+            };
+            if start.failed.is_none() && (ended || start.since.elapsed() > limit) {
                 let said = self
                     .output(name)
                     .and_then(|path| emulator::last_complaint(&path));
@@ -2462,6 +2472,44 @@ chmod +x platform-tools/adb emulator/emulator"#;
         assert_eq!(state_of(&phones, "Two"), "starting");
         assert_eq!(state_of(&phones, "Three"), "waiting");
         started_are(&dir, "One\nTwo\n");
+        end(&phones, &dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_throwaway_phone_that_starts_slowly_is_not_taken_for_frozen() {
+        let dir = pretend_dir("slow");
+        let phones = pretend_sdk(&dir);
+        let made = std::process::Command::new("sh")
+            .args(["-c", "printf '#!/bin/sh\necho One\n' > \"$0\""])
+            .arg(dir.join("sdk/platform-tools/adb"))
+            .status();
+        assert!(made.unwrap().success());
+        let started = phones.start(&json!({"name": "One", "force": true, "once": true}));
+        assert_eq!(started, Ok(Start::Now));
+        started_are(&dir, "One\n");
+
+        phones.check_start("emulator-5554", false);
+        {
+            let mut starting = lock(&phones.starting);
+            let silent = &mut starting.get_mut("One").unwrap().silent;
+            let since = silent.expect("it was seen to say nothing");
+            *silent = since.checked_sub(FROZEN_START);
+            assert!(silent.is_some());
+        }
+        phones.check_start("emulator-5554", false);
+        assert_eq!(state_of(&phones, "One"), "starting");
+        started_are(&dir, "One\n");
+
+        // Nor is it given up as soon as another phone.
+        phones
+            .start(&json!({"name": "Two", "force": true}))
+            .unwrap();
+        for start in lock(&phones.starting).values_mut() {
+            start.since = start.since.checked_sub(Duration::from_secs(600)).unwrap();
+        }
+        assert_eq!(state_of(&phones, "One"), "starting");
+        assert_eq!(state_of(&phones, "Two"), "off");
         end(&phones, &dir);
     }
 
