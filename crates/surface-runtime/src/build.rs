@@ -53,10 +53,11 @@ pub fn build(
     wrapper.style.direction = Direction::Column;
     let body = surface.add(0, wrapper);
     build_node(&mut surface, body, &spec.body, &ctx, focused, &mut missing)?;
-    if app.font.as_deref() == Some("apple") {
-        for node in &mut surface.nodes {
-            node.style.apple_text = true;
-        }
+    let apple_text = app.font.as_deref() == Some("apple");
+    let phone_pixels = app.pixels.unwrap_or(1);
+    for node in &mut surface.nodes {
+        node.style.apple_text = apple_text;
+        node.style.phone_pixels = phone_pixels;
     }
     surface_core::layout(&mut surface);
     Ok(Built { surface, missing })
@@ -487,6 +488,15 @@ fn apply_style(style: &mut Style, spec: &StyleSpec, kind: &Mapped) -> Result<(),
         .and_then(surface_core::Color::parse)
     {
         style.border = Some(color);
+    }
+    match spec.overflow.as_deref() {
+        None | Some("visible") => {}
+        Some("hidden" | "scroll") => style.cuts = true,
+        Some(other) => {
+            return Err(format!(
+                "overflow must be visible, hidden or scroll, not {other}"
+            ))
+        }
     }
     if let Some(weight) = &spec.font_weight {
         let number = weight

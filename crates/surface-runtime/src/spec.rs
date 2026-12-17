@@ -24,6 +24,12 @@ pub struct AppSpec {
     /// computers, and without it, the text is in Surface's Inter.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub font: Option<String>,
+    /// How many pixels the phone being matched has to a unit: 3 for an
+    /// iPhone. Boxes, corners and pictures are placed on those pixels, as the
+    /// phone places them, and averaged down to Surface's one. Without it, or
+    /// with 1, they are drawn on Surface's own pixels.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pixels: Option<u8>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -220,6 +226,10 @@ pub struct StyleSpec {
     pub font_weight: Option<Value>,
     #[serde(default, alias = "textAlign", skip_serializing_if = "Option::is_none")]
     pub text_align: Option<String>,
+    /// `"hidden"` cuts off what sticks out of the box, and so does `"scroll"`,
+    /// as on a phone's plain view. `"visible"`, the usual, lets it show.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub overflow: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -307,6 +317,7 @@ fn single_screen(name: &str, body: NodeSpec) -> AppSpec {
         seed: Value::Object(Map::new()),
         text_inset: None,
         font: None,
+        pixels: None,
     }
 }
 
@@ -326,6 +337,9 @@ fn normalize_app(value: Value) -> Result<AppSpec, String> {
         .is_some_and(|inset| !(0.0..=64.0).contains(&inset))
     {
         return Err("text_inset must be between 0 and 64".into());
+    }
+    if app.pixels.is_some_and(|pixels| !(1..=4).contains(&pixels)) {
+        return Err("pixels must be between 1 and 4".into());
     }
     if let Some(font) = app.font.as_deref().filter(|font| !FONTS.contains(font)) {
         return Err(format!(

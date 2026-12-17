@@ -97,6 +97,7 @@ const STYLE_KEYS = new Set([
   "paddingTop", "paddingRight", "paddingBottom", "paddingLeft",
   "paddingHorizontal", "paddingVertical", "alignSelf",
   "borderRadius", "borderWidth", "borderColor", "fontWeight", "textAlign",
+  "overflow",
 ]);
 
 // Surface takes padding in points only, so "10%" is reported, not sent.
@@ -167,7 +168,11 @@ export function serialize(container, name = "RNApp", tag = () => null, os = "sur
   // around text is switched off for these screens.
   const app = { name, entry: "home", text_inset: 0, screens: { home: { body } } };
   // An iPhone's screen is in an iPhone's typeface. Surface has it on a Mac,
-  // and keeps its own on other computers.
-  if (os === "ios") app.font = "apple";
+  // and keeps its own on other computers. An iPhone also has 3 pixels to a
+  // unit, and puts every box, border and picture on them.
+  if (os === "ios") {
+    app.font = "apple";
+    app.pixels = 3;
+  }
   return { app, droppedStyles: [...dropped] };
 }

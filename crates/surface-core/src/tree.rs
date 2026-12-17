@@ -55,7 +55,12 @@ pub struct Node {
     pub field_name: String,
     pub center_text: bool,
     pub frame: Rect,
+    /// The part of the node that can be touched and counts as visible: what
+    /// every view around it leaves of its frame.
     pub clip: Rect,
+    /// The part of the node that is drawn. What sticks out of a view still
+    /// shows, as on a phone, unless the view is a scroll view or cuts it.
+    pub drawn: Rect,
     pub scroll_y: f32,
     pub content_h: f32,
     /// Decoded pixels of an `Image`. Without them it paints as a plain box.
@@ -76,6 +81,7 @@ impl Node {
             center_text: false,
             frame: Rect::new(0.0, 0.0, 0.0, 0.0),
             clip: Rect::new(0.0, 0.0, 0.0, 0.0),
+            drawn: Rect::new(0.0, 0.0, 0.0, 0.0),
             scroll_y: 0.0,
             content_h: 0.0,
             image: None,
@@ -146,6 +152,7 @@ impl Surface {
         let mut root = Node::new(Widget::View);
         root.frame = Rect::new(0.0, 0.0, width, height);
         root.clip = root.frame;
+        root.drawn = root.frame;
         Self {
             nodes: vec![root],
             root: 0,
@@ -219,15 +226,30 @@ pub fn layout(surface: &mut Surface) {
         .expect("taffy layout");
     }
 
+    let screen = Rect::new(0.0, 0.0, width, height);
     read_back(
         &tree,
         surface,
-        root_t,
-        root,
-        0.0,
-        0.0,
-        Rect::new(0.0, 0.0, width, height),
+        (root_t, root),
+        Origin::default(),
+        (screen, screen),
     );
+}
+
+/// Where a parent's own corner is: as the layout worked it out, and as the
+/// screen shows it, which is moved by scrolling and by the phone's pixels.
+#[derive(Clone, Copy, Default)]
+struct Origin {
+    exact: (f32, f32),
+    shown: (f32, f32),
+}
+
+/// A length moved onto the phone's pixels, `grid` of them to a unit, as Yoga
+/// moves it: to the nearest pixel, a half going up.
+fn on_grid(value: f32, grid: u8) -> f32 {
+    let scaled = f64::from(value) * f64::from(grid);
+    let up = scaled - scaled.floor() > 0.5 - 0.0001;
+    ((scaled.floor() + f64::from(u8::from(up))) / f64::from(grid)) as f32
 }
 
 /// Map one node's style onto a Taffy style. `scroll` turns on vertical
@@ -307,6 +329,8 @@ fn to_taffy(style: &Style, scroll: bool, in_row: bool) -> TStyle {
             top: length(style.padding.top),
             bottom: length(style.padding.bottom),
         },
+        // A border takes room inside its box, as padding does.
+        border: TRect::length(style.border_width),
         gap: TSize {
             width: gap,
             height: gap,
@@ -397,25 +421,35 @@ fn build_taffy(tree: &mut TaffyTree<usize>, surface: &Surface, id: usize, in_row
 fn read_back(
     tree: &TaffyTree<usize>,
     surface: &mut Surface,
-    tnode: NodeId,
-    id: usize,
-    origin_x: f32,
-    origin_y: f32,
-    clip: Rect,
+    (tnode, id): (NodeId, usize),
+    origin: Origin,
+    (clip, drawn): (Rect, Rect),
 ) {
     let (loc, size) = {
         let l = tree.layout(tnode).expect("layout");
         (l.location, l.size)
     };
-    let frame = Rect::new(
-        origin_x + loc.x,
-        origin_y + loc.y,
-        size.width.max(0.0),
-        size.height.max(0.0),
-    );
+    let (w, h) = (size.width.max(0.0), size.height.max(0.0));
+    let exact = (origin.exact.0 + loc.x, origin.exact.1 + loc.y);
+    let grid = surface.nodes[id].style.phone_pixels.max(1);
+    let frame = if grid == 1 {
+        Rect::new(origin.shown.0 + loc.x, origin.shown.1 + loc.y, w, h)
+    } else {
+        // A phone puts every box on its pixels the way Yoga does: the place
+        // within its parent goes to the nearest pixel, and each size is what
+        // lies between the box's two edges once both are on a pixel.
+        let on = |value: f32| on_grid(value, grid);
+        Rect::new(
+            origin.shown.0 + on(loc.x),
+            origin.shown.1 + on(loc.y),
+            on(exact.0 + w) - on(exact.0),
+            on(exact.1 + h) - on(exact.1),
+        )
+    };
     let self_clip = clip.intersect(frame);
     surface.nodes[id].frame = frame;
     surface.nodes[id].clip = self_clip;
+    surface.nodes[id].drawn = drawn.intersect(frame);
 
     let children = surface.nodes[id].children.clone();
     let tchildren = tree.children(tnode).expect("children");
@@ -435,19 +469,25 @@ fn read_back(
         let max_offset = (content - frame.h).max(0.0);
         let clamped = surface.nodes[id].scroll_y.clamp(0.0, max_offset);
         surface.nodes[id].scroll_y = clamped;
-        child_dy = -clamped;
+        child_dy = if grid == 1 {
+            -clamped
+        } else {
+            -on_grid(clamped, grid)
+        };
     }
 
+    let inside = Origin {
+        exact,
+        shown: (frame.x, frame.y + child_dy),
+    };
+    // What sticks out of a view still shows, as on a phone. Only the screen,
+    // a scroll view and a view told to cut off what lies outside them.
+    let node = &surface.nodes[id];
+    let cuts = id == surface.root || matches!(node.widget, Widget::Scroll) || node.style.cuts;
+    let within = if cuts { drawn.intersect(frame) } else { drawn };
     for (index, &cid) in children.iter().enumerate() {
-        read_back(
-            tree,
-            surface,
-            tchildren[index],
-            cid,
-            frame.x,
-            frame.y + child_dy,
-            self_clip,
-        );
+        let child = (tchildren[index], cid);
+        read_back(tree, surface, child, inside, (self_clip, within));
     }
 }
 
@@ -489,7 +529,8 @@ fn measure_leaf(surface: &Surface, id: usize, avail: TSize<AvailableSpace>) -> (
     let pad = node.style.padding;
     let around_x = |built_in: f32| inset(node, built_in, 0.0).horizontal() - pad.horizontal();
     let around_y = |built_in: f32| inset(node, 0.0, built_in).vertical() - pad.vertical();
-    let control = |border_box: f32, padding: f32| (border_box - padding).max(0.0);
+    let edges = 2.0 * node.style.border_width;
+    let control = |border_box: f32, padding: f32| (border_box - padding - edges).max(0.0);
     let natural = match &node.widget {
         Widget::Text(t) => box_side(one_line_width(t, fs), fs) + around_x(text_inset(node)),
         Widget::Button(l) => {
@@ -757,7 +798,7 @@ impl Draw for Recorder {
 fn paint_node(draw: &mut dyn Draw, surface: &Surface, id: usize, opacity: f32) {
     let node = &surface.nodes[id];
     // Rounding to whole pixels would leave a 1px edge of a fully clipped node.
-    if node.clip.w > 0.0 && node.clip.h > 0.0 {
+    if node.drawn.w > 0.0 && node.drawn.h > 0.0 {
         paint_own(draw, node, opacity);
     }
     for &child in &node.children {
@@ -769,8 +810,9 @@ fn paint_node(draw: &mut dyn Draw, surface: &Surface, id: usize, opacity: f32) {
 // painter that only knows `fill_rect` replays them exactly.
 
 fn paint_own(draw: &mut dyn Draw, node: &Node, opacity: f32) {
-    let clip = node.clip;
+    let clip = node.drawn;
     let radius = node.style.radius;
+    let grid = node.style.phone_pixels.max(1);
     let bg = match node.widget {
         // A button that holds other views has no colour unless it is given one.
         Widget::Button(_) if node.children.is_empty() => {
@@ -779,9 +821,17 @@ fn paint_own(draw: &mut dyn Draw, node: &Node, opacity: f32) {
         Widget::TextField { .. } => Some(node.style.background.unwrap_or(crate::geom::FIELD)),
         _ => node.style.background,
     };
-    if let Some(bg) = bg {
-        fill_round(draw, node.frame, radius, bg.scale_alpha(opacity), clip);
-    }
+    let bg = bg.map(|bg| bg.scale_alpha(opacity));
+    let border = node
+        .style
+        .border
+        .filter(|_| node.style.border_width > 0.0)
+        .map(|color| (node.style.border_width, color.scale_alpha(opacity)));
+    // A picture's border lies over the picture. Any other border is drawn
+    // with the background, so the two meet as they do on a phone.
+    let over_picture = matches!(node.widget, Widget::Image { .. });
+    let with_fill = border.filter(|_| !over_picture);
+    paint_box(draw, node.frame, radius, (bg, with_fill), clip, grid);
     match &node.widget {
         Widget::Button(label) => paint_lines(draw, label, node, true, opacity),
         Widget::Text(text) => paint_lines(draw, text, node, node.center_text, opacity),
@@ -795,14 +845,8 @@ fn paint_own(draw: &mut dyn Draw, node: &Node, opacity: f32) {
             } else {
                 node.style.border.unwrap_or(crate::geom::LINE)
             };
-            ring(
-                draw,
-                node.frame,
-                radius,
-                1.0,
-                border.scale_alpha(opacity),
-                clip,
-            );
+            let line = Some((1.0, border.scale_alpha(opacity)));
+            paint_box(draw, node.frame, radius, (None, line), clip, grid);
             let shown = if value.is_empty() { placeholder } else { value };
             let color = if value.is_empty() {
                 crate::geom::LINE
@@ -821,15 +865,12 @@ fn paint_own(draw: &mut dyn Draw, node: &Node, opacity: f32) {
             );
         }
         Widget::Image { src, .. } => match &node.image {
-            Some(picture) => paint_picture(draw, picture, node.frame, radius, opacity, clip),
+            Some(picture) => {
+                paint_picture(draw, picture, node.frame, (radius, opacity), clip, grid);
+            }
             None => {
-                fill_round(
-                    draw,
-                    node.frame,
-                    radius,
-                    crate::geom::LINE.scale_alpha(opacity),
-                    clip,
-                );
+                let missing = Some(crate::geom::LINE.scale_alpha(opacity));
+                paint_box(draw, node.frame, radius, (missing, None), clip, grid);
                 paint_string(
                     draw,
                     src,
@@ -842,13 +883,8 @@ fn paint_own(draw: &mut dyn Draw, node: &Node, opacity: f32) {
             }
         },
         Widget::Stub { api } => {
-            fill_round(
-                draw,
-                node.frame,
-                radius,
-                crate::geom::STUB.scale_alpha(opacity * 0.85),
-                clip,
-            );
+            let stub = Some(crate::geom::STUB.scale_alpha(opacity * 0.85));
+            paint_box(draw, node.frame, radius, (stub, None), clip, grid);
             let caption = format!("missing {api}");
             let color = Color::rgb(255, 248, 240).scale_alpha(opacity);
             let inset = Padding {
@@ -861,17 +897,8 @@ fn paint_own(draw: &mut dyn Draw, node: &Node, opacity: f32) {
         }
         Widget::View | Widget::Scroll => {}
     }
-    if node.style.border_width > 0.0 {
-        if let Some(color) = node.style.border {
-            ring(
-                draw,
-                node.frame,
-                radius,
-                node.style.border_width,
-                color.scale_alpha(opacity),
-                clip,
-            );
-        }
+    if over_picture {
+        paint_box(draw, node.frame, radius, (None, border), clip, grid);
     }
 }
 
@@ -880,9 +907,10 @@ fn paint_lines(draw: &mut dyn Draw, text: &str, node: &Node, center: bool, opaci
     if matches!(node.widget, Widget::Button(_)) {
         // A button's caption sits in its middle, however tall it is.
         let style = text_style(node);
-        let width = (node.frame.w - inset.horizontal()).max(1.0);
+        let edges = 2.0 * node.style.border_width;
+        let width = (node.frame.w - edges - inset.horizontal()).max(1.0);
         let tall = layout_text(text, style, width).len() as f32 * line_height(style);
-        inset.top += ((node.frame.h - inset.top - inset.bottom - tall) * 0.5).max(0.0);
+        inset.top += ((node.frame.h - edges - inset.top - inset.bottom - tall) * 0.5).max(0.0);
     }
     paint_string(
         draw,
@@ -904,10 +932,12 @@ fn paint_string(
     color: Color,
     center: bool,
 ) {
-    let x = node.frame.x + inset.left;
-    let y = node.frame.y + inset.top;
-    let max_width = (node.frame.w - inset.horizontal()).max(1.0);
-    let clip = node.clip;
+    // The words start inside the border and the padding.
+    let edge = node.style.border_width;
+    let x = node.frame.x + edge + inset.left;
+    let y = node.frame.y + edge + inset.top;
+    let max_width = (node.frame.w - 2.0 * edge - inset.horizontal()).max(1.0);
+    let clip = node.drawn;
     let step = line_height(style);
     for (index, line) in layout_text(text, style, max_width).iter().enumerate() {
         let slack = if center {
@@ -975,53 +1005,194 @@ fn shade(draw: &mut dyn Draw, rect: Rect, clip: Rect, at: impl Fn(i32, i32) -> C
     }
 }
 
-/// `rect` moved onto whole pixels, so smoothed edges fall on pixel boundaries.
-fn snap(rect: Rect) -> Rect {
-    let (x, y) = (rect.x.round(), rect.y.round());
-    Rect::new(
-        x,
-        y,
-        (rect.x + rect.w).round() - x,
-        (rect.y + rect.h).round() - y,
-    )
+/// `rect` with its edges on the phone's pixels, `grid` of them to a unit, so
+/// that smoothed edges fall on pixel boundaries. On a phone's own pixels the
+/// layout has put it there already, and this only takes out float noise.
+fn snap(rect: Rect, grid: u8) -> Rect {
+    let grid = f32::from(grid);
+    let on = |v: f32| (v * grid).round() / grid;
+    let (x, y) = (on(rect.x), on(rect.y));
+    Rect::new(x, y, on(rect.x + rect.w) - x, on(rect.y + rect.h) - y)
 }
 
-/// Share of the pixel at (px, py) that lies inside `rect` with rounded corners.
-fn coverage(rect: Rect, radius: f32, px: i32, py: i32) -> f32 {
+/// The middles of the phone's pixels inside Surface's pixel `at`.
+fn phone_pixels(at: i32, grid: u8) -> impl Iterator<Item = f32> {
+    (0..grid).map(move |part| at as f32 + (f32::from(part) + 0.5) / f32::from(grid))
+}
+
+/// How far inside its rounded corner a phone cuts a picture, in the phone's
+/// pixels. Measured against iOS 26.5 on round pictures, where this left the
+/// fewest pixels off; a coloured box or a border is cut on the line.
+const PICTURE_CORNER: f32 = 0.15;
+
+/// How far the point (x, y) is outside `rect` with rounded corners, negative
+/// when it is inside, and whether the nearest edge there is a round one.
+fn outside(rect: Rect, radius: f32, x: f32, y: f32) -> (f32, bool) {
+    let (half_w, half_h) = (rect.w * 0.5, rect.h * 0.5);
+    let r = radius.clamp(0.0, half_w.min(half_h));
+    let qx = (x - rect.x - half_w).abs() - (half_w - r);
+    let qy = (y - rect.y - half_h).abs() - (half_h - r);
+    let far = qx.max(0.0).hypot(qy.max(0.0)) + qx.max(qy).min(0.0) - r;
+    (far, qx > 0.0 && qy > 0.0)
+}
+
+/// Share of the phone pixel with its middle at (x, y) that lies inside `rect`
+/// with rounded corners. `corner` moves a round edge that many phone pixels in.
+fn sample(rect: Rect, radius: f32, (x, y): (f32, f32), grid: u8, corner: f32) -> f32 {
     if rect.w <= 0.0 || rect.h <= 0.0 {
         return 0.0;
     }
-    let (half_w, half_h) = (rect.w * 0.5, rect.h * 0.5);
-    let r = radius.clamp(0.0, half_w.min(half_h));
-    let qx = (px as f32 + 0.5 - rect.x - half_w).abs() - (half_w - r);
-    let qy = (py as f32 + 0.5 - rect.y - half_h).abs() - (half_h - r);
-    let outside = qx.max(0.0).hypot(qy.max(0.0)) + qx.max(qy).min(0.0) - r;
-    (0.5 - outside).clamp(0.0, 1.0)
+    let (far, round) = outside(rect, radius, x, y);
+    let moved = if round { corner } else { 0.0 };
+    (0.5 - far * f32::from(grid) - moved).clamp(0.0, 1.0)
 }
 
-fn fill_round(draw: &mut dyn Draw, rect: Rect, radius: f32, color: Color, clip: Rect) {
-    if radius <= 0.0 {
-        draw.fill_rect(rect.x, rect.y, rect.w, rect.h, color, Some(clip));
+/// Share of the pixel at (px, py) that lies inside `rect` with rounded
+/// corners: the mean over the phone's pixels in it, each smoothed at its edge.
+fn coverage(rect: Rect, radius: f32, (px, py): (i32, i32), grid: u8, corner: f32) -> f32 {
+    if rect.w <= 0.0 || rect.h <= 0.0 {
+        return 0.0;
+    }
+    // A pixel whose middle is a whole pixel from the edge is all in or all out.
+    let (far, _) = outside(rect, radius, px as f32 + 0.5, py as f32 + 0.5);
+    if far.abs() >= 1.0 {
+        return if far < 0.0 { 1.0 } else { 0.0 };
+    }
+    let mut sum = 0.0;
+    for y in phone_pixels(py, grid) {
+        for x in phone_pixels(px, grid) {
+            sum += sample(rect, radius, (x, y), grid, corner);
+        }
+    }
+    sum / f32::from(grid).powi(2)
+}
+
+/// A box's background and its border, `(width, colour)`, drawn just inside
+/// `rect`. Either may be missing.
+fn paint_box(
+    draw: &mut dyn Draw,
+    rect: Rect,
+    radius: f32,
+    (fill, border): (Option<Color>, Option<(f32, Color)>),
+    clip: Rect,
+    grid: u8,
+) {
+    if fill.is_none() && border.is_none() {
         return;
     }
-    let rect = snap(rect);
+    let placed = snap(rect, grid);
+    let whole = |rect: Rect| {
+        [rect.x, rect.y, rect.w, rect.h]
+            .iter()
+            .all(|v| v.fract() == 0.0)
+    };
+    if let (Some(fill), None, true) = (fill, border, radius <= 0.0) {
+        // A plain box on whole pixels needs no smoothing. Off the phone's
+        // pixels, Surface's own grid colours every pixel the box touches.
+        if grid == 1 || whole(placed) {
+            let rect = if grid == 1 { rect } else { placed };
+            draw.fill_rect(rect.x, rect.y, rect.w, rect.h, fill, Some(clip));
+            return;
+        }
+    }
+    let rect = placed;
+    // A phone draws a border a whole number of its pixels thick.
+    let inner = border.map(|(width, _)| {
+        let width = if grid == 1 {
+            width
+        } else {
+            on_grid(width, grid)
+        };
+        let inner = Rect::new(
+            rect.x + width,
+            rect.y + width,
+            rect.w - 2.0 * width,
+            rect.h - 2.0 * width,
+        );
+        (inner, radius - width)
+    });
     shade(draw, rect, clip, |px, py| {
-        color.scale_alpha(coverage(rect, radius, px, py))
+        let at = (px, py);
+        let outer = coverage(rect, radius, at, grid, 0.0);
+        match (fill, border.zip(inner)) {
+            (Some(fill), None) => fill.scale_alpha(outer),
+            (None, Some(((_, line), (inner, inner_radius)))) => {
+                line.scale_alpha(outer - coverage(inner, inner_radius, at, grid, 0.0))
+            }
+            (Some(fill), Some(((_, line), (inner, inner_radius)))) => {
+                if coverage(inner, inner_radius, at, grid, 0.0) >= 1.0 {
+                    return fill;
+                }
+                // The phone lays the border over the background on each of its
+                // own pixels. Mixing them after averaging would darken the edge.
+                let (mut kept, mut sum) = (0.0, [0.0f32; 3]);
+                for y in phone_pixels(py, grid) {
+                    for x in phone_pixels(px, grid) {
+                        let out = sample(rect, radius, (x, y), grid, 0.0);
+                        let within = sample(inner, inner_radius, (x, y), grid, 0.0);
+                        let over = f32::from(line.a) / 255.0 * (out - within);
+                        let under = f32::from(fill.a) / 255.0 * out * (1.0 - over);
+                        kept += (1.0 - over) * (1.0 - f32::from(fill.a) / 255.0 * out);
+                        let parts = [(line.r, fill.r), (line.g, fill.g), (line.b, fill.b)];
+                        for (sum, (line, fill)) in sum.iter_mut().zip(parts) {
+                            *sum += f32::from(line) * over + f32::from(fill) * under;
+                        }
+                    }
+                }
+                let count = f32::from(grid).powi(2);
+                let seen = 1.0 - kept / count;
+                if seen <= 0.0 {
+                    return Color::rgba(0, 0, 0, 0);
+                }
+                let part = |sum: f32| (sum / (count * seen)).round().clamp(0.0, 255.0) as u8;
+                let alpha = (seen * 255.0).round() as u8;
+                Color::rgba(part(sum[0]), part(sum[1]), part(sum[2]), alpha)
+            }
+            (None, None) => Color::rgba(0, 0, 0, 0),
+        }
     });
 }
 
-/// A border `width` thick, drawn just inside `rect`.
-fn ring(draw: &mut dyn Draw, rect: Rect, radius: f32, width: f32, color: Color, clip: Rect) {
-    let outer = snap(rect);
-    let inner = Rect::new(
-        outer.x + width,
-        outer.y + width,
-        outer.w - 2.0 * width,
-        outer.h - 2.0 * width,
-    );
-    shade(draw, outer, clip, |px, py| {
-        color.scale_alpha(coverage(outer, radius, px, py) - coverage(inner, radius - width, px, py))
-    });
+/// The picture pixels one screen pixel takes its colour from along one
+/// direction, and the share each has. A phone takes each of its pixels from
+/// between the two picture pixels around it, and a screen pixel is the mean
+/// of the phone's, so it has at most two for each phone pixel.
+#[derive(Clone, Copy, Default)]
+struct Taps {
+    at: [u32; 8],
+    share: [f32; 8],
+    count: usize,
+}
+
+/// The taps of each screen pixel from `first` on. Screen pixel `x` shows the
+/// picture at `from + (x - start) * step`, and the picture is `limit` long.
+fn taps(
+    first: i32,
+    count: usize,
+    (start, from, step): (f32, f32, f32),
+    limit: u32,
+    grid: u8,
+) -> Vec<Taps> {
+    let mut all = vec![Taps::default(); count];
+    for (pixel, taps) in (first..).zip(all.iter_mut()) {
+        for x in phone_pixels(pixel, grid) {
+            let place = from + (x - start) * step - 0.5;
+            let near = place.floor();
+            for (at, share) in [(near, 1.0 - (place - near)), (near + 1.0, place - near)] {
+                let at = (at.max(0.0) as u32).min(limit - 1);
+                let share = share / f32::from(grid);
+                match taps.at[..taps.count].iter().position(|&had| had == at) {
+                    Some(had) => taps.share[had] += share,
+                    None => {
+                        taps.at[taps.count] = at;
+                        taps.share[taps.count] = share;
+                        taps.count += 1;
+                    }
+                }
+            }
+        }
+    }
+    all
 }
 
 /// Scales the picture until it covers `rect`, then shows its middle.
@@ -1029,11 +1200,11 @@ fn paint_picture(
     draw: &mut dyn Draw,
     picture: &Frame,
     rect: Rect,
-    radius: f32,
-    opacity: f32,
+    (radius, opacity): (f32, f32),
     clip: Rect,
+    grid: u8,
 ) {
-    let rect = snap(rect);
+    let rect = snap(rect, grid);
     let (pw, ph) = (picture.width as f32, picture.height as f32);
     if pw < 1.0 || ph < 1.0 || rect.w < 1.0 || rect.h < 1.0 {
         return;
@@ -1042,10 +1213,48 @@ fn paint_picture(
     let step = (pw / rect.w).min(ph / rect.h);
     let left = (pw - rect.w * step) * 0.5;
     let top = (ph - rect.h * step) * 0.5;
+    if grid == 1 {
+        shade(draw, rect, clip, |px, py| {
+            let sx = left + (px as f32 - rect.x) * step;
+            let sy = top + (py as f32 - rect.y) * step;
+            average(picture, sx, sy, step)
+                .scale_alpha(opacity * coverage(rect, radius, (px, py), grid, 0.0))
+        });
+        return;
+    }
+    let seen = rect.intersect(clip);
+    let (x0, y0) = (seen.x.floor() as i32, seen.y.floor() as i32);
+    let wide = ((seen.x + seen.w).ceil() as i32 - x0).max(0) as usize;
+    let tall = ((seen.y + seen.h).ceil() as i32 - y0).max(0) as usize;
+    let across = taps(x0, wide, (rect.x, left, step), picture.width, grid);
+    let down = taps(y0, tall, (rect.y, top, step), picture.height, grid);
     shade(draw, rect, clip, |px, py| {
-        let sx = left + (px as f32 - rect.x) * step;
-        let sy = top + (py as f32 - rect.y) * step;
-        average(picture, sx, sy, step).scale_alpha(opacity * coverage(rect, radius, px, py))
+        let (across, down) = (&across[(px - x0) as usize], &down[(py - y0) as usize]);
+        // Weight colour by opacity, so see-through pixels do not darken an edge.
+        let mut sum = [0.0f32; 4];
+        for (&row, &row_share) in down.at[..down.count].iter().zip(&down.share) {
+            let row = row as usize * picture.width as usize;
+            for (&column, &share) in across.at[..across.count].iter().zip(&across.share) {
+                let i = (row + column as usize) * 4;
+                let alpha = f32::from(picture.pixels[i + 3]) * row_share * share;
+                sum[0] += f32::from(picture.pixels[i]) * alpha;
+                sum[1] += f32::from(picture.pixels[i + 1]) * alpha;
+                sum[2] += f32::from(picture.pixels[i + 2]) * alpha;
+                sum[3] += alpha;
+            }
+        }
+        if sum[3] <= 0.0 {
+            return Color::rgba(0, 0, 0, 0);
+        }
+        let part = |of: f32| (of / sum[3]).round().clamp(0.0, 255.0) as u8;
+        let cover = opacity * coverage(rect, radius, (px, py), grid, PICTURE_CORNER);
+        Color::rgba(
+            part(sum[0]),
+            part(sum[1]),
+            part(sum[2]),
+            sum[3].round() as u8,
+        )
+        .scale_alpha(cover)
     });
 }
 

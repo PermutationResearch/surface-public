@@ -88,7 +88,15 @@ Surface draws text in its own typeface, Inter, and the same on every computer. A
 
 Only a Mac can do this. Apple's typeface may not be shipped, so on Windows and Linux the same app stays in Inter. `font` in a session's `screen` says which one a screen got, and the page shows what the server drew. A React Native screen opened as `ios` asks for it by itself.
 
-Text drawn this way was graded against iOS 26.5 in Xcode's Simulator, on a screen of 25 texts. No pixel was off, black text was identical, and the largest difference was 3 of 255, in an emoji. Emoji at other sizes can sit a phone pixel off, and whole screens have not been graded against iOS yet. [The React Native notes](rn-host/README.md#grade-apples-text) say how it was measured and what is still open.
+Text drawn this way was graded against iOS 26.5 in Xcode's Simulator, on a screen of 25 texts. No pixel was off, black text was identical, and the largest difference was 3 of 255, in an emoji. Emoji at other sizes can sit a phone pixel off. [The React Native notes](rn-host/README.md#grade-apples-text) say how it was measured and what is still open.
+
+## Boxes and pictures on an iPhone's pixels
+
+An iPhone has 3 pixels to a unit, and it puts every box, border and picture on them. An app whose JSON has `"pixels": 3` is drawn the same way: each box goes on the phone's pixels where React Native's layout puts it, a border is a whole number of those pixels thick, a picture is scaled as the phone scales it, and the result is averaged down to Surface's one pixel a unit. `pixels` is a whole number from 1 to 4. Without it Surface draws on its own pixels. This works on every computer, and a React Native screen opened as `ios` asks for 3 by itself.
+
+Two whole screens were graded this way against iOS 26.5 in Xcode's Simulator, where React Native drew them in Expo Go. Of 329,160 pixels, 10 are off on a photo feed and 79 on a screen of boxes, borders and pictures. A pixel is off when a colour channel is more than 12 of 255 away. No real iPhone has been compared. [The React Native notes](rn-host/README.md#grade-a-whole-screen-against-ios) list the rules this found and what is still open.
+
+Two of those rules hold for every app, with or without `pixels`. What sticks out of a view now shows, unless the view is a scroll view or has `"overflow": "hidden"`; it still cannot be touched there. And a border takes room inside its box, as padding does.
 
 ## Connect an agent
 

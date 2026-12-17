@@ -600,3 +600,221 @@ fn with_both_sizes_the_one_along_the_parent_stays_and_the_ratio_sets_the_other()
         "height from the ratio in a row",
     );
 }
+
+/// A screen drawn on a phone's pixels, `pixels` of them to a unit, on white.
+fn open_on(pixels: Option<u8>, children: Value) -> Session {
+    let body = json!({"type": "View", "children": children,
+        "style": {"flex": 1, "backgroundColor": "#ffffff"}});
+    let mut app = json!({"name": "T", "entry": "home", "screens": {"home": {"body": body}}});
+    if let Some(pixels) = pixels {
+        app["pixels"] = json!(pixels);
+    }
+    open_app(app).expect("screen opens")
+}
+
+fn painted(session: &Session, x: i32, y: i32) -> surface_core::Color {
+    surface_core::paint(&session.surface, 1.0)
+        .pixel(x, y)
+        .unwrap()
+}
+
+fn near(actual: f32, expected: f32, what: &str) {
+    assert!(
+        (actual - expected).abs() < 0.01,
+        "{what}: got {actual}, expected {expected}"
+    );
+}
+
+#[test]
+fn a_phones_pixels_must_be_a_count_surface_can_draw() {
+    for pixels in [0, 5] {
+        let mut app = one_label(None);
+        app["pixels"] = json!(pixels);
+        let refused = open_app(app).err().expect("refused");
+        assert!(refused.contains("pixels"), "{refused}");
+    }
+    let mut app = one_label(None);
+    app["pixels"] = json!(3);
+    assert!(open_app(app).is_ok());
+}
+
+#[test]
+fn boxes_sit_on_the_phones_pixels_where_react_native_puts_them() {
+    // Measured on an iPhone with 3 pixels to a unit: React Native moves a
+    // box's place in its parent to the nearest pixel, a half going up, and
+    // makes it as wide as lies between its two edges once both are on a pixel.
+    let row = json!([{"type": "View", "children": [
+            view("a", json!({"width": 44, "height": 44})),
+            view("b", json!({"width": 50.5, "height": 44})),
+            view("c", json!({"width": 71, "height": 29})),
+        ],
+        "style": {"flexDirection": "row", "alignItems": "center", "gap": 9.5,
+            "marginHorizontal": 12.4, "marginTop": 34.9}}]);
+    let phone = open_on(Some(3), row.clone());
+    near(frame(&phone, "a").x, 37.0 / 3.0, "first box, left");
+    near(frame(&phone, "a").w, 132.0 / 3.0, "first box, width");
+    near(frame(&phone, "b").x, 198.0 / 3.0, "second box, left");
+    near(frame(&phone, "b").w, 151.0 / 3.0, "second box, width");
+    near(frame(&phone, "c").y, 128.0 / 3.0, "low box, top");
+    near(frame(&phone, "c").h, 87.0 / 3.0, "low box, height");
+
+    let plain = open_on(None, row);
+    near(frame(&plain, "b").x, 65.9, "second box, left, as laid out");
+    near(frame(&plain, "c").y, 42.4, "low box, top, as laid out");
+}
+
+#[test]
+fn a_border_takes_room_in_its_box() {
+    // Measured on an iPhone: of four boxes sharing a row, the one with a
+    // border 2 thick is 4 wider, because a box is never narrower than its border.
+    let share = |id: &str, more: Value| {
+        let mut style = json!({"flex": 1});
+        style
+            .as_object_mut()
+            .unwrap()
+            .extend(more.as_object().unwrap().clone());
+        view(id, style)
+    };
+    let s = open_on(
+        None,
+        json!([{"type": "View", "children": [
+            share("a", json!({})),
+            share("b", json!({})),
+            share("c", json!({})),
+            share("d", json!({"borderWidth": 2, "borderColor": "#111111"})),
+        ],
+        "style": {"flexDirection": "row", "gap": 7, "marginHorizontal": 11, "height": 61}}]),
+    );
+    near(frame(&s, "a").w, 85.75, "plain box");
+    near(frame(&s, "d").w, 89.75, "bordered box");
+
+    let label = open_on(
+        None,
+        json!([{"type": "Text", "testID": "t", "text": "Lago",
+        "style": {"borderWidth": 6, "borderColor": "#111111", "color": "#ff0000",
+            "fontSize": 13, "alignSelf": "flex-start"}}]),
+    );
+    let left = red_ink(&label).iter().map(|p| p.0).fold(f32::MAX, f32::min);
+    assert!(left >= 6.0, "the words start at {left}, inside the border");
+    let words = surface_core::font::one_line_width("Lago", 13.0);
+    assert!(
+        frame(&label, "t").w >= words + 12.0,
+        "the box holds its border and its words"
+    );
+}
+
+#[test]
+fn what_sticks_out_of_a_view_shows_unless_the_view_cuts_or_scrolls() {
+    let tall = json!([view(
+        "tall",
+        json!({"height": 60, "backgroundColor": "#ff0000"})
+    )]);
+    let holder = |kind: &str| {
+        json!([{"type": kind, "children": tall.clone(),
+        "style": {"height": 20, "flexGrow": 0}}])
+    };
+    let view = open_on(None, holder("View"));
+    assert!(
+        red_ink(&view).iter().any(|p| p.1 >= 40.0),
+        "the box shows below its holder"
+    );
+    let scroll = open_on(None, holder("ScrollView"));
+    assert!(
+        !red_ink(&scroll).is_empty(),
+        "the box shows inside the scroll view"
+    );
+    assert!(
+        red_ink(&scroll).iter().all(|p| p.1 < 20.0),
+        "and nowhere below it"
+    );
+
+    let mut cutting = holder("View");
+    cutting[0]["style"]["overflow"] = json!("hidden");
+    let cut = open_on(None, cutting);
+    assert!(
+        !red_ink(&cut).is_empty(),
+        "the box shows inside a view that cuts"
+    );
+    assert!(
+        red_ink(&cut).iter().all(|p| p.1 < 20.0),
+        "and nowhere below it"
+    );
+
+    let mut wrong = holder("View");
+    wrong[0]["style"]["overflow"] = json!("sideways");
+    let app = json!({"name": "T", "entry": "home", "screens": {"home": {"body": wrong[0]}}});
+    assert!(open_app(app).err().expect("refused").contains("overflow"));
+}
+
+#[test]
+fn a_third_of_a_unit_is_one_of_the_phones_pixels() {
+    let line = json!([view(
+        "line",
+        json!({"height": 0.3333, "backgroundColor": "#000000"})
+    )]);
+    // One of the three phone pixels in Surface's pixel is black.
+    let phone = painted(&open_on(Some(3), line.clone()), 5, 0);
+    assert!((168..=172).contains(&phone.r), "a third black: {phone:?}");
+    // Surface's own pixels colour every pixel the line touches.
+    assert_eq!(painted(&open_on(None, line), 5, 0).r, 0);
+}
+
+#[test]
+fn a_border_is_a_whole_number_of_the_phones_pixels_thick() {
+    // Measured on an iPhone: a border 1.5 thick is 5 of its 3 pixels to a
+    // unit, not 4.5, so the second pixel is two parts border and one part box.
+    let boxed = json!([view(
+        "box",
+        json!({"width": 30, "height": 30, "borderWidth": 1.5,
+        "borderColor": "#000000", "backgroundColor": "#ffffff"})
+    )]);
+    let phone = open_on(Some(3), boxed.clone());
+    assert_eq!(painted(&phone, 0, 15).r, 0);
+    let second = painted(&phone, 1, 15).r;
+    assert!((83..=87).contains(&second), "two thirds border: {second}");
+    assert_eq!(painted(&phone, 2, 15).r, 255);
+    let plain = painted(&open_on(None, boxed), 1, 15).r;
+    assert!(
+        (125..=130).contains(&plain),
+        "half border as laid out: {plain}"
+    );
+}
+
+#[test]
+fn a_border_over_a_background_keeps_a_clean_edge_between_the_phones_pixels() {
+    // The box starts one phone pixel in, so Surface's first pixel is a third
+    // screen and two thirds border. The dark background under the border
+    // must not show through it there.
+    let boxed = json!([view(
+        "box",
+        json!({"width": 30, "height": 30, "marginLeft": 0.3333,
+        "borderWidth": 3, "borderColor": "#ffff00", "backgroundColor": "#000000"})
+    )]);
+    let edge = painted(&open_on(Some(3), boxed), 0, 15);
+    assert!(edge.r >= 250 && edge.g >= 250, "yellow on white: {edge:?}");
+    assert!((83..=87).contains(&edge.b), "two thirds yellow: {edge:?}");
+}
+
+#[test]
+fn a_picture_is_taken_from_between_its_pixels_as_a_phone_takes_it() {
+    // A picture of one black and one white pixel, shown 6 wide. A phone with
+    // 3 pixels to a unit fades from the middle of one to the middle of the
+    // other; Surface's own pixels switch from black to white half way.
+    let picture = json!([{"type": "Image", "testID": "p", "src": "none",
+        "style": {"width": 6, "height": 3}}]);
+    let shown = |pixels: Option<u8>| {
+        let mut session = open_on(pixels, picture.clone());
+        let mut two = surface_core::Frame::new(2, 1, surface_core::Color::rgb(0, 0, 0));
+        two.pixels[4..8].copy_from_slice(&[255, 255, 255, 255]);
+        let node = session.surface.nodes.iter_mut().find(|n| n.test_id == "p");
+        node.expect("the picture").image = Some(std::sync::Arc::new(two));
+        [2, 3].map(|x| painted(&session, x, 1).r)
+    };
+    let [third, fourth] = shown(Some(3));
+    assert!((83..=87).contains(&third), "a third of the way: {third}");
+    assert!(
+        (168..=172).contains(&fourth),
+        "two thirds of the way: {fourth}"
+    );
+    assert_eq!(shown(None), [0, 255]);
+}

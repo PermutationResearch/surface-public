@@ -50,3 +50,11 @@ test("an iPhone's screen asks for an iPhone's typeface, and no other does", asyn
   assert.equal(await font("android"), undefined);
   assert.equal(await font(), undefined);
 });
+
+test("an iPhone's screen asks to be drawn on an iPhone's pixels, and no other does", async () => {
+  const pixels = async (os) =>
+    new Session(...(await loadScreen(path("fixtures/PictureSizes.jsx"), { os }))).spec().app.pixels;
+  assert.equal(await pixels("ios"), 3);
+  assert.equal(await pixels("android"), undefined);
+  assert.equal(await pixels(), undefined);
+});

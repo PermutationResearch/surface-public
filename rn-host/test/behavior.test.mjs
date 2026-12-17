@@ -93,6 +93,7 @@ test("corner, border and text styles reach Surface instead of being dropped", as
     [ring.style.borderRadius, ring.style.borderWidth, ring.style.borderColor],
     [30, 2, "#d6249f"],
   );
+  assert.equal(ring.style.overflow, "hidden");
   assert.deepEqual([name.style.fontWeight, name.style.textAlign], ["600", "center"]);
 });
 
