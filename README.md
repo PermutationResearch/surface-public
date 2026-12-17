@@ -30,7 +30,7 @@ The same page shows real phones next to the simulators: [Home](http://127.0.0.1:
 
 ```bash
 surface phone list
-surface phone start Pixel_A --slim
+surface phone start Pixel_A --small --slim
 surface phone slim Pixel_A --keep maps,messages
 surface phone unslim Pixel_A
 surface phone stop Pixel_A
@@ -39,6 +39,8 @@ surface phone stop Pixel_A
 Surface puts a small helper in `/data/local/tmp` on the phone, which reads the screen in about 30 ms. Android's own `uiautomator dump` takes two seconds, and is used when the helper cannot run. Android lets one program at a time read the screen, so other test tools can do it a minute after Surface last did. The helper's source is in `crates/surface-android/helper`, and `build.sh` there builds it again after a change.
 
 A phone needs about 3 GB of free memory, and a new one about 4 GB the first time. Surface refuses to start one that does not fit. `--force` starts it anyway.
+
+`--small`, or **Small phone** on the page, gives the phone 1.5 GB of memory instead of 2.5 GB, which takes about 0.9 GB less of the computer's. It suits one or two apps at a time, best with slim mode. A small phone keeps no saved state, which frees about 2.5 GB of disk, so every start takes about 20 seconds instead of a few. It keeps its apps and data whichever way it starts. Android 14 gets slow and ends apps with less memory than that, so Surface offers nothing smaller.
 
 Slim mode switches off up to 26 Google apps such as YouTube, Gmail and the assistant, which leaves more of the phone's memory for the app you test. An app that another installed app says it uses stays on. One that somebody opens is switched on again. Undo switches on exactly what slim mode switched off, also after a crash, because the list is kept on the phone.
 

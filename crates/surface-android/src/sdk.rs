@@ -14,6 +14,11 @@ use crate::host::{self, Memory};
 pub const ROOM_MB: u64 = 3000;
 /// The first start has no saved state to come back from, and takes more.
 const FIRST_ROOM_MB: u64 = 4000;
+/// The memory of a small phone. Android 14 with Google's services ends apps and
+/// gets slow with much less.
+const SMALL_MB: u64 = 1536;
+/// What a small phone takes, measured as about 900 MB less.
+pub const SMALL_ROOM_MB: u64 = 2100;
 
 #[derive(Clone, Debug)]
 pub struct Sdk {
@@ -27,6 +32,8 @@ pub struct How {
     pub force: bool,
     /// Without its saved state, which may be broken.
     pub fresh: bool,
+    /// With less memory and no saved state, for a computer that has little.
+    pub small: bool,
 }
 
 /// A folder as Surface sees it, and as the emulator does. They differ only for
@@ -116,30 +123,18 @@ impl Sdk {
         }
         let is_new = !self.phones()?.iter().any(|known| known == name);
         if let Some(memory) = self.memory().filter(|_| !how.force) {
-            has_room(memory, if is_new { FIRST_ROOM_MB } else { ROOM_MB })?;
+            has_room(memory, is_new, how.small)?;
         }
         if is_new {
             self.create(name)?;
+        } else if how.small {
+            // It starts without its saved state, which is as large as a phone's
+            // memory and of no use after this start.
+            if let Ok(home) = self.home() {
+                let _ = fs::remove_dir_all(saved_state(&home.here, name));
+            }
         }
-        let mut args: Vec<String> = [
-            "-avd",
-            name,
-            "-no-audio",
-            "-no-boot-anim",
-            "-netdelay",
-            "none",
-            "-netspeed",
-            "full",
-        ]
-        .map(String::from)
-        .into();
-        if !how.window {
-            args.push("-no-window".into());
-        }
-        if how.fresh {
-            args.push("-no-snapshot-load".into());
-        }
-        run(&self.emulator()?, &args, output)
+        run(&self.emulator()?, &args(name, how), output)
     }
 
     fn create(&self, name: &str) -> Result<(), String> {
@@ -217,17 +212,83 @@ fn is_name(name: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || b"_.-".contains(&byte))
 }
 
-fn has_room(memory: Memory, needs_mb: u64) -> Result<(), String> {
-    if memory.free_mb >= needs_mb {
+fn args(name: &str, how: How) -> Vec<String> {
+    let mut args: Vec<String> = [
+        "-avd",
+        name,
+        "-no-audio",
+        "-no-boot-anim",
+        "-netdelay",
+        "none",
+        "-netspeed",
+        "full",
+    ]
+    .map(String::from)
+    .into();
+    if !how.window {
+        args.push("-no-window".into());
+    }
+    if how.fresh {
+        args.push("-no-snapshot-load".into());
+    }
+    if how.small {
+        // The emulator raises a smaller `-memory` to 2560, so the program inside
+        // it is told, which takes all that follows -qemu. The emulator then cannot
+        // load the state it saves, and hangs trying, so it keeps none, and no
+        // file as large as its memory to save it in.
+        let memory = SMALL_MB.to_string();
+        let more = [
+            "-no-snapshot",
+            "-feature",
+            "-QuickbootFileBacked",
+            "-qemu",
+            "-m",
+            &memory,
+        ];
+        args.extend(more.map(String::from));
+    }
+    args
+}
+
+fn saved_state(home: &Path, name: &str) -> PathBuf {
+    home.join(format!("{name}.avd"))
+        .join("snapshots")
+        .join("default_boot")
+}
+
+fn room(is_new: bool, small: bool) -> u64 {
+    let room = if is_new { FIRST_ROOM_MB } else { ROOM_MB };
+    if small {
+        room - (ROOM_MB - SMALL_ROOM_MB)
+    } else {
+        room
+    }
+}
+
+fn has_room(memory: Memory, is_new: bool, small: bool) -> Result<(), String> {
+    let needs = room(is_new, small);
+    if memory.free_mb >= needs {
         return Ok(());
     }
     let gb = |mb: u64| mb as f64 / 1024.0;
-    Err(format!(
-        "this computer has {:.1} GB of memory free and {} needs about {:.1} GB. Close something, or restart a phone that has been on for long, as it keeps what it once used",
+    let what = match (is_new, small) {
+        (true, true) => "a new small phone",
+        (true, false) => "a new phone",
+        (false, true) => "a small phone",
+        (false, false) => "a phone",
+    };
+    let mut why = format!(
+        "this computer has {:.1} GB of memory free and {what} needs about {:.1} GB. Close something, or restart a phone that has been on for long, as it keeps what it once used",
         gb(memory.free_mb),
-        if needs_mb > ROOM_MB { "a new phone" } else { "a phone" },
-        gb(needs_mb)
-    ))
+        gb(needs)
+    );
+    if !small && memory.free_mb >= room(is_new, true) {
+        why += &format!(
+            ". A small phone fits, as it needs about {:.1} GB",
+            gb(room(is_new, true))
+        );
+    }
+    Err(why)
 }
 
 /// The newest Android with this processor, as `android-34` and `google_apis`.
@@ -306,9 +367,38 @@ mod tests {
             free_mb,
             total_mb: 16000,
         };
-        assert!(has_room(memory(ROOM_MB), ROOM_MB).is_ok());
-        let why = has_room(memory(2048), FIRST_ROOM_MB).unwrap_err();
+        assert!(has_room(memory(ROOM_MB), false, false).is_ok());
+        let why = has_room(memory(2048), true, false).unwrap_err();
         assert!(why.contains("2.0 GB of memory free"), "{why}");
+        assert!(!why.contains("small"), "{why}");
+        let why = has_room(memory(2560), false, false).unwrap_err();
+        assert!(
+            why.ends_with("A small phone fits, as it needs about 2.1 GB"),
+            "{why}"
+        );
+        assert!(has_room(memory(2560), false, true).is_ok());
+        let why = has_room(memory(2560), true, true).unwrap_err();
+        assert!(
+            why.contains("a new small phone needs about 3.0 GB"),
+            "{why}"
+        );
+    }
+
+    #[test]
+    fn a_small_phone_is_told_its_memory_last() {
+        let how = How {
+            small: true,
+            fresh: true,
+            ..How::default()
+        };
+        let args = args("A", how);
+        let inner = args.iter().position(|arg| arg == "-qemu").unwrap();
+        assert_eq!(args[inner..], ["-qemu", "-m", "1536"]);
+        assert!(args[..inner].contains(&"-no-snapshot".to_string()));
+        assert!(args[..inner].contains(&"-QuickbootFileBacked".to_string()));
+        assert!(saved_state(Path::new("avd"), "A").ends_with("A.avd/snapshots/default_boot"));
+        assert!(args[..inner].contains(&"-no-snapshot-load".to_string()));
+        assert!(!self::args("A", How::default()).contains(&"-qemu".to_string()));
     }
 
     #[test]

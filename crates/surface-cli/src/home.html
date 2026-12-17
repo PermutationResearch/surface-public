@@ -246,6 +246,7 @@
   <div id="computer-list"></div>
   <label>New phone<input id="computer-name" type="text" autocomplete="off" pattern="[A-Za-z0-9_][A-Za-z0-9_.\-]*" placeholder="Pixel_B"></label>
   <label class="check"><input type="checkbox" id="computer-slim">Start in slim mode</label>
+  <label class="check"><input type="checkbox" id="computer-small">Small phone: 1.5 GB of memory instead of 2.5 GB, and a slower start</label>
   <p id="computer-problem" role="alert" hidden></p>
   <div class="pair"><button class="button" value="cancel" formnovalidate>Close</button><button class="button main" id="computer-make" type="button">Make and start</button></div>
 </form></dialog>
@@ -1362,7 +1363,7 @@ async function drawComputer() {
     $("computer-memory").textContent = error.message;
     return $("computer-list").replaceChildren();
   }
-  $("computer-memory").textContent = got.free_mb == null ? "" : `${gb(got.free_mb)} of ${gb(got.total_mb)} memory free. A phone needs about ${gb(got.needs_mb)}.`;
+  $("computer-memory").textContent = got.free_mb == null ? "" : `${gb(got.free_mb)} of ${gb(got.total_mb)} memory free. A phone needs about ${gb(got.needs_mb)}, a small one ${gb(got.small_needs_mb)}.`;
   const words = { on: "On", starting: "Starting" };
   $("computer-list").replaceChildren(...got.phones.map((phone) => h("div", { className: "choice" },
     h("span", { className: "grow" }, h("b", { className: "cut", textContent: phone.name.replaceAll("_", " ") }), phone.problem && h("small", { textContent: phone.problem })),
@@ -1375,7 +1376,7 @@ function showProblem(text) {
 async function startPhone(name) {
   showProblem("");
   try {
-    await api("/phones", { name, slim: $("computer-slim").checked });
+    await api("/phones", { name, slim: $("computer-slim").checked, small: $("computer-small").checked });
     $("computer-name").value = "";
   } catch (error) {
     return showProblem(error.message);

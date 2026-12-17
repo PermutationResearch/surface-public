@@ -1199,7 +1199,7 @@ impl Phones {
             .collect();
         let memory = sdk.memory();
         Ok(json!({
-            "phones": phones, "needs_mb": sdk::ROOM_MB,
+            "phones": phones, "needs_mb": sdk::ROOM_MB, "small_needs_mb": sdk::SMALL_ROOM_MB,
             "free_mb": memory.map(|memory| memory.free_mb), "total_mb": memory.map(|memory| memory.total_mb),
         }))
     }
@@ -1230,6 +1230,7 @@ impl Phones {
             window: is("window"),
             force: is("force"),
             fresh: false,
+            small: is("small"),
         };
         let program =
             Sdk::find(self.adb.program())?.start(name, how, self.output(name).as_deref())?;
