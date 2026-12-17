@@ -329,9 +329,18 @@ impl Phone {
                 fresh,
             };
         }
+        if !fresh {
+            self.write_out(PROBE);
+        }
         // An error here shows as the phone not closing in time.
         let _ = self.adb.console(&self.serial, "kill", PROBE);
         Ok(())
+    }
+
+    /// A phone that keeps no saved state closes like one that lost power, and
+    /// what it wrote in its last seconds is gone unless it is written out first.
+    fn write_out(&self, limit: Duration) {
+        let _ = self.adb.shell(&self.serial, "sync", limit);
     }
 
     /// Turn the phone off. It keeps its apps and data.
@@ -340,6 +349,7 @@ impl Phone {
             return Err("Surface can only turn off an emulated phone".into());
         }
         self.check_on()?;
+        self.write_out(QUICK);
         self.adb.console(&self.serial, "kill", QUICK).map(|_| ())
     }
 
