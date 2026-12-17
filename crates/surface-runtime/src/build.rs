@@ -19,6 +19,8 @@ struct Ctx<'a> {
     fields: &'a BTreeMap<String, String>,
     param: &'a str,
     item: Option<&'a Value>,
+    /// The app's own room around the words of a `Text`, when it sets one.
+    text_inset: Option<f32>,
 }
 
 pub fn build(
@@ -40,6 +42,7 @@ pub fn build(
         fields,
         param,
         item: None,
+        text_inset: app.text_inset,
     };
     if let Some(chrome) = &spec.chrome {
         add_chrome(&mut surface, 0, chrome, screen);
@@ -164,6 +167,9 @@ fn build_one(
         Mapped::Text => {
             let mut node = Node::new(Widget::Text(text.clone()));
             node.style.color = INK;
+            if let Some(inset) = ctx.text_inset {
+                node.style.text_inset = inset;
+            }
             node
         }
         Mapped::Button => {
