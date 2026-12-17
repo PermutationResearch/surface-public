@@ -138,3 +138,44 @@ cp target/wasm32-unknown-unknown/release/surface_wasm.wasm crates/surface-cli/pa
 node scripts/wasm-parity.mjs
 cargo build --locked --release -p surface-cli
 ```
+
+Yes, that is a hosted model.
+
+### What you would be offering
+
+- Users (or their agents) supply a task and a vision model (or you provide one).
+- You run the emulator or device fleet.
+- Your infrastructure handles:
+  - Device provisioning
+  - Screen capture / video stream
+  - Action execution (tap, swipe, type)
+  - Proxy / IP assignment
+  - Fingerprint and TLS metadata collection
+  - Ban-signal scoring and recovery actions
+- The user’s model only sees screenshots (or a stream) and returns actions; it never touches the device layer directly.
+
+### Who hosts what
+
+| Piece | Who provides it |
+|-------|-----------------|
+| Vision model | User or you |
+| Emulator / device | You |
+| Proxy / residential IP | You |
+| Fingerprint + TLS consistency | You |
+| Orchestrator + recovery | You |
+| Scheduling and isolation | You |
+
+### Practical implications
+
+- You are running a device farm / cloud-emulator service with an agent control plane on top.
+- Isolation matters: each customer’s accounts, proxies, and device state must stay separate.
+- Cost drivers are emulator/device capacity, residential proxies, and vision-model inference.
+- Compliance and platform terms of service become your problem, because the devices and network are under your control.
+
+So yes — users bring (or select) the model; you host the emulator fleet, the network, the fingerprinting, and the recovery loop.
+
+ “this device / these accounts should do a tick of work.”
+Inside a scheduler or worker loop that walks your fleet
+At the start (or end) of a session/task for a given device
+In a small CLI or cron-style entry point you run per device or per batch
+In whatever process currently launches or monitors a device agent
