@@ -1367,8 +1367,18 @@ async function drawComputer() {
   $("computer-memory").textContent = got.free_mb == null ? "" : `${gb(got.free_mb)} of ${gb(got.total_mb)} memory free. A phone needs about ${gb(got.needs_mb)}, a small one ${gb(got.small_needs_mb)}, a lite one ${gb(got.lite_needs_mb)}.`;
   const words = { on: "On", starting: "Starting" };
   $("computer-list").replaceChildren(...got.phones.map((phone) => h("div", { className: "choice" },
-    h("span", { className: "grow" }, h("b", { className: "cut", textContent: phone.name.replaceAll("_", " ") }), (phone.lite || phone.problem) && h("small", { textContent: [phone.lite && "Lite", phone.problem].filter(Boolean).join(". ") })),
-    words[phone.state] ? h("span", { className: "soft", textContent: words[phone.state] }) : h("button", { className: "button", type: "button", textContent: "Start", onclick: () => startPhone(phone.name) }))));
+    h("span", { className: "grow" }, h("b", { className: "cut", textContent: phone.name.replaceAll("_", " ") }), (phone.lite || phone.problem || phone.waiting) && h("small", { textContent: [phone.lite && "Lite", phone.problem, phone.waiting && "Waiting for memory, and starts by itself when there is enough"].filter(Boolean).join(". ") })),
+    phone.state === "waiting" ? h("button", { className: "button", type: "button", textContent: "Cancel", onclick: () => cancelPhone(phone.name) })
+      : words[phone.state] ? h("span", { className: "soft", textContent: words[phone.state] }) : h("button", { className: "button", type: "button", textContent: "Start", onclick: () => startPhone(phone.name) }))));
+}
+async function cancelPhone(name) {
+  showProblem("");
+  try {
+    await api("/phones", { name, cancel: true });
+  } catch (error) {
+    showProblem(error.message);
+  }
+  drawComputer();
 }
 function showProblem(text) {
   $("computer-problem").textContent = text;
@@ -1377,8 +1387,9 @@ function showProblem(text) {
 async function startPhone(name, lite = false) {
   showProblem("");
   try {
-    await api("/phones", { name, slim: $("computer-slim").checked, small: $("computer-small").checked, lite });
+    const got = await api("/phones", { name, slim: $("computer-slim").checked, small: $("computer-small").checked, lite });
     $("computer-name").value = "";
+    if (got.waiting) showProblem(`${name.replaceAll("_", " ")} waits for memory: ${got.waiting}`);
   } catch (error) {
     return showProblem(error.message);
   }

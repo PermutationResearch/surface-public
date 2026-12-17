@@ -83,6 +83,27 @@ impl Size {
     }
 }
 
+/// What starting one phone takes, worked out before anything is started.
+#[derive(Clone, Copy, Debug)]
+pub struct Plan {
+    is_new: bool,
+    size: Size,
+}
+
+impl Plan {
+    /// The memory the computer should have free for it.
+    pub fn room_mb(self) -> u64 {
+        self.size.room(self.is_new)
+    }
+}
+
+/// Why this start has to wait for memory, if it has to. One that is forced
+/// never waits, and neither does one on a computer that cannot tell its memory.
+pub fn short_of_memory(plan: Plan, how: How, memory: Option<Memory>) -> Option<String> {
+    let memory = memory.filter(|_| !how.force)?;
+    has_room(memory, plan.is_new, plan.size).err()
+}
+
 /// A folder as Surface sees it, and as the emulator does. They differ only for
 /// Linux inside Windows.
 struct Home {
@@ -161,8 +182,19 @@ impl Sdk {
             .collect())
     }
 
-    /// Start a phone, made first when there is none by that name.
+    /// Start a phone, made first when there is none by that name. Refuses when
+    /// the computer has too little memory left for it.
     pub fn start(&self, name: &str, how: How, output: Option<&Path>) -> Result<Child, String> {
+        let plan = self.plan(name, how)?;
+        match short_of_memory(plan, how, self.memory()) {
+            Some(why) => Err(why),
+            None => self.launch(name, how, plan, output),
+        }
+    }
+
+    /// What a start of this phone takes. Says why when it cannot be started at
+    /// all, whatever memory there is.
+    pub fn plan(&self, name: &str, how: How) -> Result<Plan, String> {
         if !is_name(name) {
             return Err(
                 "a phone's name may hold letters, digits, dots, dashes and underscores".into(),
@@ -182,9 +214,18 @@ impl Sdk {
         } else {
             Size::Normal
         };
-        if let Some(memory) = self.memory().filter(|_| !how.force) {
-            has_room(memory, is_new, size)?;
-        }
+        Ok(Plan { is_new, size })
+    }
+
+    /// Start a phone without asking whether the computer has memory for it.
+    pub fn launch(
+        &self,
+        name: &str,
+        how: How,
+        plan: Plan,
+        output: Option<&Path>,
+    ) -> Result<Child, String> {
+        let Plan { is_new, size } = plan;
         if is_new {
             self.create(name, size == Size::Lite)?;
         } else if size != Size::Normal {

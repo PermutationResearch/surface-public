@@ -5,7 +5,7 @@ use std::thread::sleep;
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
-use surface_android::{Phone, Phones};
+use surface_android::{Phone, Phones, Start};
 
 use crate::flag;
 
@@ -27,8 +27,15 @@ pub fn run(phones: &Phones, args: &[String]) -> Result<String, String> {
         }
         Some("start") if !name.is_empty() => {
             phones.look();
-            phones
+            let start = phones
                 .start(&json!({"name": name, "window": is("--window"), "force": is("--force"), "small": is("--small"), "lite": is("--lite")}))?;
+            if let Start::Waiting(why) = start {
+                eprintln!("{name} waits for memory, --force starts it anyway: {why}");
+                while phones.waiting(name).is_some() {
+                    sleep(Duration::from_secs(3));
+                    phones.start_waiting();
+                }
+            }
             eprintln!("starting {name}");
             let phone = wait_for(phones, name)?;
             if is("--slim") {

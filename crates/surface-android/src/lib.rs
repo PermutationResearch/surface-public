@@ -16,7 +16,7 @@ mod session;
 mod slim;
 mod stats;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::path::PathBuf;
 use std::process::Child;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -27,9 +27,10 @@ use serde_json::{json, Value};
 
 use adb::{quote, Adb};
 use emulator::Emulator;
+use host::Memory;
 use layers::{Layer, Layers, Query};
 use record::{clip, word, Activity, Notes};
-use sdk::{How, Sdk};
+use sdk::{short_of_memory, How, Sdk};
 use session::{Fail, Reader, Shell};
 use slim::Slim;
 use stats::Stats;
@@ -59,6 +60,9 @@ const FROZEN_START: Duration = Duration::from_secs(50);
 /// A phone that keeps crashing is left alone after this many starts.
 const STARTS: usize = 3;
 const STARTS_WITHIN: Duration = Duration::from_secs(600);
+/// How often the phones that wait for memory are tried again. Memory comes
+/// free without telling anybody.
+const WAITING_RETRY: Duration = Duration::from_secs(3);
 
 #[derive(Clone, Debug)]
 struct Info {
@@ -1182,6 +1186,33 @@ pub struct Phones {
     looked: Mutex<Option<Instant>>,
     /// Phones that Surface was asked to start and `adb` does not know yet.
     starting: Mutex<BTreeMap<String, Starting>>,
+    /// Starts held back until the computer has memory for them, in the order
+    /// they were asked for. Lock `starting` first when both are needed.
+    waiting: Mutex<VecDeque<Waiting>>,
+    /// When the phones that wait were last tried.
+    tried: Mutex<Option<Instant>>,
+    /// The memory left on the computer. Tests give their own.
+    memory: MemoryLeft,
+}
+
+type MemoryLeft = Box<dyn Fn(&Sdk) -> Option<Memory> + Send + Sync>;
+
+/// What became of a request to start a phone.
+#[derive(Debug, PartialEq)]
+pub enum Start {
+    Now,
+    /// Held until the computer has memory for it, with what it waits for.
+    Waiting(String),
+}
+
+/// A start that is held back.
+struct Waiting {
+    name: String,
+    how: How,
+    slim: bool,
+    why: String,
+    /// Why it could not be started when its turn came. It then waits no more.
+    failed: Option<String>,
 }
 
 struct Starting {
@@ -1189,6 +1220,8 @@ struct Starting {
     since: Instant,
     slim: bool,
     how: How,
+    /// The memory it will take, which is not its own yet while it starts.
+    room_mb: u64,
     /// Since when `adb` knows it while it answers nothing.
     silent: Option<Instant>,
     failed: Option<String>,
@@ -1205,6 +1238,9 @@ impl Phones {
             asked: Mutex::new(None),
             looked: Mutex::new(None),
             starting: Mutex::default(),
+            waiting: Mutex::default(),
+            tried: Mutex::new(None),
+            memory: Box::new(Sdk::memory),
         }
     }
 
@@ -1223,23 +1259,37 @@ impl Phones {
             .collect();
         self.check_starting();
         let starting = lock(&self.starting);
-        let phones: Vec<Value> = sdk
-            .phones()?
+        let waiting = lock(&self.waiting);
+        let mut names = sdk.phones()?;
+        // One that waits to be made is not known to the emulator yet.
+        for held in waiting.iter() {
+            if !names.contains(&held.name) {
+                names.push(held.name.clone());
+            }
+        }
+        let phones: Vec<Value> = names
             .into_iter()
             .map(|name| {
                 let start = starting.get(&name);
-                let failed = start.and_then(|start| start.failed.clone());
+                let held = waiting.iter().find(|held| held.name == name);
+                let waits = held.filter(|held| held.failed.is_none());
+                let failed = start
+                    .and_then(|start| start.failed.clone())
+                    .or_else(|| held.and_then(|held| held.failed.clone()));
                 let state = if running.contains(&name) {
                     "on"
-                } else if start.is_some() && failed.is_none() {
+                } else if waits.is_some() {
+                    "waiting"
+                } else if start.is_some_and(|start| start.failed.is_none()) {
                     "starting"
                 } else {
                     "off"
                 };
-                json!({"name": name, "state": state, "problem": failed, "lite": is_lite(&name)})
+                let lite = is_lite(&name) || held.is_some_and(|held| held.how.lite);
+                json!({"name": name, "state": state, "problem": failed, "lite": lite, "waiting": waits.map(|held| held.why.clone())})
             })
             .collect();
-        let memory = sdk.memory();
+        let memory = (self.memory)(&sdk);
         Ok(json!({
             "phones": phones, "needs_mb": sdk::ROOM_MB, "small_needs_mb": sdk::SMALL_ROOM_MB, "lite_needs_mb": sdk::LITE_ROOM_MB,
             "free_mb": memory.map(|memory| memory.free_mb), "total_mb": memory.map(|memory| memory.total_mb),
@@ -1247,8 +1297,9 @@ impl Phones {
     }
 
     /// Start an emulated phone by name, made first when there is none. It joins
-    /// the list when it has started.
-    pub fn start(&self, value: &Value) -> Result<(), String> {
+    /// the list when it has started. One the computer has no memory for is held
+    /// until it has, behind those that already wait. `force` starts it at once.
+    pub fn start(&self, value: &Value) -> Result<Start, String> {
         let name = word(value, "name");
         let is = |field: &str| value.get(field).and_then(Value::as_bool) == Some(true);
         // One that was just closed must not count as on.
@@ -1268,6 +1319,15 @@ impl Phones {
         {
             return Err(format!("{name} is already on"));
         }
+        let mut waiting = lock(&self.waiting);
+        if waiting
+            .iter()
+            .any(|held| held.name == name && held.failed.is_none())
+        {
+            return Err(format!("{name} already waits for memory"));
+        }
+        // Asked again after its turn failed.
+        waiting.retain(|held| held.name != name);
         let how = How {
             window: is("window"),
             force: is("force"),
@@ -1275,8 +1335,28 @@ impl Phones {
             small: is("small"),
             lite: is("lite"),
         };
-        let program =
-            Sdk::find(self.adb.program())?.start(name, how, self.output(name).as_deref())?;
+        let sdk = Sdk::find(self.adb.program())?;
+        let plan = sdk.plan(name, how)?;
+        // Behind those that already wait, so that none is passed over.
+        let ahead = waiting
+            .iter()
+            .find(|held| held.failed.is_none())
+            .filter(|_| !how.force);
+        let why = match ahead {
+            Some(first) => Some(format!("{} waits for memory before it", first.name)),
+            None => self.short(&sdk, plan, how, &starting),
+        };
+        if let Some(why) = why {
+            waiting.push_back(Waiting {
+                name: name.into(),
+                how,
+                slim: is("slim"),
+                why: why.clone(),
+                failed: None,
+            });
+            return Ok(Start::Waiting(why));
+        }
+        let program = sdk.launch(name, how, plan, self.output(name).as_deref())?;
         starting.insert(
             name.into(),
             Starting {
@@ -1284,17 +1364,121 @@ impl Phones {
                 since: Instant::now(),
                 slim: is("slim"),
                 how,
+                room_mb: plan.room_mb(),
                 silent: None,
                 failed: None,
             },
         );
+        Ok(Start::Now)
+    }
+
+    /// Why a start has to wait for memory, if it has to. What the phones that
+    /// are still starting will take is not theirs yet, so it is kept apart for
+    /// them and counts as taken.
+    fn short(
+        &self,
+        sdk: &Sdk,
+        plan: sdk::Plan,
+        how: How,
+        starting: &BTreeMap<String, Starting>,
+    ) -> Option<String> {
+        let kept: u64 = starting
+            .values()
+            .filter(|start| start.failed.is_none())
+            .map(|start| start.room_mb)
+            .sum();
+        let mut memory = (self.memory)(sdk)?;
+        memory.free_mb = memory.free_mb.saturating_sub(kept);
+        let why = short_of_memory(plan, how, Some(memory))?;
+        if kept == 0 {
+            return Some(why);
+        }
+        let kept = kept as f64 / 1024.0;
+        Some(format!(
+            "{why}. {kept:.1} GB of what is free is kept for phones that are still starting"
+        ))
+    }
+
+    /// Start the phones that wait for memory, first come first served, as far
+    /// as the memory now reaches. `watch` does it every few seconds.
+    pub fn start_waiting(&self) {
+        *lock(&self.tried) = Some(Instant::now());
+        self.check_starting();
+        let mut starting = lock(&self.starting);
+        let mut waiting = lock(&self.waiting);
+        let sdk = Sdk::find(self.adb.program());
+        while let Some(at) = waiting.iter().position(|held| held.failed.is_none()) {
+            let held = &mut waiting[at];
+            let started = sdk.as_ref().map_err(String::clone).and_then(|sdk| {
+                let plan = sdk.plan(&held.name, held.how)?;
+                if let Some(why) = self.short(sdk, plan, held.how, &starting) {
+                    return Ok(Err(why));
+                }
+                let output = self.output(&held.name);
+                let program = sdk.launch(&held.name, held.how, plan, output.as_deref())?;
+                Ok(Ok((program, plan.room_mb())))
+            });
+            match started {
+                // The first still has to wait, and so do those behind it.
+                Ok(Err(why)) => {
+                    held.why = why;
+                    return;
+                }
+                Err(why) => held.failed = Some(why),
+                Ok(Ok((program, room_mb))) => {
+                    let Some(held) = waiting.remove(at) else {
+                        return;
+                    };
+                    starting.insert(
+                        held.name,
+                        Starting {
+                            program,
+                            since: Instant::now(),
+                            slim: held.slim,
+                            how: held.how,
+                            room_mb,
+                            silent: None,
+                            failed: None,
+                        },
+                    );
+                }
+            }
+        }
+    }
+
+    /// What a phone waits for, when its start is held back.
+    pub fn waiting(&self, name: &str) -> Option<String> {
+        lock(&self.waiting)
+            .iter()
+            .find(|held| held.name == name && held.failed.is_none())
+            .map(|held| held.why.clone())
+    }
+
+    /// Take a phone out of the line of those that wait for memory.
+    pub fn cancel(&self, name: &str) -> Result<(), String> {
+        let mut waiting = lock(&self.waiting);
+        let before = waiting.len();
+        waiting.retain(|held| held.name != name);
+        if waiting.len() == before {
+            return Err(format!("{name} does not wait for memory"));
+        }
         Ok(())
     }
 
     /// Why a phone that was being started gave up.
     pub fn start_problem(&self, name: &str) -> Option<String> {
         self.check_starting();
-        lock(&self.starting).get(name)?.failed.clone()
+        let gave_up = lock(&self.starting)
+            .get(name)
+            .and_then(|start| start.failed.clone());
+        gave_up.or_else(|| {
+            let waiting = lock(&self.waiting);
+            waiting
+                .iter()
+                .find(|held| held.name == name)?
+                .failed
+                .clone()
+        })
     }
 
     /// A phone on the list by the name it was made with, the name shown, or its id.
@@ -1419,6 +1603,10 @@ impl Phones {
     /// Keep the list current while anybody looks at it, and catch crashes of the
     /// phones on it when nobody does. Call it again after the time it returns.
     pub fn watch(&self) -> Duration {
+        let due = lock(&self.tried).is_none_or(|at| at.elapsed() >= WAITING_RETRY);
+        if due && lock(&self.waiting).iter().any(|held| held.failed.is_none()) {
+            self.start_waiting();
+        }
         let within = |at: &Mutex<Option<Instant>>, seconds| {
             lock(at).is_some_and(|at| at.elapsed() < Duration::from_secs(seconds))
         };
@@ -2101,5 +2289,166 @@ printf '%s\n' "$0" /bin/sh 4 sh "$0/emulator" "$0" -no-window > avd/emu-launch-p
         assert!(!switching("  mCurrentFocus=null\n  mFocusedApp=null\n"));
         assert_eq!(app_name("org.telegram.messenger.web"), "Telegram");
         assert_eq!(app_name("com.android.chrome"), "Chrome");
+    }
+
+    /// An Android SDK whose emulator only writes down which phone it was asked
+    /// to start, on a computer whose free memory is the number in `free`. The
+    /// phones One, Two and Three are made already, so nothing is written in the
+    /// real home folder.
+    #[cfg(unix)]
+    fn pretend_sdk(dir: &std::path::Path) -> Phones {
+        let make = r#"mkdir -p "$0/sdk/platform-tools" "$0/sdk/emulator" && cd "$0/sdk" && echo 0 > ../free
+printf '#!/bin/sh\necho List\n' > platform-tools/adb
+cat > emulator/emulator <<'END'
+#!/bin/sh
+[ "$1" = -list-avds ] && { printf 'One\nTwo\nThree\n'; exit 0; }
+echo "$2" >> ../../started
+exec sleep 30
+END
+chmod +x platform-tools/adb emulator/emulator"#;
+        fs::create_dir_all(dir).unwrap();
+        let made = std::process::Command::new("sh")
+            .args(["-c", make])
+            .arg(dir)
+            .status()
+            .unwrap();
+        assert!(made.success());
+        let adb = dir.join("sdk/platform-tools/adb");
+        let mut phones = Phones::new(Adb::new(adb.to_string_lossy()), Some(dir.join("store")));
+        let free = dir.join("free");
+        phones.memory = Box::new(move |_| {
+            let free_mb = fs::read_to_string(&free).ok()?.trim().parse().ok()?;
+            Some(Memory {
+                free_mb,
+                total_mb: 16000,
+            })
+        });
+        phones
+    }
+
+    #[cfg(unix)]
+    fn set_free(dir: &std::path::Path, mb: u64) {
+        fs::write(dir.join("free"), mb.to_string()).unwrap();
+    }
+
+    /// Whether a phone is on, starting, waiting or off, as the page is told.
+    #[cfg(unix)]
+    fn state_of(phones: &Phones, name: &str) -> String {
+        let computer = phones.computer().unwrap();
+        let phone = computer["phones"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|phone| phone["name"] == name)
+            .unwrap_or_else(|| panic!("{name} is not listed: {computer}"));
+        phone["state"].as_str().unwrap().to_string()
+    }
+
+    /// Wait for the emulators to have been asked for exactly these phones, in
+    /// this order. They write it down a moment after they are started.
+    #[cfg(unix)]
+    fn started_are(dir: &std::path::Path, names: &str) {
+        let read = || fs::read_to_string(dir.join("started")).unwrap_or_default();
+        for _ in 0..200 {
+            if read() == names {
+                return;
+            }
+            sleep(Duration::from_millis(20));
+        }
+        panic!("started {:?}, not {names:?}", read());
+    }
+
+    #[cfg(unix)]
+    fn end(phones: &Phones, dir: &std::path::Path) {
+        for start in lock(&phones.starting).values_mut() {
+            let _ = start.program.kill();
+            let _ = start.program.wait();
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_start_waits_until_the_computer_has_memory() {
+        let dir = pretend_dir("wait");
+        let phones = pretend_sdk(&dir);
+        set_free(&dir, sdk::ROOM_MB - 1);
+        let held = phones.start(&json!({"name": "One"})).unwrap();
+        assert!(
+            matches!(&held, Start::Waiting(why) if why.contains("needs about")),
+            "{held:?}"
+        );
+        assert_eq!(state_of(&phones, "One"), "waiting");
+        assert!(phones.waiting("One").is_some());
+        let again = phones.start(&json!({"name": "One"})).unwrap_err();
+        assert!(again.contains("already waits"), "{again}");
+
+        // `watch` runs all the time, and gives the phones that wait their turn.
+        set_free(&dir, sdk::ROOM_MB);
+        phones.watch();
+        assert_eq!(state_of(&phones, "One"), "starting");
+        assert_eq!(phones.waiting("One"), None);
+        started_are(&dir, "One\n");
+        end(&phones, &dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn phones_that_wait_start_in_the_order_they_were_asked_for() {
+        let dir = pretend_dir("order");
+        let phones = pretend_sdk(&dir);
+        phones.start(&json!({"name": "One"})).unwrap();
+        // Three would fit on its own, and still goes behind the others.
+        set_free(&dir, sdk::ROOM_MB);
+        phones.start(&json!({"name": "Two"})).unwrap();
+        let third = phones.start(&json!({"name": "Three"})).unwrap();
+        assert_eq!(
+            third,
+            Start::Waiting("One waits for memory before it".into())
+        );
+
+        // Room for one: the first gets it, and it is kept for it while it starts.
+        phones.start_waiting();
+        assert_eq!(state_of(&phones, "One"), "starting");
+        assert_eq!(state_of(&phones, "Two"), "waiting");
+        phones.start_waiting();
+        assert_eq!(
+            state_of(&phones, "Two"),
+            "waiting",
+            "One's memory is spoken for"
+        );
+
+        // Room for one more beside the one that is starting.
+        set_free(&dir, sdk::ROOM_MB * 2);
+        phones.start_waiting();
+        assert_eq!(state_of(&phones, "Two"), "starting");
+        assert_eq!(state_of(&phones, "Three"), "waiting");
+        started_are(&dir, "One\nTwo\n");
+        end(&phones, &dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_forced_start_does_not_wait_and_a_waiting_one_can_be_taken_out() {
+        let dir = pretend_dir("force");
+        let phones = pretend_sdk(&dir);
+        let held = phones.start(&json!({"name": "One"})).unwrap();
+        assert!(matches!(held, Start::Waiting(_)), "{held:?}");
+        let forced = phones.start(&json!({"name": "Two", "force": true}));
+        assert_eq!(forced, Ok(Start::Now));
+        assert_eq!(state_of(&phones, "Two"), "starting");
+
+        phones.cancel("One").unwrap();
+        assert_eq!(state_of(&phones, "One"), "off");
+        assert!(phones.cancel("One").is_err(), "it waits no more");
+        set_free(&dir, sdk::ROOM_MB * 3);
+        phones.start_waiting();
+        assert_eq!(
+            state_of(&phones, "One"),
+            "off",
+            "a cancelled start stays off"
+        );
+        started_are(&dir, "Two\n");
+        end(&phones, &dir);
     }
 }
