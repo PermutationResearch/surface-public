@@ -320,6 +320,16 @@ impl Phone {
         }
     }
 
+    /// Like `check_on`, but asks again after a single missed check, which a busy
+    /// computer or another phone that starts can cause.
+    fn check_ready(&self) -> Result<(), String> {
+        let on = matches!(lock(&self.power).stage, Stage::On);
+        if on && lock(&self.state).misses == 1 {
+            self.see_app();
+        }
+        self.check_on()
+    }
+
     /// `adb` does not list this phone. Starts it again after a crash, and returns
     /// false when it should leave the list: it was unplugged or closed.
     fn gone(&self) -> bool {
@@ -516,7 +526,7 @@ impl Phone {
     }
 
     pub fn screenshot(&self) -> Result<Vec<u8>, String> {
-        self.check_on()?;
+        self.check_ready()?;
         let png = self.adb.bytes(&self.serial, "screencap -p", SLOW)?;
         if png.starts_with(b"\x89PNG") {
             return Ok(png);
@@ -530,7 +540,7 @@ impl Phone {
     /// The live screen as raw H.264. Android ends a recording after three
     /// minutes, so the reader asks again when the stream stops.
     pub fn video(&self) -> Result<Child, String> {
-        self.check_on()?;
+        self.check_ready()?;
         let scale = (720.0 / self.info.width.min(self.info.height)).min(1.0);
         let even = |value: f32| (value * scale / 8.0).round() as u32 * 8;
         let line = format!(
@@ -542,7 +552,7 @@ impl Phone {
     }
 
     pub fn layers(&self) -> Result<Layers, String> {
-        self.check_on()?;
+        self.check_ready()?;
         let began = Instant::now();
         let mut problem = String::new();
         // It refuses while something on the screen moves, so give it a few tries.
@@ -627,7 +637,7 @@ impl Phone {
 
     fn act_once(&self, value: &Value) -> Value {
         let allowed = self
-            .check_on()
+            .check_ready()
             .and_then(|()| lock(&self.state).check_claim(value));
         if let Err(detail) = allowed {
             return json!({"ok": false, "detail": detail, "app": "", "open_notes": self.summary()["open_notes"]});
@@ -1588,6 +1598,28 @@ printf '%s\n' "$0" /bin/sh 4 sh "$0/emulator" "$0" -no-window > avd/emu-launch-p
             .unwrap()
             .contains("org.chat"));
         assert!(phone.restart().is_err(), "it is running");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn one_missed_check_does_not_refuse_the_next_action() {
+        let dir = pretend_dir("hiccup");
+        let phones = pretend(&dir);
+        let phone = phones.get("emulator-5554").expect("the phone");
+        fs::write(dir.join("frozen"), "").unwrap();
+        phones.look();
+        assert_eq!(phone.summary()["answering"], false);
+        let out = phone.act(&json!({"type": "back"}));
+        assert_eq!(out["ok"], false, "it is still frozen: {out}");
+        fs::remove_file(dir.join("frozen")).unwrap();
+        phone.see_app();
+
+        fs::write(dir.join("frozen"), "").unwrap();
+        phones.look();
+        fs::remove_file(dir.join("frozen")).unwrap();
+        let out = phone.act(&json!({"type": "back"}));
+        assert_eq!(out["ok"], true, "it only missed one check: {out}");
         fs::remove_dir_all(&dir).unwrap();
     }
 
