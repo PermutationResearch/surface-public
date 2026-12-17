@@ -32,20 +32,21 @@ export function loadScreen(sourcePath, { os } = {}) {
   return load;
 }
 
-export function specFor(name, Component) {
+// `system` is the phone `loadScreen` gave the screen, which says what OS it is.
+export function specFor(name, Component, system) {
   const tree = renderToTree(React.createElement(Component));
-  const { app, droppedStyles } = serialize(tree, name);
+  const { app, droppedStyles } = serialize(tree, name, undefined, system?.os);
   return { app, droppedStyles, missing: [...RN.missing] };
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] || "").href) {
   const path = process.argv[2];
   if (!path) {
-    console.error("usage: render.mjs <screen.jsx>");
+    console.error("usage: render.mjs <screen.jsx> [ios | android]");
     process.exit(1);
   }
-  const [name, Component] = await loadScreen(path);
-  const { app, droppedStyles, missing } = specFor(name, Component);
+  const [name, Component, system] = await loadScreen(path, { os: process.argv[3] });
+  const { app, droppedStyles, missing } = specFor(name, Component, system);
   console.error(
     `screen: ${name}  dropped styles: ${droppedStyles.join(", ") || "none"}  ` +
       `missing APIs: ${missing.join(", ") || "none"}`,

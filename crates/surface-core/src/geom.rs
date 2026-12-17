@@ -217,7 +217,18 @@ pub struct Style {
     pub border_width: f32,
     /// Corner radius of the background, border and picture.
     pub radius: f32,
-    pub bold: bool,
+    /// How heavy the text is, counted the way CSS does: 400 is regular.
+    pub weight: u16,
+    /// Text in Apple's typeface, as an iPhone draws it, where the computer
+    /// can. See `font::APPLE_TEXT`.
+    pub apple_text: bool,
+    /// How many pixels the phone being matched has to a unit. Boxes, corners
+    /// and pictures are then placed and drawn on those pixels and averaged
+    /// down to Surface's one. 1 draws on Surface's own pixels.
+    pub phone_pixels: u8,
+    /// Cuts off what sticks out of the box, as React Native's
+    /// `overflow: "hidden"` does. Without it, what sticks out still shows.
+    pub cuts: bool,
     /// Room a `Text` keeps clear on every side of its words when its padding
     /// is smaller. React Native's `Text` keeps none, so its screens set 0.
     pub text_inset: f32,
@@ -250,7 +261,10 @@ impl Default for Style {
             border: None,
             border_width: 0.0,
             radius: 0.0,
-            bold: false,
+            weight: 400,
+            apple_text: false,
+            phone_pixels: 1,
+            cuts: false,
             text_inset: TEXT_INSET,
         }
     }

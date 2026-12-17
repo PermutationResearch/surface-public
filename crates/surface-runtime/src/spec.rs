@@ -19,6 +19,17 @@ pub struct AppSpec {
     /// A React Native screen sends 0, because a phone's `Text` keeps none.
     #[serde(default, alias = "textInset", skip_serializing_if = "Option::is_none")]
     pub text_inset: Option<f32>,
+    /// Whose typeface the app's text is in. `"apple"` is an iPhone's, measured
+    /// and drawn by the Mac's own text engine, so only a Mac shows it. On other
+    /// computers, and without it, the text is in Surface's Inter.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub font: Option<String>,
+    /// How many pixels the phone being matched has to a unit: 3 for an
+    /// iPhone. Boxes, corners and pictures are placed on those pixels, as the
+    /// phone places them, and averaged down to Surface's one. Without it, or
+    /// with 1, they are drawn on Surface's own pixels.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pixels: Option<u8>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -209,11 +220,16 @@ pub struct StyleSpec {
         skip_serializing_if = "Option::is_none"
     )]
     pub border_color: Option<String>,
-    /// `"bold"` or a weight of 600 and up draws semi-bold; anything else is regular.
+    /// `"bold"` or a number, 400 being regular. Inter draws 600 and up semi-bold
+    /// and the rest regular. Apple's typeface has every step.
     #[serde(default, alias = "fontWeight", skip_serializing_if = "Option::is_none")]
     pub font_weight: Option<Value>,
     #[serde(default, alias = "textAlign", skip_serializing_if = "Option::is_none")]
     pub text_align: Option<String>,
+    /// `"hidden"` cuts off what sticks out of the box, and so does `"scroll"`,
+    /// as on a phone's plain view. `"visible"`, the usual, lets it show.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub overflow: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -300,8 +316,13 @@ fn single_screen(name: &str, body: NodeSpec) -> AppSpec {
         screens,
         seed: Value::Object(Map::new()),
         text_inset: None,
+        font: None,
+        pixels: None,
     }
 }
+
+/// The typefaces an app can ask for.
+const FONTS: [&str; 2] = ["inter", "apple"];
 
 fn normalize_app(value: Value) -> Result<AppSpec, String> {
     let mut app: AppSpec = serde_json::from_value(value).map_err(|err| err.to_string())?;
@@ -316,6 +337,15 @@ fn normalize_app(value: Value) -> Result<AppSpec, String> {
         .is_some_and(|inset| !(0.0..=64.0).contains(&inset))
     {
         return Err("text_inset must be between 0 and 64".into());
+    }
+    if app.pixels.is_some_and(|pixels| !(1..=4).contains(&pixels)) {
+        return Err("pixels must be between 1 and 4".into());
+    }
+    if let Some(font) = app.font.as_deref().filter(|font| !FONTS.contains(font)) {
+        return Err(format!(
+            "font must be one of {}, not {font}",
+            FONTS.join(", ")
+        ));
     }
     Ok(app)
 }

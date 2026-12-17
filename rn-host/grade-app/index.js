@@ -1,8 +1,12 @@
-// Shows the unchanged feed screen in a 390 x 844 box, the size Surface draws,
-// on a magenta ground so the box can be found in the phone's picture.
+// Shows an unchanged screen in a 390 x 844 box, the size Surface draws, on a
+// magenta ground so the box can be found in the phone's picture. It is the
+// feed, or the screen named in EXPO_PUBLIC_SCREEN when the app is started.
 import React from "react";
 import { AppRegistry, Platform, StatusBar, View } from "react-native";
 import "./feed/Feed.jsx";
+import "./feed/Shapes.jsx";
+
+const SCREEN = process.env.EXPO_PUBLIC_SCREEN || "Feed";
 
 // On Android the box starts 60 units down, clear of the top of the screen. An
 // iPhone of 390 x 844 units has no room for that, so there it starts at the top.
@@ -18,4 +22,4 @@ function Box({ children }) {
 }
 
 AppRegistry.setWrapperComponentProvider(() => Box);
-AppRegistry.registerRunnable("main", (params, mode) => AppRegistry.getRunnable("Feed")(params, mode));
+AppRegistry.registerRunnable("main", (params, mode) => AppRegistry.getRunnable(SCREEN)(params, mode));

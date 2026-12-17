@@ -42,3 +42,19 @@ test("a bundled picture is laid out at its own size and the style goes on top", 
 test("a React Native screen asks for text with no room around it", async () => {
   assert.equal((await open("PictureSizes")).spec().app.text_inset, 0);
 });
+
+test("an iPhone's screen asks for an iPhone's typeface, and no other does", async () => {
+  const font = async (os) =>
+    new Session(...(await loadScreen(path("fixtures/PictureSizes.jsx"), { os }))).spec().app.font;
+  assert.equal(await font("ios"), "apple");
+  assert.equal(await font("android"), undefined);
+  assert.equal(await font(), undefined);
+});
+
+test("an iPhone's screen asks to be drawn on an iPhone's pixels, and no other does", async () => {
+  const pixels = async (os) =>
+    new Session(...(await loadScreen(path("fixtures/PictureSizes.jsx"), { os }))).spec().app.pixels;
+  assert.equal(await pixels("ios"), 3);
+  assert.equal(await pixels("android"), undefined);
+  assert.equal(await pixels(), undefined);
+});
