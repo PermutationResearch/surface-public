@@ -399,3 +399,87 @@ fn a_row_scrolled_out_of_view_paints_nothing() {
         .iter()
         .all(|stamp| stamp.color != red));
 }
+
+fn open_app(app: Value) -> Result<Session, String> {
+    Session::open(load_app_json(&app.to_string())?, "phone")
+}
+
+fn one_label(text_inset: Option<f32>) -> Value {
+    let mut app = json!({"name": "T", "entry": "home", "screens": {"home": {"body":
+        {"type": "View", "style": {"alignItems": "flex-start"}, "children": [
+            {"type": "Text", "testID": "t", "text": "Lago di Braies",
+             "style": {"fontSize": 13, "color": "#ff0000"}},
+        ]},
+    }}});
+    if let Some(inset) = text_inset {
+        app["text_inset"] = json!(inset);
+    }
+    app
+}
+
+#[test]
+fn an_app_can_take_away_the_room_around_its_text() {
+    let words = surface_core::font::one_line_width("Lago di Braies", 13.0);
+    let line = surface_core::font::line_height(13.0);
+
+    let usual = open_app(one_label(None)).unwrap();
+    close(frame(&usual, "t").w, words + 8.0, "usual width");
+    close(frame(&usual, "t").h, line + 8.0, "usual height");
+
+    let bare = open_app(one_label(Some(0.0))).unwrap();
+    let t = frame(&bare, "t");
+    close(t.w, words, "width of the words alone");
+    close(t.h, line, "height of one line");
+    let left = red_ink(&bare).iter().map(|p| p.0).fold(f32::MAX, f32::min);
+    assert!(left < t.x + 3.0, "ink starts at {left}, frame at {}", t.x);
+}
+
+#[test]
+fn padding_still_counts_when_the_room_around_text_is_gone() {
+    let mut app = one_label(Some(0.0));
+    app["screens"]["home"]["body"]["children"][0]["style"]["padding"] = json!(10);
+    let s = open_app(app).unwrap();
+    let line = surface_core::font::line_height(13.0);
+    close(frame(&s, "t").h, line + 20.0, "padded height");
+}
+
+#[test]
+fn a_room_around_text_out_of_range_is_refused() {
+    for inset in [-1.0, 65.0] {
+        let error = open_app(one_label(Some(inset))).err().expect("refused");
+        assert!(error.contains("text_inset"), "{error}");
+    }
+}
+
+#[test]
+fn with_both_sizes_the_one_along_the_parent_stays_and_the_ratio_sets_the_other() {
+    // Measured on a phone: React Native gives a bundled 1080x720 photo styled
+    // `width: "100%", aspectRatio: 1` its own height, and the ratio then makes
+    // it as wide as it is tall, past the edge of the screen.
+    let photo = json!({"type": "Image", "testID": "photo",
+        "style": {"width": "100%", "height": 720, "aspectRatio": 1}});
+    let column = open(json!({"type": "ScrollView", "children": [
+        {"type": "View", "children": [photo.clone()]},
+    ]}));
+    close(frame(&column, "photo").w, 720.0, "width in a column");
+    close(frame(&column, "photo").h, 720.0, "height in a column");
+
+    let row = open(
+        json!({"type": "View", "style": {"flexDirection": "row"}, "children": [
+            {"type": "View", "testID": "box", "style": {"width": 100, "height": 50, "aspectRatio": 2}},
+        ]}),
+    );
+    close(frame(&row, "box").w, 100.0, "width in a row");
+    close(frame(&row, "box").h, 50.0, "height in a row");
+    let row = open(
+        json!({"type": "View", "style": {"flexDirection": "row"}, "children": [
+            {"type": "View", "testID": "box", "style": {"width": 100, "height": 80, "aspectRatio": 1}},
+        ]}),
+    );
+    close(frame(&row, "box").w, 100.0, "width in a row");
+    close(
+        frame(&row, "box").h,
+        100.0,
+        "height from the ratio in a row",
+    );
+}

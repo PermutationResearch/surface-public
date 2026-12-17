@@ -91,14 +91,20 @@ to `out`. With `--texts`, the phone's own list of texts and their places, it
 also names each text that sits somewhere else or has another size.
 
 The first grading of `examples/feed/Feed.jsx`, against React Native 0.89 on
-Android 14, had 63.7% of the pixels off. It found that:
+Android 14, had 63.7% of the pixels off. It found three things, and the first
+two are now fixed, which leaves 15.9% off:
 
-- React Native gives a required picture its own height unless the style sets
-  one, so the 1080 by 720 photo is 720 units tall there. `aspectRatio` does
-  not apply, and Surface draws it 390 tall.
-- Surface keeps 4 units free around every text. React Native keeps none, so
-  each text is 8 units taller and wider in Surface.
-- Android draws Roboto and Surface draws Inter, so texts differ in width.
+- React Native gives a required picture its own size unless the style sets
+  one, so the 1080 by 720 photo styled `width: "100%", aspectRatio: 1` is 720
+  units tall there, and the ratio then makes it 720 wide, past the screen's
+  edge. Surface drew it 390 by 390. Now the host sends a picture's own size,
+  and Surface keeps the ratio of a box that has both sizes, as Yoga does.
+- Surface kept 4 units free around every text. React Native keeps none, so
+  each text was 8 units taller and wider. The host now sends `text_inset: 0`
+  with every screen, and Surface's own apps keep their 4.
+- Android draws Roboto and Surface draws Inter. Texts differ in width, and a
+  line of Roboto is taller on Android (14.67 units at size 11 against 13.31),
+  which moves what is below the stories up by 1.4 units. This is still open.
 
 To keep a screen running and drive it, start the server and send it events. A
 target is the element's `id` from `interactive`, its `testID` or its visible text.
