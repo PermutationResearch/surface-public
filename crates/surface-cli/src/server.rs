@@ -390,7 +390,7 @@ fn capabilities() -> Value {
             "look": "GET /v1/devices/:id/look, then {type: tap, n: line, look: number}",
             "several": "POST /v1/devices/:id/actions {agent, actions: [...], then: look}",
             "claim": "POST /v1/devices/claim {agent, seconds}",
-            "start": "POST /v1/phones {name, slim}",
+            "start": "POST /v1/phones {name, slim, small}",
             "slim": "POST /v1/devices/:id/slim {keep: [...]} or {on: false}",
             "numbers": "GET /v1/metrics"
         }

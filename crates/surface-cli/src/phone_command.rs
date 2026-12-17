@@ -12,7 +12,7 @@ use crate::flag;
 const BOOT_LIMIT: Duration = Duration::from_secs(360);
 
 pub const USAGE: &str = "usage: surface phone list
-       surface phone start NAME [--slim] [--window] [--force]
+       surface phone start NAME [--small] [--slim] [--window] [--force]
        surface phone stop NAME
        surface phone slim NAME [--keep maps,messages] [--restart]
        surface phone unslim NAME";
@@ -28,7 +28,7 @@ pub fn run(phones: &Phones, args: &[String]) -> Result<String, String> {
         Some("start") if !name.is_empty() => {
             phones.look();
             phones
-                .start(&json!({"name": name, "window": is("--window"), "force": is("--force")}))?;
+                .start(&json!({"name": name, "window": is("--window"), "force": is("--force"), "small": is("--small")}))?;
             eprintln!("starting {name}");
             let phone = wait_for(phones, name)?;
             if is("--slim") {
@@ -112,11 +112,15 @@ fn list(computer: &Value) -> String {
     if let (Some(free), Some(needs)) = (computer["free_mb"].as_u64(), computer["needs_mb"].as_u64())
     {
         let gb = |mb: u64| mb as f64 / 1024.0;
-        lines.push(format!(
+        let mut line = format!(
             "{:.1} GB of memory free, a phone needs about {:.1} GB",
             gb(free),
             gb(needs)
-        ));
+        );
+        if let Some(small) = computer["small_needs_mb"].as_u64() {
+            line += &format!(", with --small {:.1} GB", gb(small));
+        }
+        lines.push(line);
     }
     lines.join("\n")
 }
@@ -133,5 +137,11 @@ mod tests {
         assert!(text.contains("Pixel_A                  on"), "{text}");
         assert!(text.ends_with("2.0 GB of memory free, a phone needs about 3.0 GB"));
         assert!(list(&json!({"phones": []})).contains("surface phone start"));
+        let text =
+            list(&json!({"phones": [], "free_mb": 2048, "needs_mb": 3072, "small_needs_mb": 2048}));
+        assert!(
+            text.ends_with("needs about 3.0 GB, with --small 2.0 GB"),
+            "{text}"
+        );
     }
 }
