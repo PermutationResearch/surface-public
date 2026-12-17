@@ -60,6 +60,21 @@ impl Layer {
     pub fn center(&self) -> (f32, f32) {
         (self.x + self.w * 0.5, self.y + self.h * 0.5)
     }
+
+    /// How far a point is inside, or below 0 how far outside.
+    fn depth(&self, x: f32, y: f32) -> f32 {
+        (x - self.x)
+            .min(self.x + self.w - x)
+            .min(y - self.y)
+            .min(self.y + self.h - y)
+    }
+
+    fn covers(&self, other: &Layer) -> bool {
+        self.x <= other.x
+            && self.y <= other.y
+            && self.x + self.w >= other.x + other.w
+            && self.y + self.h >= other.y + other.h
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -187,6 +202,53 @@ impl Layers {
             .min_by(|a, b| (a.w * a.h).total_cmp(&(b.w * b.h)))
     }
 
+    /// Where to touch a layer: its middle or, when something else there would take
+    /// the touch, the place furthest from everything else. The layers do not say
+    /// reliably which of two that overlap is on top.
+    pub fn spot(&self, layer: &Layer) -> (f32, f32) {
+        let center = layer.center();
+        let others: Vec<&Layer> = self
+            .all
+            .iter()
+            .filter(|other| {
+                (other.clickable || other.role() == "textbox")
+                    && other.w > 0.0
+                    && other.h > 0.0
+                    && other.id != layer.id
+                    && !other.covers(layer)
+                    && !self.is_inside(layer, other)
+            })
+            .collect();
+        // How far a point is from the edge and from all others, below 0 in one.
+        let room = |(x, y): (f32, f32)| {
+            others
+                .iter()
+                .map(|other| -other.depth(x, y))
+                .fold(layer.depth(x, y), f32::min)
+        };
+        if room(center) > 0.0 {
+            return center;
+        }
+        const STEPS: u8 = 24;
+        let part = |step: u8| (f32::from(step) + 0.5) / f32::from(STEPS);
+        (0..STEPS)
+            .flat_map(|row| (0..STEPS).map(move |column| (column, row)))
+            .map(|(column, row)| {
+                (
+                    layer.x + layer.w * part(column),
+                    layer.y + layer.h * part(row),
+                )
+            })
+            .map(|at| (room(at), at))
+            .filter(|(room, _)| *room >= 4.0)
+            .max_by(|a, b| a.0.total_cmp(&b.0))
+            .map_or(center, |(_, at)| at)
+    }
+
+    fn is_inside(&self, layer: &Layer, box_around: &Layer) -> bool {
+        std::iter::successors(layer.parent, |id| self.all[*id].parent).any(|id| id == box_around.id)
+    }
+
     /// A short name for a person to read. Never what was typed into a field.
     pub fn name(&self, layer: &Layer) -> String {
         if layer.role() == "textbox" {
@@ -249,7 +311,7 @@ impl Layers {
             found.push((layer, name));
         }
         let line = |(index, (layer, name)): (usize, &(&Layer, String))| {
-            let (x, y) = layer.center();
+            let (x, y) = self.spot(layer);
             let mut line = format!(
                 "{} {} \"{}\" at {x:.0},{y:.0}",
                 index + 1,
@@ -362,6 +424,60 @@ mod tests {
             "1 button \"Priya & Sam\" at 540,300\n2 textbox \"code\" at 450,2300 focused"
         );
         assert_eq!(targets[1].id, 3);
+    }
+
+    fn boxes(nodes: &str) -> Layers {
+        Layers::parse(&format!("<hierarchy>{nodes}</hierarchy>")).unwrap()
+    }
+
+    fn button(name: &str, bounds: &str, inner: &str) -> String {
+        format!(
+            r#"<node class="android.widget.Button" content-desc="{name}" clickable="true" enabled="true" bounds="{bounds}">{inner}</node>"#
+        )
+    }
+
+    /// As in Telegram: the send button reaches under the one that attaches a file.
+    #[test]
+    fn a_covered_button_is_touched_where_nothing_covers_it() {
+        let attach = button("Attach", "[824,1498][950,1624]", "");
+        let send = button("Send", "[809,1498][1051,1624]", "");
+        for nodes in [format!("{attach}{send}"), format!("{send}{attach}")] {
+            let layers = boxes(&nodes);
+            let send = layers.all.iter().find(|l| l.description == "Send").unwrap();
+            let (x, y) = layers.spot(send);
+            assert!(x > 970.0 && x < 1031.0, "clear of both edges: {x}");
+            assert!((1520.0..1602.0).contains(&y), "{y}");
+            let (_, text) = layers.targets();
+            assert!(
+                text.contains(&format!("\"Send\" at {x:.0},{y:.0}")),
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_row_is_touched_beside_the_button_in_it() {
+        let layers = boxes(&button(
+            "Row",
+            "[0,0][1000,200]",
+            &button("Play", "[450,50][550,150]", ""),
+        ));
+        let (x, y) = layers.spot(&layers.all[0]);
+        assert!(
+            !(450.0..550.0).contains(&x) || !(50.0..150.0).contains(&y),
+            "{x},{y}"
+        );
+        assert_eq!(layers.spot(&layers.all[1]), (500.0, 100.0));
+    }
+
+    #[test]
+    fn the_middle_stays_the_place_to_touch_when_it_is_free_or_all_is_covered() {
+        let beside =
+            boxes(&(button("A", "[0,0][300,100]", "") + &button("B", "[250,0][600,100]", "")));
+        assert_eq!(beside.spot(&beside.all[0]), (150.0, 50.0));
+        let under =
+            boxes(&(button("A", "[100,0][300,100]", "") + &button("Sheet", "[0,0][600,900]", "")));
+        assert_eq!(under.spot(&under.all[0]), (200.0, 50.0));
     }
 
     #[test]

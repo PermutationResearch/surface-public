@@ -583,7 +583,7 @@ impl Phone {
                 .into_iter()
                 .map(|layer| {
                     (
-                        layer.center(),
+                        layers.spot(layer),
                         layers.name(layer),
                         layer.role() == "textbox",
                     )
@@ -788,8 +788,9 @@ impl Phone {
                 .find(query)
                 .ok_or("nothing on the screen matches the query")?;
             self.say(format!("{verb} {}", layers.name(layer)));
-            self.point(layer.center());
-            return Ok(layer.center());
+            let at = layers.spot(layer);
+            self.point(at);
+            return Ok(at);
         }
         let number = |name: &str| value.get(name).and_then(Value::as_f64).map(|n| n as f32);
         let (Some(x), Some(y)) = (number("x"), number("y")) else {
