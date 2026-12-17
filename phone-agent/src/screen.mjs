@@ -62,3 +62,12 @@ export function hitAt(layers, x, y) {
   const hit = there.find((layer) => layer.clickable) ?? there.find((layer) => layer.label);
   return { name: hit?.name ?? "", role: hit?.role ?? "" };
 }
+
+// The same from the text read off the picture, for a screen that lists nothing:
+// the nearest text a finger there would be taken to mean.
+export function textAt(read, x, y, { width, height }) {
+  const near = read
+    .filter((r) => r.x !== undefined && Math.abs(r.x - x) < width * 0.25 && Math.abs(r.y - y) < height * 0.03)
+    .sort((a, b) => Math.hypot(a.x - x, a.y - y) - Math.hypot(b.x - x, b.y - y));
+  return { name: near[0]?.text ?? "", role: "" };
+}

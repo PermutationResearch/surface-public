@@ -1,7 +1,7 @@
 // One step of a task: look at the phone, ask the model, check its answer
 // against the rules, act. Nothing is kept here. All a step needs is in `task`,
 // `state` and `past`, so any step can be the first one after a restart.
-import { forPerson, hitAt, isSearch, isWeighty, readLines } from "./screen.mjs";
+import { forPerson, hitAt, isSearch, isWeighty, readLines, textAt } from "./screen.mjs";
 
 const ACTIONS = [
   "tap", "long_press", "type", "retype", "enter", "scroll", "swipe", "back", "home", "open", "wait", "done", "ask_person",
@@ -73,7 +73,7 @@ const stop = (status, reason) => ({ status, reason });
 
 // The model's answer as actions for the phone, with a name for people to read.
 // Throws a plain sentence, which the model reads as the outcome of its step.
-export function resolve(plan, { lines, layers, look, place }) {
+export function resolve(plan, { lines, look, place, at }) {
   const line = plan.line > 0 ? lines.find((line) => line.n === plan.line) : null;
   if (plan.line > 0 && !line) throw Error(`there is no line ${plan.line} on the screen`);
   const on = line ? { n: line.n, look: look.look } : null;
@@ -86,7 +86,7 @@ export function resolve(plan, { lines, layers, look, place }) {
         return { act: { type: plan.action, ...on }, name: `${verb} ${JSON.stringify(line.name)}`, weighty: line.role !== "textbox" && isWeighty(line.name), target: line };
       if (plan.x <= 0 && plan.y <= 0) throw Error("a tap needs a line, or x and y");
       const [x, y] = place(plan.x, plan.y);
-      const under = hitAt(layers, x, y);
+      const under = at(x, y);
       return { act: { type: plan.action, x, y }, name: `${verb} ${under.name ? JSON.stringify(under.name) : "the screen"} at ${x},${y}`, weighty: under.role !== "textbox" && isWeighty(under.name), target: under };
     }
     case "type":
@@ -131,7 +131,13 @@ async function see({ surface, model, ocr, serial, signal }) {
   // Apps that draw their own screens list next to nothing.
   const bare = named < 4;
   const picture = model.vision || (ocr && bare) ? await surface.picture(serial, signal) : null;
-  const read = ocr && picture && bare ? await ocr(picture, signal) : [];
+  const read = !(ocr && picture && bare)
+    ? []
+    : await ocr(picture, signal).catch((error) => {
+        // A model that sees can go on without the reader.
+        if (signal.aborted || !model.vision) throw error;
+        return [];
+      });
   const layers = bare || lines.some((line) => line.role === "textbox") ? await surface.tree(serial, signal) : null;
   return { look, lines, picture, read, layers };
 }
@@ -216,9 +222,14 @@ export async function step(context) {
 
   let move;
   try {
-    if (plan.line <= 0 && ["tap", "long_press"].includes(plan.action)) seen.layers ??= await surface.tree(serial, signal);
+    const pointed = plan.line <= 0 && ["tap", "long_press"].includes(plan.action);
+    if (pointed) seen.layers ??= await surface.tree(serial, signal);
+    const at = (x, y) => {
+      const layer = hitAt(seen.layers, x, y);
+      return layer.name && layer.name !== layer.role ? layer : textAt(read, x, y, picture);
+    };
     const place = size ? (model.vision ? (x, y) => model.place(picture, x, y) : (x, y) => [x, y]) : () => { throw Error("there is no picture to give a place on, use a line"); };
-    move = resolve(plan, { lines, layers: seen.layers, look, place });
+    move = resolve(plan, { lines, look, place, at });
   } catch (error) {
     if (error.name !== "Error" || error.fatal !== undefined) throw error;
     return end({ text: plan.action, outcome: "refused, " + error.message });

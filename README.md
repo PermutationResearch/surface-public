@@ -6,6 +6,7 @@ Two more programs are in this repository, each with its own README:
 
 - [`rn-host`](rn-host/README.md) runs a real React Native screen, with React itself, and turns it into an app that Surface can open. It has a simulated Bluetooth radio with fake devices, and a tool that grades Surface's drawing against the same screen on a real phone. It needs Node.js 22.15 or later.
 - [`social-vision`](social-vision/README.md) is a separate Mac dashboard that reads shared tabs, clips and screenshots, and drafts posts with a local model. It runs on its own port and posts nothing.
+- [`phone-agent`](phone-agent/README.md) gives goals to a vision model that works on real phones through Surface. It has a saved queue of tasks, an HTTP API for customers, and asks before it sends, buys or deletes.
 
 ## Start a server
 
@@ -134,6 +135,7 @@ The two Node.js programs have their own tests:
 ```bash
 (cd rn-host && npm ci && npm test)
 (cd social-vision && node --test tests/*.test.mjs)
+(cd phone-agent && npm test)
 ```
 
 Each pull request runs the Rust tests and the program itself on Linux, macOS and Windows. Formatting, Clippy, the WASM comparison, the browser test and the Node.js tests run on Linux only.

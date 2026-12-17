@@ -1,0 +1,99 @@
+# Phone agent
+
+Give a goal, such as "Find out when the plumber comes", and a model works on a real Android phone until it is reached. It looks at the screen, takes one step, looks again, and has its result checked before it reports it. Tasks wait in a saved queue, so they survive a restart, and customers give and follow them over HTTP.
+
+It drives the phones through Surface's phone service and has no dependencies of its own. It needs Node 22.15 or later.
+
+## Start
+
+Surface has to run, with a phone that shows up in `GET /v1/devices`. Then, in this directory:
+
+```
+node src/main.mjs customer add ana
+node src/main.mjs phone give ana emulator-5554
+node src/main.mjs key add ana tasks
+node src/main.mjs key add ana approve
+npm start
+```
+
+A key is shown once. Only its hash is kept. Then give it work:
+
+```
+curl -H "Authorization: Bearer $KEY" -d '{"goal": "Which Android version is this phone on?"}' http://127.0.0.1:8792/v1/tasks
+```
+
+Customers, phones and keys can be changed while the service runs.
+
+## Models
+
+`PHONE_AGENT_MODEL` is the model for every customer without one of their own. A customer's own goes at the end of `customer add`.
+
+| What | Setting |
+| --- | --- |
+| Claude, the default | `{"kind": "anthropic"}`, with the key in `ANTHROPIC_API_KEY`. `model` is `claude-opus-5-5` and `effort` is `medium` unless you set them. |
+| llama-server, vLLM or a hosted service with the same interface | `{"kind": "openai", "model": "...", "url": "http://127.0.0.1:8080/v1", "keyEnv": "THEIR_KEY"}` |
+| Ollama | `{"kind": "ollama", "model": "..."}` |
+
+- `keyEnv` names the environment variable that holds the key. The key itself is never saved.
+- `"vision": false` is for a model that cannot see. It works from the screen's lines and the text reader.
+- `"points": 1000` is for a model that gives places in thousandths of the picture instead of pixels.
+- The service has to support JSON schemas. An answer that does not fit is refused, whatever the service.
+- With Claude, a request that its safety checks decline is tried on another Claude model in the same call.
+
+A hosted model receives the goal, the screen's text and its picture at every step.
+
+### The text reader
+
+Some apps draw their own screens and list nothing. For those, and for models that cannot see, a small local model can read the text from the picture. `./ocr.sh` serves one with llama.cpp, from `PHONE_AGENT_MODELS`:
+
+| Reader | Setting | On a picture of an inbox, 1170 by 2532, on an Apple silicon Mac |
+| --- | --- | --- |
+| PaddleOCR-VL-1.8, `./ocr.sh paddle` | `PHONE_AGENT_OCR='{"kind": "paddle"}'` | Every line and its place, with one accent lost. 7 seconds. |
+| VisionPsy2-850M, `./ocr.sh psy` | `PHONE_AGENT_OCR='{"kind": "lines"}'` | Four of the five names and two times left out, no places. 7 seconds. |
+
+Use PaddleOCR unless memory is short. That is one picture, not a benchmark.
+
+## What it will not do by itself
+
+These hold whatever the model answers:
+
+- **It asks before a step that counts.** A button such as Send, Post, Follow, Buy, Delete or Accept, and Enter outside a search field, waits for the owner, as does any step the model calls weighty. The task shows the exact step, what was typed and a picture. The yes is for that one step on that screen: it is used up before the phone is touched, and dropped if the screen has changed.
+- **A program cannot agree for the owner.** That takes the `approve` key. Keep it out of the program that gives tasks.
+- **It stops for a person** at a password field, a check for robots, a code, or a notice that the account is locked. It never signs in or gets past a check. Do that part on the phone, then `resume`.
+
+The rules know English and French button names. A button with no name, or in another language, is left to the model's own judgement, which can be wrong.
+
+## Tasks
+
+| Request | What it does |
+| --- | --- |
+| `POST /v1/tasks` | `goal`, and if you like `phone`, `max_steps` (200, up to 5000), `max_minutes` of work (60, up to 1440) and your own `id`. The same `id` again gives the same task. |
+| `GET /v1/tasks`, `GET /v1/tasks/{task}` | The tasks, newest first, with `status`, `limit` and `before`; or one of them. |
+| `GET /v1/tasks/{task}/events?after={n}` | Every step and what came of it. |
+| `POST /v1/tasks/{task}/pause`, `resume`, `cancel` | Takes effect before the next touch. |
+| `POST /v1/tasks/{task}/approvals/{id}` | `{"approve": true}` or `false`, with a `note` for the model. Needs the `approve` key. |
+| `GET /v1/phones` | Your phones, and whether they are on and busy. |
+
+A task is `queued`, `running`, `waiting` for a yes or no, `needs_person`, `paused`, `done`, `failed` or `cancelled`. `reason` says why. A phone is kept on its screen for 15 minutes while a person is needed (`PHONE_AGENT_HOLD_MINUTES`). Then it is freed, and a question nobody answered is withdrawn and the task paused.
+
+A task stays on the phone it began on. After a restart it goes on from its last step. If the program stopped in the middle of one, the model is told that the step may or may not have happened.
+
+## Customers
+
+A phone belongs to one customer, and a key reaches only that customer's tasks and phones. Another's are answered as if they did not exist. Before a phone goes to someone else, wipe it: it holds the last customer's accounts.
+
+They still share this computer, its Surface service and one database file, which keeps goals, typed text and the pictures of approvals in plain form. The service listens on this computer only. Put a server with HTTPS in front of it before others use it.
+
+## Settings
+
+| Variable | Default |
+| --- | --- |
+| `PHONE_AGENT_DIR` | `var` here, for the database |
+| `PHONE_AGENT_PORT` | 8792 |
+| `PHONE_AGENT_PARALLEL` | 4 tasks at once |
+| `SURFACE_URL` | `http://127.0.0.1:8787` |
+| `SURFACE_TOKEN`, or `SURFACE_OPTCHAT_DIR` with the `access-token` file | `../var/optchat` |
+
+## Checks
+
+`npm test` runs the tests against a pretend phone service and a scripted model.
