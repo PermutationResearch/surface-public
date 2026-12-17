@@ -5,6 +5,7 @@ import { existsSync, readFileSync, statSync } from "node:fs";
 import { registerHooks } from "node:module";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { transform } from "sucrase";
+import { sizeOfPictureFile } from "./picture.mjs";
 import { System, withSystem } from "./system.mjs";
 
 // Marks a screen's modules. The number makes every load a fresh copy.
@@ -62,8 +63,11 @@ registerHooks({
     if (!loadOf(url)) return next(url, context);
     const filePath = fileURLToPath(url);
     if (PICTURE.test(filePath)) {
-      // A picture is its path; Surface reads and decodes the file itself.
-      const source = `export default ${JSON.stringify({ uri: filePath })};`;
+      // A picture is its path, which Surface reads and decodes itself, and
+      // its own size, which is the size it has on a phone until a style says
+      // otherwise.
+      const picture = { uri: filePath, ...sizeOfPictureFile(filePath) };
+      const source = `export default ${JSON.stringify(picture)};`;
       return { format: "module", source, shortCircuit: true };
     }
     const { code } = transform(importRequiredPictures(readFileSync(filePath, "utf8")), {

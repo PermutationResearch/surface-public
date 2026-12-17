@@ -10,3 +10,7 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 surface-core = { path = "../surface-core" }
 zune-jpeg = "0.5"
+
+[[example]]
+name = "grade"
+test = true
