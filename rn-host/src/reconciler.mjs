@@ -194,6 +194,7 @@ function toSpec(node, dropped, tag, os) {
   const style = convertStyle(ios ? [IOS_STYLE[node.type], own] : own, dropped);
   if (node.type === "Text" && props.numberOfLines > 0) style.maxLines = props.numberOfLines;
 
+  if (node.type === "ScrollView" && props.horizontal) dropped.add("horizontal");
   const mode = node.type === "Image" ? props.resizeMode ?? StyleSheet.flatten(props.style).resizeMode : null;
   if (mode === "contain") style.resizeMode = mode;
   else if (mode && mode !== "cover") dropped.add(`resizeMode ${mode}`);

@@ -1,5 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { loadScreen, specFor } from "../src/render.mjs";
 
@@ -65,4 +68,28 @@ test("an iPhone's screen gets an iPhone's own controls and room", async () => {
   assert.deepEqual(bare.style, { color: "#000000", fontSize: 14 });
   const labels = JSON.stringify(body).match(/"label":"[^"]*"/g);
   assert.ok(labels.includes('"label":"Email me, on"') && labels.includes('"label":"Quiet hours, off"'), labels);
+});
+
+test("Touchables press, scroll content takes its style, and an unknown component is a stub", async (t) => {
+  const folder = mkdtempSync(join(tmpdir(), "surface-rn-"));
+  t.after(() => rmSync(folder, { recursive: true }));
+  const path = join(folder, "Odd.jsx");
+  writeFileSync(path, `import {
+  AppRegistry, ScrollView, Text as Words,
+  TouchableOpacity, Carousel,
+} from "react-native";
+const Odd = () => (
+  <ScrollView horizontal contentContainerStyle={{ padding: 9 }}>
+    <TouchableOpacity onPress={() => {}}><Words>Go</Words></TouchableOpacity>
+    <Carousel />
+  </ScrollView>
+);
+AppRegistry.registerComponent("Odd", () => Odd);`);
+  const { app, droppedStyles, missing } = specFor(...(await loadScreen(path, { os: "ios" })));
+  const body = app.screens.home.body;
+  assert.deepEqual(droppedStyles, ["horizontal"]);
+  assert.ok(missing.includes("Carousel"));
+  const [content] = body.children;
+  assert.equal(content.style.padding, 9);
+  assert.deepEqual(content.children.map((child) => child.type), ["Pressable", "Carousel"]);
 });

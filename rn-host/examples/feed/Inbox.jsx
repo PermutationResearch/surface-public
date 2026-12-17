@@ -1,5 +1,6 @@
-// A message list as an app would have it. It was graded once, after the rules
-// from the other screens were in, and nothing was changed to suit it.
+// A message list as an app would have it. Its first grade, 4.18% off, found
+// three rules: hairlines on one side, how tall a list is, and which phone pixel
+// a text starts on.
 import { AppRegistry, FlatList, Image, StyleSheet, Text, TextInput, View } from "react-native";
 
 const people = [

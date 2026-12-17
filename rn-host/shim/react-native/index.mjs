@@ -17,15 +17,28 @@ const host = (name) => name; // the JSX element type is the tag string itself
 export const View = host("View");
 export const Text = host("Text");
 export const Image = host("Image");
-export const ScrollView = host("ScrollView");
 export const TextInput = host("TextInput");
 export const Pressable = host("Pressable");
+// The older names for a thing to press. They differ in how they look while a
+// finger is on them, which Surface does not draw.
+export const TouchableOpacity = Pressable;
+export const TouchableHighlight = Pressable;
+export const TouchableWithoutFeedback = Pressable;
 export const Switch = host("Switch");
 export const SafeAreaView = host("SafeAreaView");
 export const KeyboardAvoidingView = host("View");
 
 // RN's Button is a composite with a `title` prop; keep that shape.
 export const Button = host("Button");
+
+// React Native lays what is in a scroll view out in a box inside it, which
+// `contentContainerStyle` styles. Without that style the box changes nothing.
+export function ScrollView({ contentContainerStyle, children, ...rest }) {
+  const inner = contentContainerStyle
+    ? React.createElement(View, { style: contentContainerStyle }, children)
+    : children;
+  return React.createElement("ScrollView", rest, inner);
+}
 
 // A minimal FlatList: map data through renderItem into a ScrollView. Enough to
 // render a list; windowing and the rest of the API are not implemented yet.
@@ -77,7 +90,8 @@ export const Dimensions = {
 // name. Surface renders an unknown tag as a labelled Stub, so a missing
 // component shows up on screen and in the ledger instead of crashing.
 const defined = {
-  View, Text, Image, ScrollView, TextInput, Pressable, Switch, SafeAreaView,
+  View, Text, Image, ScrollView, TextInput, Pressable, TouchableOpacity,
+  TouchableHighlight, TouchableWithoutFeedback, Switch, SafeAreaView,
   KeyboardAvoidingView, Button, FlatList, StyleSheet, AppRegistry, Platform,
   Dimensions, missing, default: undefined,
 };
