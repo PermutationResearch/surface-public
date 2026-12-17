@@ -7,7 +7,9 @@
 
 use std::sync::Arc;
 
-use crate::font::{block_height, glyphs, layout_text, line_height, one_line_width, TextStyle};
+use crate::font::{
+    block_height, box_side, glyphs, layout_text, line_height, one_line_width, TextStyle,
+};
 use crate::frame::Frame;
 use crate::geom::{
     Align, AxisSize, Color, Direction, Justify, Padding, Position, Rect, Style, DESK, TEXT_INSET,
@@ -472,7 +474,8 @@ fn text_inset(node: &Node) -> f32 {
 fn text_style(node: &Node) -> TextStyle {
     TextStyle {
         size: node.style.font_size,
-        bold: node.style.bold,
+        weight: node.style.weight,
+        apple: node.style.apple_text,
     }
 }
 
@@ -488,7 +491,7 @@ fn measure_leaf(surface: &Surface, id: usize, avail: TSize<AvailableSpace>) -> (
     let around_y = |built_in: f32| inset(node, 0.0, built_in).vertical() - pad.vertical();
     let control = |border_box: f32, padding: f32| (border_box - padding).max(0.0);
     let natural = match &node.widget {
-        Widget::Text(t) => one_line_width(t, fs) + around_x(text_inset(node)),
+        Widget::Text(t) => box_side(one_line_width(t, fs), fs) + around_x(text_inset(node)),
         Widget::Button(l) => {
             (one_line_width(l, fs) + around_x(12.0)).max(control(64.0, pad.horizontal()))
         }
@@ -506,7 +509,7 @@ fn measure_leaf(surface: &Surface, id: usize, avail: TSize<AvailableSpace>) -> (
     let text_h = |text: &str| block_height(text, fs, (fill - around_x(text_inset(node))).max(1.0));
     let height = match &node.widget {
         Widget::Text(t) if t.is_empty() => 0.0,
-        Widget::Text(t) => text_h(t) + around_y(text_inset(node)),
+        Widget::Text(t) => box_side(text_h(t), fs) + around_y(text_inset(node)),
         Widget::Button(l) => control(44.0, pad.vertical()).max(text_h(l) + around_y(8.0)),
         Widget::TextField { .. } => {
             control(44.0, pad.vertical()).max(line_height(fs) + around_y(12.0))
@@ -912,17 +915,23 @@ fn paint_string(
         } else {
             0.0
         };
-        let left = (x + slack).round() as i32;
-        let top = (y + index as f32 * step).round() as i32;
-        for glyph in glyphs(line, style) {
+        for glyph in glyphs(line, style, (x, y), (slack, index as f32 * step)) {
             for (row, coverage) in glyph.rows().enumerate() {
-                let py = top + glyph.y + row as i32;
+                let py = glyph.y + row as i32;
                 let hidden = (py + 1) as f32 <= clip.y || py as f32 >= clip.y + clip.h;
                 if !hidden {
-                    let ink = coverage
-                        .iter()
-                        .map(|&share| color.scale_alpha(f32::from(share) / 255.0));
-                    fill_row(draw, left + glyph.x, py, ink, clip);
+                    // An emoji's pixels come in colours of their own.
+                    let own = glyph.own_colors(row);
+                    let seen = f32::from(color.a) / 255.0;
+                    let ink = coverage.iter().enumerate().map(|(at, &share)| {
+                        match own.map(|own| &own[at * 4..at * 4 + 4]) {
+                            Some(&[r, g, b, cover]) if cover > 0 => {
+                                Color::rgba(r, g, b, cover).scale_alpha(seen)
+                            }
+                            _ => color.scale_alpha(f32::from(share) / 255.0),
+                        }
+                    });
+                    fill_row(draw, glyph.x, py, ink, clip);
                 }
             }
         }

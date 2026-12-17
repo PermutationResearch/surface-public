@@ -113,7 +113,7 @@ export class Session {
       });
       return id;
     };
-    const { app, droppedStyles } = serialize(this.container, this.name, tag);
+    const { app, droppedStyles } = serialize(this.container, this.name, tag, this.system.os);
     const rest = { droppedStyles, errors: [...this.errors], missing: [...this.system.missing] };
     const { dialog } = this.system;
     if (!dialog) return { app, interactive, dialog: null, ...rest };

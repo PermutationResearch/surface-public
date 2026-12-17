@@ -159,12 +159,15 @@ function toSpec(node, dropped, tag) {
   return spec;
 }
 
-export function serialize(container, name = "RNApp", tag = () => null) {
+export function serialize(container, name = "RNApp", tag = () => null, os = "surface") {
   const dropped = new Set();
   const roots = container.children.map((child) => toSpec(child, dropped, tag)).filter(Boolean);
   const body = roots.length === 1 ? roots[0] : { type: "View", children: roots };
   // A phone's `Text` is exactly as big as its words, so Surface's own room
   // around text is switched off for these screens.
   const app = { name, entry: "home", text_inset: 0, screens: { home: { body } } };
+  // An iPhone's screen is in an iPhone's typeface. Surface has it on a Mac,
+  // and keeps its own on other computers.
+  if (os === "ios") app.font = "apple";
   return { app, droppedStyles: [...dropped] };
 }

@@ -451,6 +451,123 @@ fn a_room_around_text_out_of_range_is_refused() {
     }
 }
 
+/// `app` in the typeface of an iPhone.
+fn apple(mut app: Value) -> Value {
+    app["font"] = json!("apple");
+    app
+}
+
+/// How much the red text of these tests has taken from the white screen.
+fn ink(session: &Session) -> u64 {
+    let shot = session.screenshot();
+    shot.pixels
+        .chunks(4)
+        .map(|pixel| u64::from(255 - pixel[1]))
+        .sum()
+}
+
+#[test]
+fn an_app_in_an_iphones_typeface_is_drawn_in_it_on_a_mac_and_in_inter_elsewhere() {
+    let inter = open_app(one_label(Some(0.0))).unwrap();
+    let asked = open_app(apple(one_label(Some(0.0)))).unwrap();
+    assert_eq!(inter.screen()["font"], "inter");
+    let same = inter.screenshot().pixels == asked.screenshot().pixels;
+    if !surface_core::font::APPLE_TEXT {
+        assert!(same, "this computer has only Inter");
+        assert_eq!(asked.screen()["font"], "inter");
+        return;
+    }
+    assert!(!same, "the words are in another typeface");
+    assert_eq!(asked.screen()["font"], "apple");
+    // An iPhone's line is 2444/2048 of the font size, and it gives a text a
+    // box of its own whole pixels, three to a unit, rounded up.
+    let t = frame(&asked, "t");
+    let line = 13.0 * 2444.0 / 2048.0;
+    assert!(
+        t.h >= line && t.h < line + 1.0 / 3.0 + 0.01,
+        "height {}",
+        t.h
+    );
+    for side in [t.w, t.h] {
+        let pixels = side * 3.0;
+        assert!(
+            (pixels - pixels.round()).abs() < 0.01,
+            "{side} is not whole pixels"
+        );
+    }
+    let ink = red_ink(&asked);
+    assert!(!ink.is_empty(), "the words are drawn");
+    let inside = |&(x, y): &(f32, f32)| {
+        x >= t.x - 1.0 && x <= t.x + t.w + 1.0 && y >= t.y - 1.0 && y <= t.y + t.h + 1.0
+    };
+    assert!(ink.iter().all(inside), "and stay in their box {t:?}");
+}
+
+#[test]
+fn an_iphones_typeface_has_every_weight_and_inter_two() {
+    let weighing = |font: fn(Value) -> Value, weight: &str| {
+        let mut app = font(one_label(Some(0.0)));
+        app["screens"]["home"]["body"]["children"][0]["style"]["fontWeight"] = json!(weight);
+        ink(&open_app(app).unwrap())
+    };
+    let inter = |app| app;
+    assert!(weighing(inter, "600") > weighing(inter, "400"));
+    assert_eq!(weighing(inter, "700"), weighing(inter, "600"));
+    assert_eq!(weighing(inter, "bold"), weighing(inter, "600"));
+    if surface_core::font::APPLE_TEXT {
+        let steps =
+            ["200", "400", "500", "600", "700", "900"].map(|weight| weighing(apple, weight));
+        assert!(steps.windows(2).all(|pair| pair[0] < pair[1]), "{steps:?}");
+        assert_eq!(weighing(apple, "bold"), weighing(apple, "700"));
+    }
+}
+
+#[test]
+fn text_in_an_iphones_typeface_wraps_inside_its_box() {
+    if !surface_core::font::APPLE_TEXT {
+        return;
+    }
+    let words = "Early light on the lake, before the boats go out";
+    let mut app = apple(one_label(Some(0.0)));
+    let label = &mut app["screens"]["home"]["body"]["children"][0];
+    label["text"] = json!(words);
+    label["style"]["width"] = json!(120);
+    let s = open_app(app).unwrap();
+    let t = frame(&s, "t");
+    let line = 13.0 * 2444.0 / 2048.0;
+    let lines = (t.h / line).round();
+    assert!(
+        lines >= 3.0,
+        "{words:?} takes several lines in 120 units, not {lines}"
+    );
+    close(t.h, lines * line, "as tall as its lines");
+    let right = red_ink(&s).iter().map(|p| p.0).fold(0.0, f32::max);
+    assert!(right <= t.x + 120.0, "ink reaches {right}, past the box");
+}
+
+#[test]
+fn an_emoji_in_an_iphones_typeface_keeps_its_own_colours() {
+    if !surface_core::font::APPLE_TEXT {
+        return;
+    }
+    let mut app = apple(one_label(Some(0.0)));
+    app["screens"]["home"]["body"]["children"][0]["text"] = json!("\u{1F600}");
+    let shot = open_app(app).unwrap().screenshot();
+    let yellow = |pixel: &[u8]| pixel[0] > 200 && pixel[1] > 150 && pixel[2] < 120;
+    assert!(
+        shot.pixels.chunks(4).any(yellow),
+        "the face is yellow, not the text's red"
+    );
+}
+
+#[test]
+fn a_typeface_surface_does_not_know_is_refused() {
+    let mut app = one_label(None);
+    app["font"] = json!("comic");
+    let error = open_app(app).err().expect("refused");
+    assert!(error.contains("font") && error.contains("comic"), "{error}");
+}
+
 #[test]
 fn with_both_sizes_the_one_along_the_parent_stays_and_the_ratio_sets_the_other() {
     // Measured on a phone: React Native gives a bundled 1080x720 photo styled

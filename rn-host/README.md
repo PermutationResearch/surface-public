@@ -113,6 +113,7 @@ run yet, because the first grading was done on a Windows PC:
 ```bash
 cd grade-app && npm install && npm start -- --ios           # installs Expo Go in the simulator
 xcrun simctl io booted screenshot phone-ios.png             # in a second terminal, once the feed shows
+node src/render.mjs examples/feed/Feed.jsx ios > /tmp/feed.json   # the spec, with an iPhone's text
 ```
 
 Use an iPhone simulator whose screen is at least 390 by 844 units at 3 pixels
@@ -139,6 +140,58 @@ two are now fixed, which leaves 15.9% off:
 
 Next: grade the same screen against iOS on a Mac, and bundle Roboto so that
 Android's text can be matched.
+
+### Grade Apple's text without an iPhone
+
+A screen opened as `ios` is sent with `font: "apple"`, and on a Mac Surface then
+measures and draws its text with Core Text in the system typeface. To get the
+spec of a screen as an iPhone's:
+
+```bash
+node src/render.mjs examples/feed/Feed.jsx ios > /tmp/feed-ios.json
+```
+
+`grade-app/uikit-texts.swift` makes the picture to grade that text against. It
+is UIKit itself, built for the Mac, so it needs Xcode and no simulator. It lays
+out and draws a list of texts with TextKit, as React Native does on an iPhone.
+
+```bash
+sh grade-app/build-uikit-texts.sh
+grade-app/uikit-texts texts.json uikit.png uikit-texts.json
+cargo run -p surface-runtime --example grade -- app.json uikit.png out \
+  --scale 3 --texts uikit-texts.json
+```
+
+`texts.json` lists each text of `app.json` with its size, weight and place:
+`[{"text": "Follow", "size": 13, "weight": 600, "x": 16, "y": 210, "width": 358}]`,
+with `"color": "#rrggbb"` and `"align": "center"` where the text has them.
+
+Graded this way on macOS 26.5, on two screens of 37 texts in all (sizes 9 to
+40, all nine weights, places off the pixel grid, centred, coloured, wrapped,
+with a line break, in five scripts and with emoji):
+
+| Screen | Inter, pixels off | Apple's text, pixels off |
+| --- | --- | --- |
+| 11 texts in rows | 5.68% | 0.00%, every pixel identical |
+| 26 texts placed by hand | 16.52% | 0.01% |
+
+The 19 pixels left on the second screen are where one text runs over another.
+Surface mixes the two at one pixel a unit and a phone at three. Coloured text
+and emoji are within 9 of 255 a channel, and black text is identical.
+
+What this does not show:
+
+- It is UIKit on a Mac, not an iPhone. Two things were set by hand to an
+  iPhone's values, in the tool and in Surface alike: a line is 2444/2048 of the
+  font size tall with its baseline 1950/2048 down, where a Mac's is a little
+  taller and in whole units, and text is not thickened as a Mac thickens it
+  for its own screens. Both are still to be confirmed against a picture from an
+  iPhone or the iOS Simulator.
+- Only text was compared. Pictures, corners and borders are drawn as before.
+- Surface still draws one pixel a unit. It matches an iPhone's picture averaged
+  down three to one, not its 1170 pixels across.
+- A box is placed on the phone's pixels only where it holds text. Yoga does it
+  for every box.
 
 To keep a screen running and drive it, start the server and send it events. A
 target is the element's `id` from `interactive`, its `testID` or its visible text.
@@ -209,8 +262,9 @@ works with a real device.
   `flexShrink`, `flexBasis`, `flexWrap`, `alignItems`, `alignSelf`,
   `justifyContent`, `gap`, `padding` and `margin` with their per-side forms,
   `position` with insets, `width`, `height` and `aspectRatio`.
-- `color`, `backgroundColor`, `fontSize`, `fontWeight` (regular or semi-bold) and
-  `textAlign: "center"`, drawn with the Inter typeface.
+- `color`, `backgroundColor`, `fontSize`, `fontWeight` and `textAlign: "center"`,
+  drawn with the Inter typeface in regular or semi-bold. A screen opened as
+  `ios` is drawn in an iPhone's typeface with every weight, on a Mac.
 - `borderRadius`, `borderWidth` and `borderColor`, on views and on images.
 - Local pictures: `import photo from "./photo.jpg"`, `require("./photo.png")` or
   `{ uri: "/full/path.jpg" }`. Surface reads PNG and JPEG files from the folder
@@ -228,9 +282,9 @@ works with a real device.
 - **TypeScript screens** are not supported.
 - **Pictures:** web addresses are not fetched, `resizeMode` is always cover, and
   `@2x`/`@3x` files are not picked up.
-- **Text fidelity:** Surface draws Inter, not the platform font, and adds 4px
-  around every `Text`, so text sits slightly looser than on a device. A `Text`
-  inside a `Text` takes the outer one's weight and colour.
+- **Text fidelity:** Surface draws Inter, not Android's font, and an iPhone's
+  only on a Mac. `lineHeight` and `letterSpacing` are dropped. A `Text` inside
+  a `Text` takes the outer one's weight and colour.
 - **Unknown *named* imports:** the ledger catches unknown access on the default
   import; a bare `import { Something } from "react-native"` for an undefined
   `Something` still fails at transpile. Covering those needs a resolver step.

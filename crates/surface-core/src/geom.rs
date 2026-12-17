@@ -217,7 +217,11 @@ pub struct Style {
     pub border_width: f32,
     /// Corner radius of the background, border and picture.
     pub radius: f32,
-    pub bold: bool,
+    /// How heavy the text is, counted the way CSS does: 400 is regular.
+    pub weight: u16,
+    /// Text in Apple's typeface, as an iPhone draws it, where the computer
+    /// can. See `font::APPLE_TEXT`.
+    pub apple_text: bool,
     /// Room a `Text` keeps clear on every side of its words when its padding
     /// is smaller. React Native's `Text` keeps none, so its screens set 0.
     pub text_inset: f32,
@@ -250,7 +254,8 @@ impl Default for Style {
             border: None,
             border_width: 0.0,
             radius: 0.0,
-            bold: false,
+            weight: 400,
+            apple_text: false,
             text_inset: TEXT_INSET,
         }
     }

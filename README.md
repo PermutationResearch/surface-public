@@ -82,6 +82,14 @@ curl -fsS -H "$auth" -H 'Content-Type: application/json' -d '{"agent":"reply-che
 
 A number from an old look is refused when the screen may have changed since. Typing takes plain English characters only, and what was typed is not logged.
 
+## Text as an iPhone draws it
+
+Surface draws text in its own typeface, Inter, and the same on every computer. An app whose JSON has `"font": "apple"` is drawn in an iPhone's typeface instead: each line is measured and drawn by the Mac's own text engine, three pixels to a unit as an iPhone has them, and averaged down to Surface's one. Kerning, the letter spacing Apple gives each size, all nine weights, other scripts and emoji in colour come with it.
+
+Only a Mac can do this. Apple's typeface may not be shipped, so on Windows and Linux the same app stays in Inter. `font` in a session's `screen` says which one a screen got, and the page shows what the server drew. A React Native screen opened as `ios` asks for it by itself.
+
+Text drawn this way was compared with UIKit's own drawing of the same texts on a Mac and matched it pixel for pixel. It has not been compared with a picture from an iPhone yet. [The React Native notes](rn-host/README.md#grade-apples-text-without-an-iphone) say how, and what is still open.
+
 ## Connect an agent
 
 Every `/v1` request including WebSocket upgrades needs a bearer token. Treat it as full control of this local instance. The server creates a private token file unless you set `SURFACE_TOKEN` before startup. The default directory is `var/optchat`, relative to the server working directory. Override it with `SURFACE_OPTCHAT_DIR`.

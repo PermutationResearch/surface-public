@@ -167,6 +167,16 @@ impl Session {
         accessibility(&self.surface)
     }
 
+    /// The typeface the screen is drawn in: `apple` when the app asks for an
+    /// iPhone's and this computer has it, and `inter` otherwise.
+    pub fn font(&self) -> &'static str {
+        if surface_core::font::APPLE_TEXT && self.app.font.as_deref() == Some("apple") {
+            "apple"
+        } else {
+            "inter"
+        }
+    }
+
     pub fn screenshot(&self) -> Frame {
         paint(&self.surface, self.clock.opacity)
     }
@@ -180,6 +190,7 @@ impl Session {
             "focused": self.focused,
             "revision": self.revision,
             "missing_apis": self.missing,
+            "font": self.font(),
             "device": {"name": self.device.name, "width": self.device.width, "height": self.device.height, "hz": self.device.hz},
         })
     }

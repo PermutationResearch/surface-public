@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleIdentifier</key><string>local.surface.uikit-texts</string>
+  <key>CFBundleName</key><string>uikit-texts</string>
+  <!-- 6 is the Mac. As an iPad app, UIKit on a Mac shows everything at 77% and
+       spaces the letters of small text for that, which no iPhone does. -->
+  <key>UIDeviceFamily</key><array><integer>6</integer></array>
+</dict>
+</plist>
