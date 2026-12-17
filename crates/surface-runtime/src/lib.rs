@@ -7,6 +7,7 @@
 
 pub mod build;
 mod images;
+pub mod keyboard;
 mod observation;
 mod recording;
 pub mod session;

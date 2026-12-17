@@ -1,7 +1,7 @@
 //! Grades Surface's drawing of an app against the same screen on a real phone.
 //!
 //!   cargo run -p surface-runtime --example grade -- app.json phone.png out-dir \
-//!       [--at X,Y] [--scale N] [--tolerance N] [--texts phone-texts.json]
+//!       [--at X,Y] [--scale N] [--tolerance N] [--texts phone-texts.json] [--parts]
 //!
 //! `phone.png` is a picture of the phone showing the same screen. `--at` is
 //! where the screen starts in it, in the picture's pixels, and `--scale` how
@@ -10,10 +10,16 @@
 //! pixel is compared. A pixel is off when a colour channel differs by more than
 //! the tolerance, 12 unless given.
 //!
+//! While a keyboard is up only what is above it counts: Surface draws a plain
+//! box there, not the keys.
+//!
 //! `--texts` is what the phone says is on screen, as
 //! `[{"text": "...", "x": 0, "y": 0, "w": 0, "h": 0}]` in Surface's units, from
 //! the screen's top left corner. Each text Surface shows is looked up there and
 //! reported when its place or size is more than one unit away.
+//!
+//! `--parts` grades each box that has a `testID` by itself, with the room down
+//! to the next one, so a difference can be put down to one thing.
 //!
 //! `out-dir` gets `surface.png`, `phone.png`, `off.png` and `report.json`.
 //! Set `SURFACE_ASSETS` to the folder holding the app's pictures.
@@ -24,7 +30,7 @@ use serde_json::{json, Value};
 use surface_core::{decode_png, diff_frames, encode_png, Frame};
 use surface_runtime::{load_app_json, Session};
 
-const USAGE: &str = "usage: grade <app.json> <phone.png> <out-dir> [--at X,Y] [--scale N] [--tolerance N] [--texts phone-texts.json]";
+const USAGE: &str = "usage: grade <app.json> <phone.png> <out-dir> [--at X,Y] [--scale N] [--tolerance N] [--texts phone-texts.json] [--parts]";
 /// A text counts as out of place when a side is further away than this.
 const NEAR: f64 = 1.0;
 
@@ -36,6 +42,7 @@ struct Ask {
     scale: Option<u32>,
     tolerance: u8,
     texts: Option<String>,
+    parts: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -61,10 +68,15 @@ fn main() {
 fn ask(args: Vec<String>) -> Result<Ask, String> {
     let mut plain = Vec::new();
     let (mut at, mut scale, mut tolerance, mut texts) = ((0, 0), None, 12, None);
+    let mut parts = false;
     let mut args = args.into_iter();
     while let Some(arg) = args.next() {
         if !arg.starts_with("--") {
             plain.push(arg);
+            continue;
+        }
+        if arg == "--parts" {
+            parts = true;
             continue;
         }
         let value = args.next().ok_or(format!("{arg} needs a value"))?;
@@ -95,6 +107,7 @@ fn ask(args: Vec<String>) -> Result<Ask, String> {
         scale,
         tolerance,
         texts,
+        parts,
     })
 }
 
@@ -108,6 +121,12 @@ fn grade(ask: &Ask) -> Result<(), String> {
         .scale
         .unwrap_or((picture.width.saturating_sub(ask.at.0) / ours.width).max(1));
     let theirs = shrink(&picture, ask.at, scale, ours.width, ours.height)?;
+    let keyboard = session.screen()["keyboard"]["y"].as_f64();
+    let rows = keyboard.map_or(ours.height, |y| (y as u32).min(ours.height));
+    let (ours, theirs) = (top(ours, rows), top(theirs, rows));
+    if rows < session.device.height as u32 {
+        println!("a keyboard is up: only the {rows} rows above it count");
+    }
 
     let (stats, off) = diff_frames(&ours, &theirs, ask.tolerance);
     let (exact, _) = diff_frames(&ours, &theirs, 0);
@@ -134,6 +153,18 @@ fn grade(ask: &Ask) -> Result<(), String> {
         share(exact.different)
     );
 
+    if ask.parts {
+        let rows = parts(&session.tree_json(), &ours, &theirs, ask.tolerance);
+        for row in &rows {
+            println!(
+                "  {:<28} {:>6} off, {:>5.1}%",
+                row["part"].as_str().unwrap_or(""),
+                row["off"],
+                row["off_percent"].as_f64().unwrap_or(0.0)
+            );
+        }
+        report["parts"] = json!(rows);
+    }
     if let Some(path) = &ask.texts {
         let listed: Value =
             serde_json::from_slice(&read(path)?).map_err(|err| format!("{path}: {err}"))?;
@@ -183,6 +214,15 @@ fn grade(ask: &Ask) -> Result<(), String> {
     )
 }
 
+/// The first rows of a picture.
+fn top(mut picture: Frame, rows: u32) -> Frame {
+    picture.height = rows;
+    picture
+        .pixels
+        .truncate(picture.width as usize * rows as usize * 4);
+    picture
+}
+
 /// Averages each `scale` by `scale` block of the phone's picture into one pixel.
 fn shrink(
     picture: &Frame,
@@ -222,6 +262,43 @@ fn shrink(
         height,
         pixels,
     })
+}
+
+/// Counts what is off in the full-width band of each named box: from its top
+/// to the top of the next one down, or to the bottom of the screen.
+fn parts(tree: &Value, ours: &Frame, theirs: &Frame, tolerance: u8) -> Vec<Value> {
+    let mut tops = Vec::new();
+    named(tree, &mut tops);
+    tops.sort_by(|a, b| a.1.total_cmp(&b.1));
+    let row = |y: f64| (y.max(0.0).round() as u32).min(ours.height);
+    let ends: Vec<u32> = tops.iter().skip(1).map(|next| row(next.1)).collect();
+    tops.iter()
+        .enumerate()
+        .map(|(i, (name, top))| {
+            let (from, to) = (row(*top), ends.get(i).copied().unwrap_or(ours.height));
+            let span = (from * ours.width) as usize * 4..(to * ours.width) as usize * 4;
+            let pairs = ours.pixels[span.clone()].as_chunks::<4>().0.iter();
+            let off = pairs
+                .zip(theirs.pixels[span].as_chunks::<4>().0)
+                .filter(|(a, b)| a.iter().zip(*b).any(|(a, b)| a.abs_diff(*b) > tolerance))
+                .count();
+            let all = ((to - from) * ours.width).max(1);
+            json!({"part": name, "from": from, "to": to, "off": off,
+                "off_percent": 100.0 * off as f64 / f64::from(all)})
+        })
+        .collect()
+}
+
+fn named(node: &Value, out: &mut Vec<(String, f64)>) {
+    if let Some(name) = node["testID"]
+        .as_str()
+        .filter(|name| !name.is_empty() && !name.starts_with("stub-"))
+    {
+        out.push((name.into(), node["frame"]["y"].as_f64().unwrap_or(0.0)));
+    }
+    for child in node["children"].as_array().into_iter().flatten() {
+        named(child, out);
+    }
 }
 
 /// The average distance of a colour channel, leaving out the alpha.
@@ -336,14 +413,40 @@ mod tests {
     }
 
     #[test]
+    fn parts_count_only_their_own_band() {
+        let white = Frame {
+            width: 2,
+            height: 6,
+            pixels: vec![255; 2 * 6 * 4],
+        };
+        let mut dark = white.clone();
+        // Two pixels in row 1, one in row 5, and one above both parts.
+        for pixel in [0, 2, 3, 11] {
+            dark.pixels[pixel * 4] = 0;
+        }
+        let tree = json!({"children": [
+            {"testID": "low", "frame": {"y": 4.0}}, {"testID": "high", "frame": {"y": 1.0}}]});
+        let rows = parts(&tree, &white, &dark, 12);
+        assert_eq!(
+            (&rows[0]["part"], &rows[0]["off"]),
+            (&json!("high"), &json!(2))
+        );
+        assert_eq!(
+            (&rows[1]["part"], &rows[1]["off"]),
+            (&json!("low"), &json!(1))
+        );
+    }
+
+    #[test]
     fn options_are_read_and_three_paths_are_needed() {
         let words = |text: &str| text.split(' ').map(String::from).collect::<Vec<_>>();
         let ask = ask(words(
-            "a.json p.png out --at 0,180 --scale 3 --texts t.json",
+            "a.json p.png out --parts --at 0,180 --scale 3 --texts t.json",
         ))
         .unwrap();
         assert_eq!((ask.at, ask.scale, ask.tolerance), ((0, 180), Some(3), 12));
         assert_eq!(ask.texts.as_deref(), Some("t.json"));
+        assert!(ask.parts);
         assert!(super::ask(words("a.json p.png")).is_err());
         assert!(super::ask(words("a.json p.png out --at 5")).is_err());
     }

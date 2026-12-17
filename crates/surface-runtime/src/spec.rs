@@ -5,6 +5,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
+use crate::keyboard::{AvoidSpec, KeyboardSpec, Taps};
 use crate::syntax::{parse_jsx, parse_swiftui};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -30,6 +31,17 @@ pub struct AppSpec {
     /// with 1, they are drawn on Surface's own pixels.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pixels: Option<u8>,
+    /// Text fields have no look of their own, as on a phone: the app's style is
+    /// all there is. Without it Surface gives them a background and a border.
+    #[serde(
+        default,
+        alias = "plainFields",
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    pub plain_fields: bool,
+    /// The `name` of the field that has the focus when the app opens.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub focus: String,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -72,6 +84,30 @@ pub struct NodeSpec {
     pub repeat_from: String,
     #[serde(default, alias = "onPress")]
     pub on_press: Option<PressSpec>,
+    /// The phone's keyboard this field brings up when it gets the focus.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keyboard: Option<KeyboardSpec>,
+    /// What a touch in this scroll view does to a keyboard that is up.
+    #[serde(
+        default,
+        alias = "keyboardTaps",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub keyboard_taps: Option<Taps>,
+    /// Dragging this scroll view puts the keyboard away.
+    #[serde(
+        default,
+        alias = "dragHidesKeyboard",
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    pub drag_hides_keyboard: bool,
+    /// This view makes room for the keyboard.
+    #[serde(
+        default,
+        alias = "avoidKeyboard",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub avoid_keyboard: Option<AvoidSpec>,
     #[serde(default)]
     pub children: Vec<NodeSpec>,
 }
@@ -226,6 +262,49 @@ pub struct StyleSpec {
     pub font_weight: Option<Value>,
     #[serde(default, alias = "textAlign", skip_serializing_if = "Option::is_none")]
     pub text_align: Option<String>,
+    #[serde(default, alias = "minWidth", skip_serializing_if = "Option::is_none")]
+    pub min_width: Option<Value>,
+    #[serde(default, alias = "minHeight", skip_serializing_if = "Option::is_none")]
+    pub min_height: Option<Value>,
+    #[serde(default, alias = "maxWidth", skip_serializing_if = "Option::is_none")]
+    pub max_width: Option<Value>,
+    #[serde(default, alias = "maxHeight", skip_serializing_if = "Option::is_none")]
+    pub max_height: Option<Value>,
+    #[serde(default, alias = "lineHeight", skip_serializing_if = "Option::is_none")]
+    pub line_height: Option<f32>,
+    #[serde(default, alias = "maxLines", skip_serializing_if = "Option::is_none")]
+    pub max_lines: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opacity: Option<f32>,
+    #[serde(default, alias = "zIndex", skip_serializing_if = "Option::is_none")]
+    pub z_index: Option<i32>,
+    #[serde(
+        default,
+        alias = "borderTopWidth",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub border_top_width: Option<f32>,
+    #[serde(
+        default,
+        alias = "borderRightWidth",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub border_right_width: Option<f32>,
+    #[serde(
+        default,
+        alias = "borderBottomWidth",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub border_bottom_width: Option<f32>,
+    #[serde(
+        default,
+        alias = "borderLeftWidth",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub border_left_width: Option<f32>,
+    /// `"contain"` shows the whole picture. Without it the picture covers its box.
+    #[serde(default, alias = "resizeMode", skip_serializing_if = "Option::is_none")]
+    pub resize_mode: Option<String>,
     /// `"hidden"` cuts off what sticks out of the box, and so does `"scroll"`,
     /// as on a phone's plain view. `"visible"`, the usual, lets it show.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -318,6 +397,8 @@ fn single_screen(name: &str, body: NodeSpec) -> AppSpec {
         text_inset: None,
         font: None,
         pixels: None,
+        plain_fields: false,
+        focus: String::new(),
     }
 }
 

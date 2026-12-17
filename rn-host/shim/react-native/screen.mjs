@@ -15,6 +15,10 @@ export const Platform = {
   select: (spec) => spec[system.os] ?? spec.native ?? spec.default,
 };
 
+// The thinnest line a phone can draw is one of its pixels, 3 to a unit on an iPhone.
+export const StyleSheet =
+  system.os === "ios" ? { ...base.StyleSheet, hairlineWidth: 1 / 3 } : base.StyleSheet;
+
 const NAMES = [
   "ACCESS_BACKGROUND_LOCATION", "ACCESS_COARSE_LOCATION", "ACCESS_FINE_LOCATION",
   "BLUETOOTH_ADVERTISE", "BLUETOOTH_CONNECT", "BLUETOOTH_SCAN", "CAMERA",
@@ -60,7 +64,15 @@ export const PermissionsAndroid = {
   },
 };
 
-const own = { Platform, PermissionsAndroid };
+// The on-screen keyboard. It is up while a field has the focus, on an iPhone.
+export const Keyboard = {
+  dismiss: () => system.keyboard.dismiss(),
+  isVisible: () => system.keyboard.metrics != null,
+  metrics: () => system.keyboard.metrics ?? undefined,
+  addListener: (name, listener) => system.keyboard.listen(name, listener),
+};
+
+const own = { Platform, PermissionsAndroid, StyleSheet, Keyboard };
 export default new Proxy(base, {
   get(target, name) {
     if (Object.hasOwn(own, name)) return own[name];

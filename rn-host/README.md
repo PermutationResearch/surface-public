@@ -119,7 +119,8 @@ node src/render.mjs examples/feed/Feed.jsx ios > /tmp/feed.json   # the spec, as
 Use an iPhone simulator with 3 pixels to a unit and a screen of at least 390
 by 844 units. An iPhone 16e is exactly that size, and nothing of iOS covered
 the box there. The box starts at the top left, so grade with
-`--at 0,0 --scale 3`. iOS has no list of texts to give `--texts`.
+`--at 0,0 --scale 3`. `grade-app/shoot-ios.sh` does the first three steps for
+one named screen.
 
 `EXPO_PUBLIC_SCREEN=Shapes` in front of the start command shows
 `examples/feed/Shapes.jsx` instead of the feed. With `CI=1` Expo does not wait
@@ -243,11 +244,13 @@ SURFACE_ASSETS=$PWD/examples/feed \
 | `Feed.jsx`, the photo feed | 2.87% in Inter, 2.19% in Apple's text | 0.00%, 10 of 329,160 | 0.22 of 255 |
 | `Shapes.jsx`, boxes, borders and pictures | 8.60% | 0.02%, 79 of 329,160 | 0.15 of 255 |
 
+[How Surface compares with an iPhone](IOS.md) has the grades of four later
+screens, the method, what is still missing and when it is good enough.
+
 The feed came first. Three rules took it from 2.19% to 10 pixels. `Shapes.jsx`
 was then written to check them on a screen they were not worked out on: 8.60%
 of it was off, which corrected the first rule and found four more. Since then
-it is no longer a screen the rules have not seen, and no third screen has been
-graded.
+it is no longer a screen the rules have not seen.
 
 - **Where a box goes.** React Native moves a box's place in its parent to the
   nearest phone pixel, a half going up, and makes it as wide as lies between
@@ -288,8 +291,8 @@ What is still open:
   largest difference on the feed is 17.
 - A view that cuts off what sticks out cuts along its straight edges. It does
   not round its children off at its corners.
-- Border widths under half a phone pixel, borders with a different width or
-  colour on each side, `resizeMode`, `opacity` and shadows were not graded.
+- Borders with a different colour on each side are not drawn, and neither are
+  shadows. [IOS.md](IOS.md) lists what else is missing.
 - `pixels` is a whole number, so it does not fit an Android phone with 2.625
   pixels to a unit.
 
@@ -305,10 +308,15 @@ POST   /sessions            {"path": "examples/Tickets.jsx"}
 GET    /sessions/:id
 POST   /sessions/:id/press  {"target": "New request"}
 POST   /sessions/:id/type   {"target": "f0", "text": "leak"}
+POST   /sessions/:id/return {}
 GET    /sessions/:id/bluetooth
 POST   /sessions/:id/bluetooth  {"action": "add", ...}
 DELETE /sessions/:id
 ```
+
+On an iPhone a field that gets the focus brings the keyboard up. Replies then
+have `keyboard`, with where it starts, and `note`, for when a press only hid it.
+[IOS.md](IOS.md#the-keyboard) has the rules.
 
 A handler that throws fails its request. One that fails later, after an `await`,
 is listed in `errors` on the next reads. A bug in a timer is only logged. None of

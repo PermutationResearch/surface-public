@@ -11,6 +11,7 @@ use surface_core::{
 };
 
 use crate::build::build;
+use crate::keyboard::Rules;
 use crate::recording::MAX_ROUTES;
 use crate::spec::{device, AppSpec, Device};
 use serde::{Deserialize, Serialize};
@@ -29,6 +30,8 @@ pub struct Query {
     pub label: String,
     pub contains: String,
 }
+
+const UNDER_KEYBOARD: &str = "the keyboard covers that place; scroll, or hide the keyboard first";
 
 impl Query {
     pub fn empty() -> Self {
@@ -79,6 +82,7 @@ pub struct Session {
     pub revision: u64,
     pub touched: Option<Touch>,
     pub(crate) keys: Vec<String>,
+    pub(crate) keyboard: Rules,
     pub(crate) history_bytes: usize,
     pub(crate) dropped_actions: u64,
     /// Shared with every other session of the same app.
@@ -112,6 +116,7 @@ impl Session {
             name: app.entry.clone(),
             param: String::new(),
         }];
+        let focused = app.focus.clone();
         let width = device.width;
         let height = device.height;
         let hz = device.hz;
@@ -119,6 +124,7 @@ impl Session {
             revision: 0,
             touched: None,
             keys: Vec::new(),
+            keyboard: Rules::default(),
             history_bytes: 0,
             dropped_actions: 0,
             app,
@@ -127,7 +133,7 @@ impl Session {
             storage,
             fields: BTreeMap::new(),
             memory: Map::new(),
-            focused: String::new(),
+            focused,
             scrolls: BTreeMap::new(),
             missing: Vec::new(),
             actions: Vec::new(),
@@ -188,6 +194,7 @@ impl Session {
             "animating": self.animating(),
             "frame": self.clock.frame,
             "focused": self.focused,
+            "keyboard": self.keyboard_json(),
             "revision": self.revision,
             "missing_apis": self.missing,
             "font": self.font(),
@@ -261,6 +268,7 @@ impl Session {
             "swipe" => self.swipe(value),
             "scroll" => self.scroll(value, &query),
             "back" => self.back(),
+            "return" => self.press_return(),
             "open" => self.open_url(value.get("url").and_then(|v| v.as_str()).unwrap_or("")),
             "assert" => self.assert_step(value, &query),
             "wait" => self.wait(value, &query),
@@ -325,6 +333,16 @@ impl Session {
                 return self.error("NOT_VISIBLE", "target is clipped or hidden");
             }
             self.touch(id, None);
+            if let Some(covered) = self.under_keyboard(id) {
+                return covered;
+            }
+            let (x, y) = self.middle(id);
+            if let Some(hit) = hit_test(&self.surface, x, y) {
+                let owner = self.action_owner(hit);
+                if let Some(hid) = self.touch_hides_keyboard(hit, owner) {
+                    return hid;
+                }
+            }
             if !self.reachable(id) {
                 return self.error("NOT_ACTIONABLE", "target has no action or is obstructed");
             }
@@ -335,6 +353,12 @@ impl Session {
             let hit = hit_test(&self.surface, x, y).filter(|&id| self.visible(id));
             let owner = hit.and_then(|id| self.action_owner(id));
             self.touch(owner.unwrap_or(self.surface.root), Some((x, y)));
+            if self.keyboard_top().is_some_and(|top| y >= top) {
+                return self.error("NOT_ACTIONABLE", UNDER_KEYBOARD);
+            }
+            if let Some(hid) = hit.and_then(|hit| self.touch_hides_keyboard(hit, owner)) {
+                return hid;
+            }
             owner
         };
         match target {
@@ -343,7 +367,18 @@ impl Session {
         }
     }
 
-    fn touch(&mut self, id: usize, at: Option<(f32, f32)>) {
+    fn middle(&self, id: usize) -> (f32, f32) {
+        let node = &self.surface.nodes[id];
+        node.frame.intersect(node.clip).center()
+    }
+
+    /// The refusal of a touch whose place the keyboard covers.
+    fn under_keyboard(&self, id: usize) -> Option<ActionReport> {
+        let top = self.keyboard_top()?;
+        (self.middle(id).1 >= top).then(|| self.error("NOT_ACTIONABLE", UNDER_KEYBOARD))
+    }
+
+    pub(crate) fn touch(&mut self, id: usize, at: Option<(f32, f32)>) {
         let node = &self.surface.nodes[id];
         let label = node.a11y_label();
         let name = if label.trim().is_empty() {
@@ -352,7 +387,7 @@ impl Session {
             label.split_whitespace().collect::<Vec<_>>().join(" ")
         };
         self.touched = Some(Touch {
-            at: at.unwrap_or_else(|| node.frame.intersect(node.clip).center()),
+            at: at.unwrap_or_else(|| self.middle(id)),
             name: name.chars().take(48).collect(),
         });
     }
@@ -389,9 +424,15 @@ impl Session {
         if !matches!(self.surface.nodes[id].widget, Widget::TextField { .. }) {
             return self.error("NOT_ACTIONABLE", "target is not a field");
         }
-        self.reveal(id);
-        if !self.visible(id) || !self.reachable(id) {
-            return self.error("NOT_ACTIONABLE", "field is hidden, unnamed or obstructed");
+        // The keyboard may cover the very field it writes to.
+        if !self.surface.nodes[id].focused() {
+            self.reveal(id);
+            if let Some(covered) = self.under_keyboard(id) {
+                return covered;
+            }
+            if !self.visible(id) || !self.reachable(id) {
+                return self.error("NOT_ACTIONABLE", "field is hidden, unnamed or obstructed");
+            }
         }
         self.touch(id, None);
         let field = self.surface.nodes[id].field_name.clone();
@@ -411,10 +452,23 @@ impl Session {
         } else {
             slot.push_str(text);
         }
-        if self.rebuild(false).is_err() {
-            return self.fail("rebuild failed");
+        self.written()
+    }
+
+    /// Replaces what is in the field that has the focus.
+    pub(crate) fn write(&mut self, text: String) -> ActionReport {
+        if text.len() > 16384 {
+            return self.error("LIMIT", "text field exceeds 16384 bytes");
         }
-        self.ok("typed")
+        self.fields.insert(self.focused.clone(), text);
+        self.written()
+    }
+
+    fn written(&mut self) -> ActionReport {
+        match self.rebuild(false) {
+            Ok(()) => self.ok("typed"),
+            Err(_) => self.fail("rebuild failed"),
+        }
     }
 
     fn swipe(&mut self, value: &Value) -> ActionReport {
@@ -435,7 +489,10 @@ impl Session {
             return self.fail("swipe did not start on a scroll view");
         };
         self.touch(id, to);
-        self.offset_scroll(id, y1 - y2);
+        let moved = y1 - y2;
+        let ms = value.get("ms").and_then(Value::as_f64);
+        self.offset_scroll(id, ms.map_or(moved, |ms| flick(moved, ms as f32)));
+        self.drag_hides_keyboard(id);
         self.ok("swiped")
     }
 
@@ -712,7 +769,10 @@ impl Session {
         let mut parent = id;
         while let Some(scroll) = scroll_ancestor(&self.surface, parent) {
             parent = scroll;
-            let viewport = self.surface.nodes[scroll].frame;
+            let mut viewport = self.surface.nodes[scroll].frame;
+            if let Some(top) = self.keyboard_top() {
+                viewport.h = viewport.h.min((top - viewport.y).max(0.0));
+            }
             let target = self.surface.nodes[id].frame;
             let delta = if target.y < viewport.y {
                 target.y - viewport.y
@@ -747,6 +807,7 @@ impl Session {
             }
         }
         self.surface = built.surface;
+        self.keyboard = built.keyboard;
         self.keys = crate::observation::keys(&self.surface, &route.name);
         let mut restored = false;
         for (id, node) in self.surface.nodes.iter_mut().enumerate() {
@@ -784,7 +845,7 @@ impl Session {
         self.error("ACTION_FAILED", detail)
     }
 
-    fn error(&self, code: &'static str, detail: &str) -> ActionReport {
+    pub(crate) fn error(&self, code: &'static str, detail: &str) -> ActionReport {
         ActionReport {
             code: Some(code),
             revision: self.revision,
@@ -830,6 +891,19 @@ fn query_from(value: Option<&Value>) -> Query {
             .unwrap_or("")
             .into(),
     }
+}
+
+/// How far an iPhone's scroll view goes for a finger that moves `moved` units
+/// in `ms` milliseconds and lets go. The view starts to follow 10 units late.
+/// Then it keeps 0.998 of its speed every millisecond, which is iOS's usual
+/// rate, and stops at 9 units a second. Measured on iOS 26.5, frame by frame.
+fn flick(moved: f32, ms: f32) -> f32 {
+    const KEPT: f32 = 0.998;
+    const SLOWEST: f32 = 0.009;
+    let dragged = (moved.abs() - 10.0).max(0.0);
+    let speed = if dragged > 0.0 { moved.abs() / ms } else { 0.0 };
+    let glide = (speed - SLOWEST).max(0.0) * KEPT / (1.0 - KEPT);
+    (dragged + glide).copysign(moved)
 }
 
 fn pair(value: Option<&Value>) -> Option<(f32, f32)> {
@@ -892,9 +966,17 @@ fn validate_action(value: &Value) -> Result<(), &'static str> {
         {
             &["query", "text", "replace"]
         }
-        "swipe" if point("from") && point("to") => &["from", "to"],
+        "swipe"
+            if point("from")
+                && point("to")
+                && value.get("ms").is_none_or(|ms| {
+                    ms.as_f64().is_some_and(|ms| (1.0..=10_000.0).contains(&ms))
+                }) =>
+        {
+            &["from", "to", "ms"]
+        }
         "scroll" if number(&value["dy"]) => &["dy", "query"],
-        "back" => &[],
+        "back" | "return" => &[],
         "open" if text("url") => &["url"],
         "memory" if text("key") && value.get("value").is_some() => &["key", "value"],
         "assert"

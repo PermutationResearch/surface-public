@@ -7,6 +7,7 @@
 //   GET    /sessions/:id                                         -> { spec, interactive }
 //   POST   /sessions/:id/press          { target }               -> { spec, interactive }
 //   POST   /sessions/:id/type           { target, text }         -> { spec, interactive }
+//   POST   /sessions/:id/return                                  -> the same: the keyboard's return key
 //   GET    /sessions/:id/bluetooth                               -> { state, scanning, devices }
 //   POST   /sessions/:id/bluetooth      { action, ... }          -> the same, plus spec and interactive
 //   DELETE /sessions/:id
@@ -122,6 +123,10 @@ export function createRnServer() {
         const done = session.system.bluetooth.control(body);
         const now = await frame(session);
         return send(res, 200, { ...done, bluetooth: session.system.bluetooth.status(), ...now });
+      }
+      if (verb === "return") {
+        session.pressReturn();
+        return send(res, 200, await frame(session));
       }
       if (typeof body.target !== "string") return send(res, 400, { error: "Give a target id, testID or label." });
 

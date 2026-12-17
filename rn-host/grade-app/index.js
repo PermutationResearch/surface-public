@@ -2,9 +2,18 @@
 // magenta ground so the box can be found in the phone's picture. It is the
 // feed, or the screen named in EXPO_PUBLIC_SCREEN when the app is started.
 import React from "react";
-import { AppRegistry, Platform, StatusBar, View } from "react-native";
+import { AppRegistry, LogBox, Platform, StatusBar, View } from "react-native";
 import "./feed/Feed.jsx";
 import "./feed/Shapes.jsx";
+import "./feed/Parts.jsx";
+import "./feed/Account.jsx";
+import "./feed/Inbox.jsx";
+import "./feed/Booking.jsx";
+import "./feed/Reply.jsx";
+import "./feed/Signup.jsx";
+import "./Keyboards.jsx";
+
+LogBox.ignoreAllLogs(); // its banner would cover the screen
 
 const SCREEN = process.env.EXPO_PUBLIC_SCREEN || "Feed";
 

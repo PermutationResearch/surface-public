@@ -32,6 +32,18 @@ function importRequiredPictures(source) {
   return imports.join("") + body;
 }
 
+// An import of a name `react-native` lacks here would stop the whole screen.
+// Taken from the default export instead, it becomes a labelled stub and is
+// listed as missing. Line breaks stay, which keeps the line numbers.
+const NAMED = /\bimport\s*\{([^}]*)\}\s*from\s*(["'])react-native\2/g;
+function takeNamesFromDefault(source) {
+  let count = 0;
+  return source.replace(NAMED, (_all, names) => {
+    const from = `__reactNative${count++}`;
+    return `import ${from} from "react-native"; const {${names.replace(/\sas\s/g, ": ")}} = ${from}`;
+  });
+}
+
 const loadOf = (url) => (url?.startsWith("file:") ? new URL(url).searchParams.get(TAG) : null);
 
 // React Native imports leave out the extension and may name a directory.
@@ -70,7 +82,7 @@ registerHooks({
       const source = `export default ${JSON.stringify(picture)};`;
       return { format: "module", source, shortCircuit: true };
     }
-    const { code } = transform(importRequiredPictures(readFileSync(filePath, "utf8")), {
+    const { code } = transform(takeNamesFromDefault(importRequiredPictures(readFileSync(filePath, "utf8"))), {
       transforms: ["jsx"],
       jsxRuntime: "automatic",
       filePath,

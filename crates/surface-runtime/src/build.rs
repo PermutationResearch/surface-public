@@ -4,13 +4,22 @@
 use std::collections::BTreeMap;
 
 use serde_json::{Map, Value};
-use surface_core::{AxisSize, Direction, Node, Style, Surface, Widget, ACCENT, FIELD, INK, PAPER};
+use surface_core::{AxisSize, Direction, Node, Style, Surface, Widget, ACCENT, INK, PAPER};
 
+use crate::keyboard::Rules;
 use crate::spec::{screen_spec, AppSpec, NodeSpec, PressSpec, StyleSpec};
 
 pub struct Built {
     pub surface: Surface,
     pub missing: Vec<String>,
+    pub keyboard: Rules,
+}
+
+/// What is gathered on the way through the spec, besides the nodes.
+#[derive(Default)]
+struct Found {
+    missing: Vec<String>,
+    keyboard: Rules,
 }
 
 #[derive(Clone)]
@@ -36,7 +45,7 @@ pub fn build(
     let mut surface = Surface::new(width, height);
     surface.nodes[0].style.background = Some(PAPER);
     surface.nodes[0].style.direction = Direction::Column;
-    let mut missing = Vec::new();
+    let mut found = Found::default();
     let ctx = Ctx {
         storage,
         fields,
@@ -52,15 +61,29 @@ pub fn build(
     wrapper.style.flex_basis = AxisSize::Px(0.0);
     wrapper.style.direction = Direction::Column;
     let body = surface.add(0, wrapper);
-    build_node(&mut surface, body, &spec.body, &ctx, focused, &mut missing)?;
+    build_node(&mut surface, body, &spec.body, &ctx, focused, &mut found)?;
     let apple_text = app.font.as_deref() == Some("apple");
     let phone_pixels = app.pixels.unwrap_or(1);
-    for node in &mut surface.nodes {
+    let dress = |node: &mut Node| {
         node.style.apple_text = apple_text;
         node.style.phone_pixels = phone_pixels;
-    }
+        node.style.plain_field = app.plain_fields;
+    };
+    surface.nodes.iter_mut().for_each(dress);
     surface_core::layout(&mut surface);
-    Ok(Built { surface, missing })
+    let Found {
+        missing,
+        mut keyboard,
+    } = found;
+    if keyboard.raise(&mut surface)? {
+        surface.nodes.last_mut().map(dress);
+        surface_core::layout(&mut surface);
+    }
+    Ok(Built {
+        surface,
+        missing,
+        keyboard,
+    })
 }
 
 fn add_chrome(
@@ -93,7 +116,7 @@ fn add_chrome(
     let mut title = Node::new(Widget::Text(chrome.title.clone()));
     title.label = chrome.title.clone();
     title.test_id = format!("chrome-{screen}");
-    title.center_text = true;
+    title.text_align = 0.5;
     title.style.flex_grow = 1.0;
     title.style.flex_basis = AxisSize::Px(0.0);
     title.style.font_size = 18.0;
@@ -110,11 +133,11 @@ fn build_node(
     spec: &NodeSpec,
     ctx: &Ctx,
     focused: &str,
-    missing: &mut Vec<String>,
+    found: &mut Found,
 ) -> Result<(), String> {
     if spec.kind == "Fragment" {
         for child in &spec.children {
-            build_node(surface, parent, child, ctx, focused, missing)?;
+            build_node(surface, parent, child, ctx, focused, found)?;
         }
         return Ok(());
     }
@@ -128,11 +151,11 @@ fn build_node(
         for item in items {
             let mut child_ctx = ctx.clone();
             child_ctx.item = Some(item);
-            build_one(surface, parent, spec, &child_ctx, focused, missing)?;
+            build_one(surface, parent, spec, &child_ctx, focused, found)?;
         }
         return Ok(());
     }
-    build_one(surface, parent, spec, ctx, focused, missing)
+    build_one(surface, parent, spec, ctx, focused, found)
 }
 
 fn build_one(
@@ -141,7 +164,7 @@ fn build_one(
     spec: &NodeSpec,
     ctx: &Ctx,
     focused: &str,
-    missing: &mut Vec<String>,
+    found: &mut Found,
 ) -> Result<(), String> {
     if surface.nodes.len() >= 4096 {
         return Err("screen exceeds 4096 nodes".into());
@@ -231,15 +254,15 @@ fn build_one(
             })
         }
         Mapped::Stub(api) => {
-            if !missing.iter().any(|item| item == api) {
-                missing.push(api.clone());
+            if !found.missing.iter().any(|item| item == api) {
+                found.missing.push(api.clone());
             }
             let mut node = Node::new(Widget::Stub { api: api.clone() });
             node.label = format!("missing {api}");
             if test_id.is_empty() {
                 node.test_id = format!("stub-{api}");
             }
-            node.style.min_height = 36.0;
+            node.style.min_height = AxisSize::Px(36.0);
             node
         }
     };
@@ -255,12 +278,29 @@ fn build_one(
     node.command = command(spec.on_press.as_ref(), ctx);
     apply_style(&mut node.style, &spec.style, &kind)?;
     if let Some(align) = &spec.style.text_align {
-        node.center_text = align == "center";
+        node.text_align = match align.as_str() {
+            "center" => 0.5,
+            "right" => 1.0,
+            _ => 0.0,
+        };
     }
 
     let id = surface.add(parent, node);
+    let rules = &mut found.keyboard;
+    if let Some(keyboard) = &spec.keyboard {
+        rules.fields.insert(id, keyboard.clone());
+    }
+    if let Some(taps) = spec.keyboard_taps {
+        rules.taps.insert(id, taps);
+    }
+    if spec.drag_hides_keyboard {
+        rules.hides_on_drag.push(id);
+    }
+    if let Some(avoid) = &spec.avoid_keyboard {
+        rules.avoids.insert(id, avoid.clone());
+    }
     for child in &spec.children {
-        build_node(surface, id, child, ctx, focused, missing)?;
+        build_node(surface, id, child, ctx, focused, found)?;
     }
     Ok(())
 }
@@ -291,7 +331,7 @@ fn map_kind(kind: &str) -> Mapped {
 fn style_button(node: &mut Node) {
     node.style.background = Some(ACCENT);
     node.style.color = PAPER;
-    node.style.min_height = 44.0;
+    node.style.min_height = AxisSize::Px(44.0);
     node.style.font_size = 16.0;
 }
 
@@ -389,6 +429,29 @@ fn apply_style(style: &mut Style, spec: &StyleSpec, kind: &Mapped) -> Result<(),
     if let Some(height) = spec.height.as_ref() {
         style.height = parse_size(height)?;
     }
+    for (side, value) in [
+        (&mut style.min_width, &spec.min_width),
+        (&mut style.min_height, &spec.min_height),
+        (&mut style.max_width, &spec.max_width),
+        (&mut style.max_height, &spec.max_height),
+    ] {
+        if let Some(value) = value {
+            *side = parse_size(value)?;
+        }
+    }
+    if let Some(tall) = spec.line_height {
+        if !(1.0..=1024.0).contains(&tall) {
+            return Err("line height must be 1 to 1024".into());
+        }
+        style.line_height = Some(tall);
+    }
+    // React Native takes 0 lines to mean as many as it needs.
+    style.max_lines = spec.max_lines.filter(|most| *most > 0);
+    if let Some(opacity) = spec.opacity {
+        style.opacity = opacity.clamp(0.0, 1.0);
+    }
+    style.z_index = spec.z_index.unwrap_or(0);
+    style.contain = spec.resize_mode.as_deref() == Some("contain");
     if let Some(align) = &spec.align_items {
         style.align = parse_align(align).unwrap_or(surface_core::Align::Stretch);
     }
@@ -482,6 +545,32 @@ fn apply_style(style: &mut Style, spec: &StyleSpec, kind: &Mapped) -> Result<(),
             .border
             .get_or_insert(surface_core::Color::rgb(0, 0, 0));
     }
+    let sides = [
+        spec.border_top_width,
+        spec.border_right_width,
+        spec.border_bottom_width,
+        spec.border_left_width,
+    ];
+    if sides.iter().any(Option::is_some) {
+        // A side without a width of its own has the one of the whole border.
+        let all = std::mem::take(&mut style.border_width);
+        let [top, right, bottom, left] = sides.map(|side| side.unwrap_or(all));
+        if ![top, right, bottom, left]
+            .iter()
+            .all(|side| (0.0..=65536.0).contains(side))
+        {
+            return Err("invalid border width".into());
+        }
+        style.side_borders = surface_core::Padding {
+            top,
+            right,
+            bottom,
+            left,
+        };
+        style
+            .border
+            .get_or_insert(surface_core::Color::rgb(0, 0, 0));
+    }
     if let Some(color) = spec
         .border_color
         .as_deref()
@@ -507,9 +596,6 @@ fn apply_style(style: &mut Style, spec: &StyleSpec, kind: &Mapped) -> Result<(),
             None if weight == "bold" => 700,
             None => 400,
         };
-    }
-    if matches!(kind, Mapped::Field) && style.background.is_none() {
-        style.background = Some(FIELD);
     }
     Ok(())
 }

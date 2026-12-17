@@ -1,5 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { loadScreen, specFor } from "../src/render.mjs";
 
@@ -42,8 +45,8 @@ test("side padding and alignSelf reach the spec, percent padding is reported", a
   const { app, droppedStyles } = specFor(name, Component);
   const body = app.screens.home.body;
   assert.deepEqual(body.style, { paddingHorizontal: 16, paddingTop: 8 });
-  assert.deepEqual(body.children[0].style, { alignSelf: "flex-end", paddingLeft: 4 });
-  assert.deepEqual(droppedStyles.sort(), ["opacity", "paddingBottom"]);
+  assert.deepEqual(body.children[0].style, { alignSelf: "flex-end", paddingLeft: 4, opacity: 0.5 });
+  assert.deepEqual(droppedStyles.sort(), ["paddingBottom"]);
 });
 
 test("an unknown component is reported and rendered as a stub", async () => {
@@ -54,4 +57,39 @@ test("an unknown component is reported and rendered as a stub", async () => {
   assert.ok(missing.includes("LinearGradient"), `missing: ${missing}`);
   const kinds = JSON.stringify(app.screens.home.body);
   assert.ok(kinds.includes("LinearGradient"), "the unknown tag reaches the spec");
+});
+
+test("an iPhone's screen gets an iPhone's own controls and room", async () => {
+  const path = fileURLToPath(new URL("../examples/feed/Account.jsx", import.meta.url));
+  const body = specFor(...(await loadScreen(path, { os: "ios" }))).app.screens.home.body;
+  assert.equal(body.type, "View");
+  assert.deepEqual([body.style.paddingTop, body.style.paddingBottom], [47, 34]);
+  const bare = body.children.find((child) => child.text?.startsWith("This line"));
+  assert.deepEqual(bare.style, { color: "#000000", fontSize: 14 });
+  const labels = JSON.stringify(body).match(/"label":"[^"]*"/g);
+  assert.ok(labels.includes('"label":"Email me, on"') && labels.includes('"label":"Quiet hours, off"'), labels);
+});
+
+test("Touchables press, scroll content takes its style, and an unknown component is a stub", async (t) => {
+  const folder = mkdtempSync(join(tmpdir(), "surface-rn-"));
+  t.after(() => rmSync(folder, { recursive: true }));
+  const path = join(folder, "Odd.jsx");
+  writeFileSync(path, `import {
+  AppRegistry, ScrollView, Text as Words,
+  TouchableOpacity, Carousel,
+} from "react-native";
+const Odd = () => (
+  <ScrollView horizontal contentContainerStyle={{ padding: 9 }}>
+    <TouchableOpacity onPress={() => {}}><Words>Go</Words></TouchableOpacity>
+    <Carousel />
+  </ScrollView>
+);
+AppRegistry.registerComponent("Odd", () => Odd);`);
+  const { app, droppedStyles, missing } = specFor(...(await loadScreen(path, { os: "ios" })));
+  const body = app.screens.home.body;
+  assert.deepEqual(droppedStyles, ["horizontal"]);
+  assert.ok(missing.includes("Carousel"));
+  const [content] = body.children;
+  assert.equal(content.style.padding, 9);
+  assert.deepEqual(content.children.map((child) => child.type), ["Pressable", "Carousel"]);
 });
