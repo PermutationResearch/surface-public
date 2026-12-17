@@ -185,6 +185,10 @@ impl Padding {
     }
 }
 
+/// The room around words that a `Text` has unless its app says otherwise, and
+/// that a button's caption always has.
+pub const TEXT_INSET: f32 = 4.0;
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Style {
     pub direction: Direction,
@@ -214,6 +218,9 @@ pub struct Style {
     /// Corner radius of the background, border and picture.
     pub radius: f32,
     pub bold: bool,
+    /// Room a `Text` keeps clear on every side of its words when its padding
+    /// is smaller. React Native's `Text` keeps none, so its screens set 0.
+    pub text_inset: f32,
 }
 
 impl Default for Style {
@@ -244,6 +251,7 @@ impl Default for Style {
             border_width: 0.0,
             radius: 0.0,
             bold: false,
+            text_inset: TEXT_INSET,
         }
     }
 }

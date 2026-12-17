@@ -10,7 +10,7 @@ use std::sync::Arc;
 use crate::font::{block_height, glyphs, layout_text, line_height, one_line_width, TextStyle};
 use crate::frame::Frame;
 use crate::geom::{
-    Align, AxisSize, Color, Direction, Justify, Padding, Position, Rect, Style, DESK,
+    Align, AxisSize, Color, Direction, Justify, Padding, Position, Rect, Style, DESK, TEXT_INSET,
 };
 use taffy::geometry::{Point as TPoint, Rect as TRect, Size as TSize};
 use taffy::style::{
@@ -231,10 +231,22 @@ pub fn layout(surface: &mut Surface) {
 /// Map one node's style onto a Taffy style. `scroll` turns on vertical
 /// overflow so the content keeps its natural height instead of being squashed.
 ///
-/// Taffy follows CSS. Three values are set to match React Native (Yoga) instead:
+/// Taffy follows CSS. Four things are set to match React Native (Yoga) instead:
 /// a flex item may shrink below its content, wrapped lines pack at the start,
-/// and an auto-width child of a row is measured no wider than the row.
+/// an auto-width child of a row is measured no wider than the row, and an
+/// aspect ratio is kept even when both sizes are given.
 fn to_taffy(style: &Style, scroll: bool, in_row: bool) -> TStyle {
+    // CSS ignores the ratio of a box with both sizes. Yoga keeps the size along
+    // the parent's direction and works the other one out from the ratio, so a
+    // 720-tall picture with `width: "100%", aspectRatio: 1` in a column is 720 wide.
+    let both = style.width != AxisSize::Auto && style.height != AxisSize::Auto;
+    let ratio_decides =
+        style.aspect_ratio.is_some() && both && style.position == Position::Relative;
+    let (width, height) = match (ratio_decides, in_row) {
+        (false, _) => (style.width, style.height),
+        (true, true) => (style.width, AxisSize::Auto),
+        (true, false) => (AxisSize::Auto, style.height),
+    };
     let dim = |a: AxisSize| -> Dimension {
         match a {
             AxisSize::Auto => auto(),
@@ -268,8 +280,8 @@ fn to_taffy(style: &Style, scroll: bool, in_row: bool) -> TStyle {
             FlexWrap::NoWrap
         },
         size: TSize {
-            width: dim(style.width),
-            height: dim(style.height),
+            width: dim(width),
+            height: dim(height),
         },
         min_size: TSize {
             width: length(style.min_width),
@@ -277,7 +289,7 @@ fn to_taffy(style: &Style, scroll: bool, in_row: bool) -> TStyle {
         },
         max_size: TSize {
             width: if in_row
-                && matches!(style.width, AxisSize::Auto)
+                && matches!(width, AxisSize::Auto)
                 && style.position == Position::Relative
             {
                 percent(1.0)
@@ -312,7 +324,12 @@ fn to_taffy(style: &Style, scroll: bool, in_row: bool) -> TStyle {
             dim(style.flex_basis)
         },
         align_items: align(style.align),
-        align_self: style.align_self.map(align),
+        // Stretching would replace the size the ratio gives.
+        align_self: if ratio_decides {
+            Some(style.align_self.map_or(AlignItems::FLEX_START, align))
+        } else {
+            style.align_self.map(align)
+        },
         justify_content: match style.justify {
             Justify::Start => JustifyContent::FLEX_START,
             Justify::Center => JustifyContent::CENTER,
@@ -444,6 +461,14 @@ fn inset(node: &Node, x: f32, y: f32) -> Padding {
     }
 }
 
+/// The room around a node's words: its own for a `Text`, the usual for a caption.
+fn text_inset(node: &Node) -> f32 {
+    match node.widget {
+        Widget::Text(_) => node.style.text_inset,
+        _ => TEXT_INSET,
+    }
+}
+
 fn text_style(node: &Node) -> TextStyle {
     TextStyle {
         size: node.style.font_size,
@@ -463,7 +488,7 @@ fn measure_leaf(surface: &Surface, id: usize, avail: TSize<AvailableSpace>) -> (
     let around_y = |built_in: f32| inset(node, 0.0, built_in).vertical() - pad.vertical();
     let control = |border_box: f32, padding: f32| (border_box - padding).max(0.0);
     let natural = match &node.widget {
-        Widget::Text(t) => one_line_width(t, fs) + around_x(4.0),
+        Widget::Text(t) => one_line_width(t, fs) + around_x(text_inset(node)),
         Widget::Button(l) => {
             (one_line_width(l, fs) + around_x(12.0)).max(control(64.0, pad.horizontal()))
         }
@@ -477,11 +502,11 @@ fn measure_leaf(surface: &Surface, id: usize, avail: TSize<AvailableSpace>) -> (
         AvailableSpace::Definite(v) => v,
         _ => natural,
     };
-    // `paint_lines` insets both text and captions by 4, so wrap them the same.
-    let text_h = |text: &str| block_height(text, fs, (fill - around_x(4.0)).max(1.0));
+    // `paint_lines` insets text and captions by this much, so wrap them the same.
+    let text_h = |text: &str| block_height(text, fs, (fill - around_x(text_inset(node))).max(1.0));
     let height = match &node.widget {
         Widget::Text(t) if t.is_empty() => 0.0,
-        Widget::Text(t) => text_h(t) + around_y(4.0),
+        Widget::Text(t) => text_h(t) + around_y(text_inset(node)),
         Widget::Button(l) => control(44.0, pad.vertical()).max(text_h(l) + around_y(8.0)),
         Widget::TextField { .. } => {
             control(44.0, pad.vertical()).max(line_height(fs) + around_y(12.0))
@@ -848,7 +873,7 @@ fn paint_own(draw: &mut dyn Draw, node: &Node, opacity: f32) {
 }
 
 fn paint_lines(draw: &mut dyn Draw, text: &str, node: &Node, center: bool, opacity: f32) {
-    let mut inset = inset(node, 4.0, 4.0);
+    let mut inset = inset(node, text_inset(node), text_inset(node));
     if matches!(node.widget, Widget::Button(_)) {
         // A button's caption sits in its middle, however tall it is.
         let style = text_style(node);
@@ -1249,5 +1274,38 @@ mod tests {
         layout(&mut s);
         assert!((s.nodes[id].frame.w - 80.0).abs() < 0.5);
         assert!((s.nodes[id].frame.h - 40.0).abs() < 0.5);
+    }
+
+    #[test]
+    fn a_text_is_as_big_as_its_words_plus_its_inset() {
+        let size = |inset: Option<f32>| {
+            let mut s = Surface::new(200.0, 200.0);
+            s.nodes[0].style.align = Align::Start;
+            let mut text = Node::new(Widget::Text("Hello".into()));
+            if let Some(inset) = inset {
+                text.style.text_inset = inset;
+            }
+            let id = s.add(0, text);
+            layout(&mut s);
+            (s.nodes[id].frame.w, s.nodes[id].frame.h)
+        };
+        let (words, line) = (one_line_width("Hello", 16.0), line_height(16.0));
+        let (w, h) = size(Some(0.0));
+        assert!((w - words).abs() < 0.5 && (h - line).abs() < 0.5);
+        let (w, h) = size(None);
+        assert!((w - words - 8.0).abs() < 0.5 && (h - line - 8.0).abs() < 0.5);
+    }
+
+    #[test]
+    fn a_caption_keeps_its_room_whatever_the_text_inset() {
+        let height = |inset: f32| {
+            let mut s = Surface::new(200.0, 200.0);
+            let mut button = Node::new(Widget::Button("Go".into()));
+            button.style.text_inset = inset;
+            let id = s.add(0, button);
+            layout(&mut s);
+            s.nodes[id].frame
+        };
+        assert_eq!(height(0.0), height(4.0));
     }
 }
