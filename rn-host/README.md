@@ -72,6 +72,34 @@ jq '{spec: .}' /tmp/app.json \
          --data @- http://127.0.0.1:8787/v1/sessions
 ```
 
+## Grade a screen against a real phone
+
+The same file runs on a phone through React Native itself, so the phone can
+mark Surface's drawing. Show the screen on the phone in a box of 390 by 844
+units, take the phone's picture, and give both to the grader:
+
+```bash
+SURFACE_ASSETS=$PWD/examples/feed \
+  cargo run -p surface-runtime --example grade -- /tmp/feed.json phone.png out \
+    --at 0,180 --scale 3 --texts phone-texts.json
+```
+
+`--at` is where the box starts in the phone's picture and `--scale` how many of
+its pixels make one unit. The grader prints the share of pixels that are off
+and the mean error, and writes both pictures and a picture of the differences
+to `out`. With `--texts`, the phone's own list of texts and their places, it
+also names each text that sits somewhere else or has another size.
+
+The first grading of `examples/feed/Feed.jsx`, against React Native 0.89 on
+Android 14, had 63.7% of the pixels off. It found that:
+
+- React Native gives a required picture its own height unless the style sets
+  one, so the 1080 by 720 photo is 720 units tall there. `aspectRatio` does
+  not apply, and Surface draws it 390 tall.
+- Surface keeps 4 units free around every text. React Native keeps none, so
+  each text is 8 units taller and wider in Surface.
+- Android draws Roboto and Surface draws Inter, so texts differ in width.
+
 To keep a screen running and drive it, start the server and send it events. A
 target is the element's `id` from `interactive`, its `testID` or its visible text.
 
