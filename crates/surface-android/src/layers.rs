@@ -185,6 +185,14 @@ impl Layers {
         }
     }
 
+    /// Nothing here can be read or touched.
+    pub fn is_empty(&self) -> bool {
+        !self
+            .all
+            .iter()
+            .any(|layer| layer.clickable || layer.scrollable || !layer.label().is_empty())
+    }
+
     pub fn find(&self, query: &Query) -> Option<&Layer> {
         self.all
             .iter()
@@ -404,6 +412,9 @@ mod tests {
         assert_eq!(layers.all[2].center(), (450.0, 250.0));
         assert_eq!(layers.at(450.0, 250.0).unwrap().id, 2);
         assert_eq!(layers.at(20.0, 300.0).unwrap().id, 1);
+        assert!(!layers.is_empty());
+        let starting = boxes(r#"<node class="android.widget.FrameLayout" bounds="[0,0][9,9]" />"#);
+        assert!(starting.is_empty());
     }
 
     #[test]

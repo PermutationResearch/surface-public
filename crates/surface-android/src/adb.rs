@@ -109,6 +109,18 @@ impl Adb {
         self.finish(command, limit)
     }
 
+    /// Open the phone's shell to send it lines.
+    pub fn open_shell(&self, serial: &str) -> Result<Child, String> {
+        let mut command = self.command(serial);
+        command
+            .arg("shell")
+            .stdin(Stdio::piped())
+            .stderr(Stdio::null());
+        command
+            .spawn()
+            .map_err(|err| format!("could not run {}: {err}", self.program))
+    }
+
     /// Start a command whose output is read while it runs.
     pub fn stream(&self, serial: &str, line: &str) -> Result<Child, String> {
         let mut command = self.command(serial);

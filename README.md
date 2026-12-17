@@ -36,6 +36,8 @@ surface phone unslim Pixel_A
 surface phone stop Pixel_A
 ```
 
+Surface puts a small helper in `/data/local/tmp` on the phone, which reads the screen in about 30 ms. Android's own `uiautomator dump` takes two seconds, and is used when the helper cannot run. Android lets one program at a time read the screen, so other test tools can do it a minute after Surface last did. The helper's source is in `crates/surface-android/helper`, and `build.sh` there builds it again after a change.
+
 A phone needs about 3 GB of free memory, and a new one about 4 GB the first time. Surface refuses to start one that does not fit. `--force` starts it anyway.
 
 Slim mode switches off up to 26 Google apps such as YouTube, Gmail and the assistant, which leaves more of the phone's memory for the app you test. An app that another installed app says it uses stays on. One that somebody opens is switched on again. Undo switches on exactly what slim mode switched off, also after a crash, because the list is kept on the phone.
@@ -49,7 +51,7 @@ curl -fsS -H "$auth" "$base/devices"
 curl -fsS -H "$auth" -H 'Content-Type: application/json' -d '{"agent":"reply-check","type":"tap","query":{"contains":"Start Messaging"}}' "$base/devices/emulator-5554/actions"
 ```
 
-Actions are `tap`, `long_press`, `type`, `swipe`, `scroll`, `back`, `home`, `key`, `open`, `wait` and `assert`. A `query` takes `testID`, `role`, `label` or `contains`, and needs about two seconds because Android reads the whole screen first. `x` and `y` in the phone's pixels act at once.
+Actions are `tap`, `long_press`, `type`, `swipe`, `scroll`, `back`, `home`, `key`, `open`, `wait` and `assert`. A `query` takes `testID`, `role`, `label` or `contains`, and reads the screen first. `x` and `y` in the phone's pixels act at once. The answer comes when the screen has come to rest, or after a few seconds if it keeps moving.
 
 A look lists what can be read or tapped as short numbered lines. Agents tap a line by its number, and can send several actions at once and get the next look back with the reply:
 

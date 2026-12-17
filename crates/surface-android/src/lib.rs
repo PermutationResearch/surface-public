@@ -11,6 +11,7 @@ pub mod host;
 pub mod layers;
 pub mod record;
 pub mod sdk;
+mod session;
 mod slim;
 mod stats;
 
@@ -28,11 +29,16 @@ use emulator::Emulator;
 use layers::{Layer, Layers, Query};
 use record::{clip, word, Activity, Notes};
 use sdk::{How, Sdk};
+use session::{Fail, Reader, Shell};
 use slim::Slim;
 use stats::Stats;
 
 const QUICK: Duration = Duration::from_secs(10);
 const SLOW: Duration = Duration::from_secs(25);
+/// The longest wait for an app to appear.
+const SWITCH_LIMIT: Duration = Duration::from_secs(3);
+/// The longest wait for an app to fill its window. Some, such as a game, never do.
+const EMPTY_LIMIT: Duration = Duration::from_millis(1500);
 /// A healthy phone answers this in well under a tenth of a second.
 const PROBE: Duration = Duration::from_secs(4);
 
@@ -135,6 +141,14 @@ pub struct Phone {
     state: Mutex<State>,
     slim: Mutex<Slim>,
     stats: Mutex<Stats>,
+    /// One shell for touches and one to look around, so neither waits for the other.
+    hands: Mutex<Shell>,
+    eyes: Mutex<Shell>,
+    reader: Mutex<Reader>,
+}
+
+fn late(limit: Duration) -> String {
+    format!("the phone did not answer within {} s", limit.as_secs())
 }
 
 /// A bug in one request must not lock everyone else out.
@@ -206,6 +220,9 @@ impl Phone {
             }),
             slim: Mutex::default(),
             stats: Mutex::default(),
+            hands: Mutex::default(),
+            eyes: Mutex::default(),
+            reader: Mutex::default(),
         })
     }
 
@@ -213,11 +230,56 @@ impl Phone {
         self.adb.shell(&self.serial, line, QUICK)
     }
 
-    fn see_app(&self) {
+    /// Like `shell`, in a shell that stays open. `again` is for what does no harm
+    /// when it is done twice.
+    fn quick(
+        &self,
+        shell: &Mutex<Shell>,
+        line: &str,
+        limit: Duration,
+        again: bool,
+    ) -> Result<String, String> {
+        let out = lock(shell).run(&self.adb, &self.serial, line, limit);
+        match out {
+            Ok(out) => out,
+            Err(Fail::Unopened) => self.adb.shell(&self.serial, line, limit),
+            Err(Fail::Closed) if again => self.adb.shell(&self.serial, line, limit),
+            Err(Fail::Closed) => Err(
+                "the connection to the phone broke, look at the screen before you try again".into(),
+            ),
+            Err(Fail::Late) => Err(late(limit)),
+        }
+    }
+
+    /// Send a touch, a key or text.
+    fn hand(&self, line: &str) -> Result<String, String> {
+        self.quick(&self.hands, line, QUICK, false)
+    }
+
+    /// Wait until what an action started is on the screen, and see which app it is.
+    fn settle(&self) {
+        let began = Instant::now();
+        sleep(Duration::from_millis(60));
+        loop {
+            if !lock(&self.reader).rest() {
+                sleep(Duration::from_millis(190));
+            }
+            if !self.see_app() || began.elapsed() > SWITCH_LIMIT {
+                return;
+            }
+            while self.see_app() && began.elapsed() < SWITCH_LIMIT {
+                sleep(Duration::from_millis(30));
+            }
+        }
+    }
+
+    /// See which app is in front. True while the phone is still switching to it.
+    fn see_app(&self) -> bool {
         let ask = "head -3 /proc/meminfo; cat /proc/loadavg; dumpsys window displays | grep -E 'mCurrentFocus|mFocusedApp'";
-        let seen = self.adb.shell(&self.serial, ask, PROBE);
+        let seen = self.quick(&self.eyes, ask, PROBE, true);
         let Ok(out) = seen else {
-            return lock(&self.state).miss();
+            lock(&self.state).miss();
+            return false;
         };
         {
             let mut stats = lock(&self.stats);
@@ -233,6 +295,7 @@ impl Phone {
         if let Some(app) = focused_app(&out) {
             state.app = app;
         }
+        switching(&out)
     }
 
     /// Close a phone that has stopped answering, so it can start again.
@@ -554,6 +617,22 @@ impl Phone {
     pub fn layers(&self) -> Result<Layers, String> {
         self.check_ready()?;
         let began = Instant::now();
+        loop {
+            let tree = lock(&self.reader).tree(&self.adb, &self.serial, QUICK);
+            match tree.map(|tree| Layers::parse(&tree)) {
+                // An app shows an empty window before what is in it.
+                Ok(Ok(layers)) if layers.is_empty() && began.elapsed() < EMPTY_LIMIT => {
+                    sleep(Duration::from_millis(60));
+                }
+                Ok(Ok(layers)) => {
+                    lock(&self.stats).read(began.elapsed());
+                    return Ok(layers);
+                }
+                Err(Fail::Late) => return Err(late(QUICK)),
+                _ => break,
+            }
+        }
+        // Android's own tool is slow, but there on every phone.
         let mut problem = String::new();
         // It refuses while something on the screen moves, so give it a few tries.
         for _ in 0..3 {
@@ -664,8 +743,7 @@ impl Phone {
             state.look.holds &= field && word(value, "type") == "tap";
         }
         if result.is_ok() {
-            sleep(Duration::from_millis(250));
-            self.see_app();
+            self.settle();
         }
         let mut state = lock(&self.state);
         let (ok, detail) = match &result {
@@ -685,7 +763,7 @@ impl Phone {
     /// A touch or key, timed apart from finding out where to touch.
     fn touch(&self, line: &str) -> Result<String, String> {
         let began = Instant::now();
-        let out = self.shell(line)?;
+        let out = self.hand(line)?;
         lock(&self.stats).touched(began.elapsed());
         Ok(out)
     }
@@ -704,7 +782,7 @@ impl Phone {
             }
             "long_press" => {
                 let (x, y) = self.aim(value, &query, "Holding")?;
-                self.shell(&format!("input swipe {x:.0} {y:.0} {x:.0} {y:.0} 700"))?;
+                self.hand(&format!("input swipe {x:.0} {y:.0} {x:.0} {y:.0} 700"))?;
                 Ok("held".into())
             }
             "type" => self.type_text(value, &query),
@@ -818,7 +896,7 @@ impl Phone {
         }
         if query.is_set() || value.get("n").is_some() {
             self.aim(value, query, "Typing in")
-                .and_then(|(x, y)| self.shell(&format!("input tap {x:.0} {y:.0}")))?;
+                .and_then(|(x, y)| self.hand(&format!("input tap {x:.0} {y:.0}")))?;
             sleep(Duration::from_millis(400));
         } else {
             self.say("Typing");
@@ -831,7 +909,7 @@ impl Phone {
                 .find(|layer| layer.focused)
                 .map_or(0, |layer| layer.text.chars().count());
             if length > 0 {
-                self.shell(&format!(
+                self.hand(&format!(
                     "input keyevent MOVE_END {}",
                     "DEL ".repeat(length.min(500))
                 ))?;
@@ -844,14 +922,14 @@ impl Phone {
             }
         }
         if value.get("submit").and_then(Value::as_bool) == Some(true) {
-            self.shell("input keyevent ENTER")?;
+            self.hand("input keyevent ENTER")?;
         }
         Ok("typed".into())
     }
 
     fn swipe(&self, from: (f32, f32), to: (f32, f32), ms: u64) -> Result<(), String> {
         self.point(from);
-        self.shell(&format!(
+        self.hand(&format!(
             "input swipe {:.0} {:.0} {:.0} {:.0} {ms}",
             from.0, from.1, to.0, to.1
         ))?;
@@ -907,7 +985,7 @@ impl Phone {
             return Err("open needs an app or a url".into());
         }
         self.say("Opening a link");
-        let out = self.shell(&format!(
+        let out = self.hand(&format!(
             "am start -a android.intent.action.VIEW -d {} 2>&1",
             quote(url)
         ))?;
@@ -918,12 +996,15 @@ impl Phone {
     }
 
     fn launch(&self, app: &str) -> Result<String, String> {
-        let out = self.shell(&format!(
-            "monkey -p {} -c android.intent.category.LAUNCHER 1",
-            quote(app)
+        // As the home screen does it. `monkey` finds more, but takes a second.
+        let name = quote(app);
+        let main = "-a android.intent.action.MAIN -c android.intent.category.LAUNCHER";
+        let out = self.hand(&format!(
+            "a=$(cmd package resolve-activity --brief {main} {name} 2>/dev/null | tail -n 1); case \"$a\" in {name}/*) am start -n \"$a\" {main} -f 0x10200000;; *) monkey -p {name} -c android.intent.category.LAUNCHER 1;; esac"
         ));
         match out {
             Ok(out) if out.contains("Events injected: 1") => Ok("opened".into()),
+            Ok(out) if out.contains("Starting:") && !out.contains("Error") => Ok("opened".into()),
             _ => Err(format!("{app} is not installed on this phone")),
         }
     }
@@ -1018,6 +1099,19 @@ fn focused_app(out: &str) -> Option<String> {
             .map(str::to_string)
     };
     out.lines().find_map(package)
+}
+
+/// An app was started and its screen is not there yet.
+fn switching(out: &str) -> bool {
+    let line = |name: &str| out.lines().find(|line| line.contains(name));
+    let started = line("mFocusedApp=").and_then(focused_app);
+    let shown = line("mCurrentFocus=");
+    match (started, shown) {
+        (Some(_), Some(shown)) if shown.contains("=null") => true,
+        // A menu or the notifications have no app in their name.
+        (Some(started), Some(shown)) => focused_app(shown).is_some_and(|app| app != started),
+        _ => false,
+    }
 }
 
 /// `org.telegram.messenger` reads as Telegram.
@@ -1458,6 +1552,9 @@ mod tests {
             state: Mutex::default(),
             slim: Mutex::default(),
             stats: Mutex::default(),
+            hands: Mutex::default(),
+            eyes: Mutex::default(),
+            reader: Mutex::default(),
         }
     }
 
@@ -1505,6 +1602,12 @@ case "\$*" in
   *"settings put global surface_slim "*) echo "\$*" | sed 's/.* //' > slim;;
   *"settings delete global surface_slim"*) rm -f slim;;
   *"pm list packages -e"*) for p in com.google.android.gm com.google.android.youtube com.google.android.apps.maps org.chat; do grep -qx \$p disabled || echo package:\$p; done;;
+  *" shell") while IFS= read -r l; do
+    case "\$l" in
+      "{ "*) "$0/adb" -s x shell "\$l"; r=\$?;;
+      echo*) eval "\$l";;
+      *app_process*) exit 1;;
+    esac; done;;
   *queriesPackages*) echo 'queriesPackages=[com.google.android.apps.maps, x]';;
   *"pm disable-user"*) echo "\$*" | sed 's/.*for p in //;s/;.*//' | tr ' ' '\n' >> disabled;;
   *"pm enable"*) for p in \$(echo "\$*" | sed 's/.*for p in //;s/;.*//'); do grep -vx \$p disabled > left; mv left disabled; done;;
@@ -1912,6 +2015,16 @@ printf '%s\n' "$0" /bin/sh 4 sh "$0/emulator" "$0" -no-window > avd/emu-launch-p
             Some("org.telegram.messenger.web")
         );
         assert_eq!(focused_app("  mCurrentFocus=null\n"), None);
+        let seen = |focus: &str| {
+            switching(&format!(
+                "  mCurrentFocus={focus}\n  mFocusedApp=ActivityRecord{{b2 u0 org.chat/.Icon t65}}\n"
+            ))
+        };
+        assert!(seen("null"), "nothing is drawn yet");
+        assert!(seen("Window{a6 u0 org.home/org.home.Main}"));
+        assert!(!seen("Window{a6 u0 org.chat/org.chat.Main}"));
+        assert!(!seen("Window{a6 u0 NotificationShade}"));
+        assert!(!switching("  mCurrentFocus=null\n  mFocusedApp=null\n"));
         assert_eq!(app_name("org.telegram.messenger.web"), "Telegram");
         assert_eq!(app_name("com.android.chrome"), "Chrome");
     }
