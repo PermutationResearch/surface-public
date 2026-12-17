@@ -9,6 +9,7 @@ use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
 use crate::adb::Adb;
+use crate::throwaway;
 
 #[derive(Clone, Debug)]
 pub struct Emulator {
@@ -38,6 +39,11 @@ impl Emulator {
     /// Whether it runs, or stopped without closing.
     pub fn is_locked(&self) -> bool {
         self.folder.join("hardware-qemu.ini.lock").exists()
+    }
+
+    /// Whether it was made for one run, and is removed after it.
+    pub fn is_throwaway(&self) -> bool {
+        throwaway::is_marked(&self.folder)
     }
 
     /// Start it as it was started before, on the same port so it keeps its id.
@@ -95,7 +101,7 @@ fn open(path: &Path) -> std::io::Result<(File, File)> {
 }
 
 /// Stopping Surface with Ctrl+C must not stop the phones it started.
-fn detach(command: &mut Command) {
+pub(crate) fn detach(command: &mut Command) {
     #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(command, 0);
     #[cfg(windows)]

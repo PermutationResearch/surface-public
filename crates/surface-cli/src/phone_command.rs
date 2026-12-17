@@ -1,11 +1,13 @@
 //! `surface phone ...`: the same on Windows, macOS and Linux, without a server.
 
+use std::env;
+use std::process::Command;
 use std::sync::Arc;
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
-use surface_android::{Phone, Phones, Start};
+use surface_android::{adb::Adb, sdk::Sdk, throwaway, Phone, Phones, Start, FIRST_START_LIMIT};
 
 use crate::flag;
 
@@ -13,6 +15,7 @@ const BOOT_LIMIT: Duration = Duration::from_secs(360);
 
 pub const USAGE: &str = "usage: surface phone list
        surface phone start NAME [--small | --lite] [--slim] [--window] [--force]
+       surface phone run [--small | --lite] [--slim] [--window] [--force] -- COMMAND...
        surface phone stop NAME
        surface phone slim NAME [--keep maps,messages] [--restart]
        surface phone unslim NAME";
@@ -26,25 +29,8 @@ pub fn run(phones: &Phones, args: &[String]) -> Result<String, String> {
             Ok(list(&phones.computer()?))
         }
         Some("start") if !name.is_empty() => {
-            phones.look();
-            let start = phones
-                .start(&json!({"name": name, "window": is("--window"), "force": is("--force"), "small": is("--small"), "lite": is("--lite")}))?;
-            if let Start::Waiting(why) = start {
-                eprintln!("{name} waits for memory, --force starts it anyway: {why}");
-                while phones.waiting(name).is_some() {
-                    sleep(Duration::from_secs(3));
-                    phones.start_waiting();
-                }
-            }
-            eprintln!("starting {name}");
-            let phone = wait_for(phones, name)?;
-            if is("--slim") {
-                phone.slim(&Value::Null)?;
-            }
-            Ok(format!(
-                "{name} is ready as {}",
-                phone.summary()["id"].as_str().unwrap_or("")
-            ))
+            let id = start(phones, name, args, false)?;
+            Ok(format!("{name} is ready as {id}"))
         }
         Some("stop") if !name.is_empty() => {
             find(phones, name)?.stop()?;
@@ -57,7 +43,7 @@ pub fn run(phones: &Phones, args: &[String]) -> Result<String, String> {
             let slim = phone.slim(&json!({"keep": keep, "restart": is("--restart")}))?;
             if is("--restart") {
                 // Surface starts it again when it has closed, so stay until then.
-                wait_for(phones, name)?;
+                wait_for(phones, name, BOOT_LIMIT)?;
             }
             Ok(format!("{} apps are off", count(&slim)))
         }
@@ -66,6 +52,81 @@ pub fn run(phones: &Phones, args: &[String]) -> Result<String, String> {
             Ok(format!("every app on {name} is on again"))
         }
         _ => Err(USAGE.into()),
+    }
+}
+
+/// Start a phone and stay until it can be used. Returns its id.
+fn start(phones: &Phones, name: &str, args: &[String], once: bool) -> Result<String, String> {
+    let is = |name: &str| args.iter().any(|arg| arg == name);
+    phones.look();
+    let start = phones
+        .start(&json!({"name": name, "window": is("--window"), "force": is("--force"), "small": is("--small"), "lite": is("--lite"), "once": once}))?;
+    if let Start::Waiting(why) = start {
+        eprintln!("{name} waits for memory, --force starts it anyway: {why}");
+        while phones.waiting(name).is_some() {
+            sleep(Duration::from_secs(3));
+            phones.start_waiting();
+        }
+    }
+    eprintln!("starting {name}");
+    let limit = if once { FIRST_START_LIMIT } else { BOOT_LIMIT };
+    let phone = wait_for(phones, name, limit)?;
+    if is("--slim") {
+        phone.slim(&Value::Null)?;
+    }
+    Ok(phone.summary()["id"].as_str().unwrap_or("").into())
+}
+
+/// Run a command with a new phone of its own, which is removed afterwards.
+/// Returns the command's exit code.
+pub fn run_with_phone(adb: Adb, args: &[String], command: &[String]) -> Result<i32, String> {
+    let (program, words) = command.split_first().ok_or(USAGE)?;
+    let sdk = Sdk::find(adb.program())?;
+    clean_up(&sdk);
+    let own = throwaway::Throwaway::claim(&sdk)?;
+    let surface = env::current_exe().map_err(|err| err.to_string())?;
+    own.guard(&surface)?;
+    let id = {
+        let turn = || eprintln!("{} waits for another run's phone to start", own.name);
+        let _turn = (!args.iter().any(|arg| arg == "--force"))
+            .then(|| own.turn(turn))
+            .transpose()?;
+        // What Surface keeps about the phone goes with it.
+        let phones = Phones::new(adb.clone(), Some(own.folder()));
+        let id = start(&phones, &own.name, args, true)?;
+        wait_for_files(&adb, &id)?;
+        id
+    };
+    eprintln!("{} is ready as {id}", own.name);
+    let status = Command::new(program)
+        .args(words)
+        .env("ANDROID_SERIAL", &id)
+        .status()
+        .map_err(|err| format!("could not run {program}: {err}"))?;
+    Ok(status.code().unwrap_or(1))
+}
+
+/// A new phone says that it has started some seconds before apps can keep files
+/// on it, which a test may do at once.
+fn wait_for_files(adb: &Adb, id: &str) -> Result<(), String> {
+    let began = Instant::now();
+    let write = "f=/sdcard/Download/.surface-ready; : > $f && rm $f";
+    while let Err(why) = adb.shell(id, write, Duration::from_secs(10)) {
+        if began.elapsed() > FIRST_START_LIMIT {
+            return Err(format!("the phone's storage did not get ready: {why}"));
+        }
+        sleep(Duration::from_secs(1));
+    }
+    Ok(())
+}
+
+/// Remove the throwaway phones of runs that were cut off.
+pub fn clean_up(sdk: &Sdk) {
+    for phone in throwaway::sweep(sdk) {
+        match phone {
+            Ok(name) => eprintln!("removed {name}, whose run was cut off"),
+            Err(why) => eprintln!("{why}"),
+        }
     }
 }
 
@@ -81,9 +142,9 @@ fn find(phones: &Phones, name: &str) -> Result<Arc<Phone>, String> {
         .ok_or_else(|| format!("{name} is not on"))
 }
 
-fn wait_for(phones: &Phones, name: &str) -> Result<Arc<Phone>, String> {
+fn wait_for(phones: &Phones, name: &str, limit: Duration) -> Result<Arc<Phone>, String> {
     let began = Instant::now();
-    while began.elapsed() < BOOT_LIMIT {
+    while began.elapsed() < limit {
         phones.look();
         if let Some(phone) = phones.named(name) {
             let now = phone.summary();
@@ -100,7 +161,10 @@ fn wait_for(phones: &Phones, name: &str) -> Result<Arc<Phone>, String> {
         }
         sleep(Duration::from_secs(1));
     }
-    Err(format!("{name} did not start within 6 minutes"))
+    Err(format!(
+        "{name} did not start within {} minutes",
+        limit.as_secs() / 60
+    ))
 }
 
 fn list(computer: &Value) -> String {

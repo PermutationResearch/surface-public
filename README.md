@@ -50,6 +50,16 @@ A phone needs about 3 GB of free memory, and a new one about 4 GB the first time
 
 `--lite`, or **Lite phone** on the page, makes a new phone from the Android that Google builds for automated tests, and gives it 1 GB of memory. With an app open it takes about 1.6 GB of the computer's memory and 0.6 GB of disk. That Android is bare: it has no Google apps or services, no launcher, no settings app and no on-screen keyboard, so it suits an app that needs none of them. It is also built not to draw its screen, which Surface switches back on when the phone starts. A phone stays what it was made as, and a lite one starts in about 15 seconds every time. Get the image once with `sdkmanager "system-images;android-34;aosp_atd;x86_64"`, which takes 8 GB of disk shared by all lite phones.
 
+`surface phone run` gives a test run a phone of its own. It makes a new one, runs the command after `--`, removes the phone and exits with the command's exit code:
+
+```bash
+surface phone run --small -- ./gradlew connectedAndroidTest
+```
+
+The command finds its phone in `ANDROID_SERIAL`, which `adb` and Gradle use by themselves. The phone is named `Throwaway_` and a number. It takes the same options as `start`, waits for memory in the same way, and needs as much as a new phone. Every run waits for a first start, which takes minutes on a slow disk, and Surface gives it up after 15. The command begins when the phone can keep files. Runs that go on at once each have their own phone, and start them one after another, so that each counts the memory that is really left; `--force` skips both waits.
+
+The phone is removed however the run ends: its emulator is closed, and its apps, data, saved notes and log are deleted. When Surface itself is killed, a small program it left behind removes the phone, but the command is not stopped. After the computer went off, the next `surface phone run` or `surface serve` removes it. Surface does not start a throwaway phone again when it crashes or freezes, so the test sees that it did. One empty file, `throwaway-turn.lock`, stays in the folder of Android's phones.
+
 Slim mode switches off up to 26 Google apps such as YouTube, Gmail and the assistant, which leaves more of the phone's memory for the app you test. An app that another installed app says it uses stays on. One that somebody opens is switched on again. Undo switches on exactly what slim mode switched off, also after a crash, because the list is kept on the phone.
 
 An emulator that crashes or freezes is started again by itself, on the same id and with the same options, and its last app is opened. This takes half a minute to a minute. Its notes, activity and agent stay. A phone whose saved state is broken is started without it. After three restarts in ten minutes Surface leaves it off, says why, and shows a **Start again** button. An emulator you close yourself stays closed. Surface cannot restart a real phone.

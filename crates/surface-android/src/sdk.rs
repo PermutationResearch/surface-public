@@ -44,6 +44,8 @@ pub struct How {
     /// Made from a bare Android, with still less memory. A phone stays what it
     /// was made as.
     pub lite: bool,
+    /// Started this once and never again, so it saves no state.
+    pub once: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -106,8 +108,8 @@ pub fn short_of_memory(plan: Plan, how: How, memory: Option<Memory>) -> Option<S
 
 /// A folder as Surface sees it, and as the emulator does. They differ only for
 /// Linux inside Windows.
-struct Home {
-    here: PathBuf,
+pub(crate) struct Home {
+    pub(crate) here: PathBuf,
     theirs: String,
 }
 
@@ -151,13 +153,18 @@ impl Sdk {
         self.tool("platform-tools", "adb")
     }
 
+    /// Where `adb` belongs. `find` finds this SDK again by it.
+    pub(crate) fn adb_path(&self) -> PathBuf {
+        self.root.join("platform-tools").join("adb")
+    }
+
     fn emulator(&self) -> Result<PathBuf, String> {
         self.tool("emulator", "emulator")
             .ok_or_else(|| "the emulator is gone from the SDK".into())
     }
 
     /// Whether the phones are Windows programs, also seen from Linux inside it.
-    fn is_windows(&self) -> bool {
+    pub(crate) fn is_windows(&self) -> bool {
         self.emulator()
             .is_ok_and(|path| path.extension().is_some_and(|end| end == "exe"))
     }
@@ -279,7 +286,7 @@ impl Sdk {
     }
 
     /// Where the emulator keeps its phones.
-    fn home(&self) -> Result<Home, String> {
+    pub(crate) fn home(&self) -> Result<Home, String> {
         let given = env::var_os("ANDROID_AVD_HOME").map(PathBuf::from);
         let user = || {
             if self.is_windows() && cfg!(unix) {
@@ -315,7 +322,7 @@ impl Sdk {
     }
 }
 
-fn is_name(name: &str) -> bool {
+pub(crate) fn is_name(name: &str) -> bool {
     !name.is_empty()
         && !name.starts_with(['-', '.'])
         && name
@@ -342,21 +349,16 @@ fn args(name: &str, how: How, memory: Option<u64>) -> Vec<String> {
     if how.fresh {
         args.push("-no-snapshot-load".into());
     }
+    // Given less memory below, the emulator cannot load the state it saves, and
+    // hangs trying. It then keeps none, and no file as large as its memory to
+    // save it in.
+    if memory.is_some() || how.once {
+        args.extend(["-no-snapshot", "-feature", "-QuickbootFileBacked"].map(String::from));
+    }
     if let Some(memory) = memory {
         // The emulator raises a smaller `-memory` to 2560, so the program inside
-        // it is told, which takes all that follows -qemu. The emulator then cannot
-        // load the state it saves, and hangs trying, so it keeps none, and no
-        // file as large as its memory to save it in.
-        let memory = memory.to_string();
-        let more = [
-            "-no-snapshot",
-            "-feature",
-            "-QuickbootFileBacked",
-            "-qemu",
-            "-m",
-            &memory,
-        ];
-        args.extend(more.map(String::from));
+        // it is told, which takes all that follows -qemu.
+        args.extend(["-qemu".into(), "-m".into(), memory.to_string()]);
     }
     args
 }
@@ -520,6 +522,11 @@ mod tests {
         assert!(!self::args("A", How::default(), None).contains(&"-qemu".to_string()));
         let lite = self::args("A", How::default(), Size::Lite.memory());
         assert_eq!(lite[lite.len() - 3..], ["-qemu", "-m", "1024"]);
+        let once = How {
+            once: true,
+            ..How::default()
+        };
+        assert!(self::args("A", once, None).contains(&"-no-snapshot".to_string()));
     }
 
     #[test]
