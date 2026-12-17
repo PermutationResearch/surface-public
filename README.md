@@ -58,6 +58,21 @@ curl -fsS -H "$auth" -H 'Content-Type: application/json' -d '{"agent":"reply-che
 
 Actions are `tap`, `long_press`, `type`, `swipe`, `scroll`, `back`, `home`, `key`, `open`, `wait` and `assert`. A `query` takes `testID`, `role`, `label` or `contains`, and reads the screen first. `x` and `y` in the phone's pixels act at once. The answer comes when the screen has come to rest, or after a few seconds if it keeps moving.
 
+Four more actions change the phone itself instead of touching its screen. They go through the same claim and the same log:
+
+```bash
+act() { curl -fsS -H "$auth" -H 'Content-Type: application/json' -d "$1" "$base/devices/emulator-5554/actions"; }
+act '{"type":"permission","app":"org.example.app","permission":"camera","allow":true}'
+act '{"type":"location","lat":45.5017,"lon":-73.5673}'
+act '{"type":"display","dark":true,"font_scale":1.3,"rotation":"landscape"}'
+act '{"type":"erase_app","app":"org.example.app","sure":true}'
+```
+
+- `permission` allows or takes away without the pop-up. Short names are `camera`, `microphone`, `location`, `contacts`, `calendar`, `notifications`, `photos`, `bluetooth`, `phone` and `sms`; a full name such as `android.permission.CAMERA` works too. Android closes an app when a permission is taken away from it.
+- `location` sets where the phone says it is. It works on an emulator only so far.
+- `display` takes any of `dark`, `font_scale` (0.85 to 2, usual size 1) and `rotation` (`portrait`, `landscape` or `auto`). They stay until changed back.
+- `erase_app` deletes everything the app has saved, its sign-in and its permissions too. It cannot be undone, so it does nothing without `"sure": true`.
+
 A look lists what can be read or tapped as short numbered lines. Agents tap a line by its number, and can send several actions at once and get the next look back with the reply:
 
 ```bash
