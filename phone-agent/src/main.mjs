@@ -45,6 +45,8 @@ function serve() {
   const reader = json("PHONE_AGENT_OCR");
   const sight = json("PHONE_AGENT_EYES");
   const eyes = sight && makeEyes(makeModel(sight));
+  const quick = json("PHONE_AGENT_FAST");
+  const fast = quick && makeModel(quick, { eyes: Boolean(eyes) });
   const port = number("PHONE_AGENT_PORT", 8792, 1, 65535);
   const parallel = number("PHONE_AGENT_PARALLEL", 4, 1, 100);
   const holdMs = number("PHONE_AGENT_HOLD_MINUTES", 15, 1, 55) * 60_000;
@@ -62,7 +64,7 @@ function serve() {
   });
   const unlock = lockFolder(folder);
   const store = openStore(folder);
-  const runner = makeRunner({ store, surface, ocr: reader && makeReader(reader), eyes, defaultModel: model, parallel, holdMs });
+  const runner = makeRunner({ store, surface, ocr: reader && makeReader(reader), eyes, fast, defaultModel: model, parallel, holdMs });
   const server = makeServer({ store, runner, surface });
   server.on("error", (error) => {
     console.error(error.message);

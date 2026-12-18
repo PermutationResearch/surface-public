@@ -116,3 +116,12 @@ test("the model is told how the screen lines show what is on", async (t) => {
   await step(context);
   assert.match(model.asked[0].system, /A checkbox line without "on" is off/);
 });
+
+test("a short screen with a field waiting for typing is not looked at", async (t) => {
+  let reads = 0;
+  const { asked, context } = await setUp(t, [plan("type", { text: "language" })], () => "never");
+  context.ocr = async () => (reads++, []);
+  context.surface = { ...context.surface, look: async () => ({ look: 1, app: "org.settings", width: 1080, height: 2400, screen: '1 button "Navigate up" at 94,147\n2 text "Search…" at 561,146 focused' }), tree: async () => [] };
+  await step(context).catch(() => {});
+  assert.deepEqual([reads, asked.length], [0, 0]);
+});

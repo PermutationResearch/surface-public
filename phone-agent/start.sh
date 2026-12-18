@@ -33,6 +33,9 @@ for port in 8795 8796; do
 done
 opus=$(node -e 'console.log(JSON.stringify({ kind: "claude-code", model: "claude-opus-5-5", program: process.argv[1] }))' "$claude")
 export PHONE_AGENT_MODEL="${PHONE_AGENT_MODEL:-$opus}"
+# PHONE_AGENT_FAST can name a faster model for the ordinary moves. Through
+# Claude Code, Haiku 5.5 was no faster than Opus and chose worse ways, so
+# Opus decides every step unless it is set.
 export PHONE_AGENT_OCR='{"kind": "paddle", "url": "http://127.0.0.1:8795/v1"}'
 export PHONE_AGENT_EYES='{"kind": "openai", "model": "eyes", "url": "http://127.0.0.1:8796/v1"}'
 node src/main.mjs serve

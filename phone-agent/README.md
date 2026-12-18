@@ -72,6 +72,15 @@ On the Android 14 emulator, with Opus 5.5 through Claude Code:
 
 A step that asks Opus takes about 8 seconds; one planned ahead about 2. Each is one run, not a benchmark.
 
+`PHONE_AGENT_FAST` can name a faster model, in the same form, for the ordinary moves. The strong model then takes over after a move went wrong, for a step that needs the owner or a person, and the two check each other's report that the goal is reached. Through Claude Code it did not pay: Haiku 5.5 answered in about 3 seconds where Opus took about 3.3, because starting the program costs most of the time, and it chose longer ways. Two runs of each task, from Settings closed:
+
+| | Dark theme | Phone's language |
+| --- | --- | --- |
+| Opus decides every step | 31 s, 33 s | 42 s, 37 s |
+| Haiku decides, Opus takes over | 44 s, 30 s | 99 s, 79 s |
+
+It may pay with a model reached directly, without Claude Code, which was not tried.
+
 ### A small model to see, a better one to decide
 
 `PHONE_AGENT_EYES` names a second model, in the same form, that looks at the pictures. On a screen that lists next to nothing it describes the screen in a few sentences: the page, a window on top, what is selected or typed, and what pictures and icons show. The model that decides gets that description and the screen's lines, never the picture, so it can be a model that only reads, and the pictures can stay on this computer. It can also ask the small model a question about the picture with `look_closer`.

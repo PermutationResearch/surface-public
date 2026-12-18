@@ -159,8 +159,9 @@ async function see({ surface, model, ocr, eyes, serial, signal }) {
   const person = forPerson(lines.map((line) => line.name), layers);
   if (person) return { person };
   const named = lines.filter((line) => line.name && line.name !== line.role).length;
-  // Apps that draw their own screens list next to nothing.
-  const bare = named < 4;
+  // Apps that draw their own screens list next to nothing. A short screen
+  // with a field waiting for typing, as a search page is, says enough.
+  const bare = named < 4 && !lines.some((line) => line.focused);
   // Android lists the text of most screens, with where it is, in milliseconds.
   // The small models look only at screens that list next to nothing, as apps
   // that draw their own do, or when the deciding model asks a question.
@@ -211,8 +212,8 @@ export function renew(approved, { look, lines }) {
 // each with the new `state` and the `usage` of the model.
 // `begin(text)` is called right before the phone is touched and may refuse.
 export async function step(context) {
-  const { task, past, approved, surface, model, ocr, eyes, serial, agent, signal, begin } = context;
-  const state = { memory: "", typed: [], doubts: 0, repeats: 0, last: "", queue: [], after: null, note: "", ...context.state };
+  const { task, past, approved, surface, model, ocr, eyes, serial, agent, signal, begin, fast = null } = context;
+  const state = { memory: "", typed: [], doubts: 0, repeats: 0, last: "", queue: [], after: null, note: "", calls: { fast: 0, strong: 0 }, strong: false, ...context.state };
   const usage = { input: 0, output: 0 };
   const end = (out) => ({ state, usage, ...out });
   const count = (used) => {
@@ -280,9 +281,27 @@ export async function step(context) {
   const size = !picture ? null : model.vision ? model.points(picture) : [picture.width, picture.height];
   const reading = read.map((r) => (r.x === undefined || !model.vision ? r : { ...r, x: Math.round((r.x * size[0]) / picture.width), y: Math.round((r.y * size[1]) / picture.height) }));
   const asked = prompt({ task, state, past, look, read: reading, told, size });
-  const image = model.vision ? picture : null;
-  const { value: plan, usage: used } = await model.ask({ system: SYSTEM, prompt: asked + "\n\nWhat is the next step?", image, schema: PLAN, signal });
-  count(used);
+  // A fast model decides the ordinary moves. The strong one takes over after a
+  // move went wrong, and for a step that commits to something or needs a person.
+  const tally = (who) => {
+    const kind = who === fast ? "fast" : "strong";
+    state.calls = { ...state.calls, [kind]: (state.calls[kind] ?? 0) + 1 };
+  };
+  const went = past.at(-1)?.outcome ?? "";
+  const trouble = state.strong || Boolean(state.note) || state.repeats > 1 || state.doubts > 0 || /^(refused|failed|not done|unknown)/.test(went);
+  const ask = async (who) => {
+    const { value, usage: used } = await who.ask({ system: SYSTEM, prompt: asked + "\n\nWhat is the next step?", image: who.vision ? picture : null, schema: PLAN, signal });
+    count(used);
+    tally(who);
+    return value;
+  };
+  let decider = fast && !trouble ? fast : model;
+  state.strong = false;
+  let plan = await ask(decider);
+  if (decider === fast && plan && (plan.action === "ask_person" || (plan.weighty && COMMITS.has(plan.action)))) {
+    decider = model;
+    plan = await ask(model);
+  }
   // A service that ignores the schema must not get an odd answer through.
   const wrong = Object.entries(PLAN.properties).find(([name, { type }]) =>
     type === "integer" ? !Number.isInteger(plan?.[name]) : type === "array" ? !Array.isArray(plan?.[name]) : typeof plan?.[name] !== type);
@@ -292,11 +311,15 @@ export async function step(context) {
 
   if (plan.action === "ask_person") return end(stop("needs_person", plan.text.slice(0, 500) || "The model asked for a person."));
   if (plan.action === "done") {
-    const check = await model.ask({
+    // Checked by the other model: the fast one checks the strong one's work,
+    // and the strong one checks the fast one's.
+    const checker = fast && decider === model ? fast : model;
+    const check = await checker.ask({
       system: SYSTEM,
       prompt: asked + `\n\nYou are about to report that the goal is reached, with the result ${JSON.stringify(plan.text)}. Look again as a strict checker would. Do the screen and the steps show that all of the goal is reached and the result is right?`,
-      image, schema: VERDICT, signal,
+      image: checker.vision ? picture : null, schema: VERDICT, signal,
     });
+    tally(checker);
     count(check.usage);
     if (check.value?.achieved === true) return end({ status: "done", result: plan.text.slice(0, 4000) });
     state.doubts += 1;
@@ -336,6 +359,11 @@ export async function step(context) {
     return end({ text: plan.action, outcome: "refused, " + error.message });
   }
   if (move.weighty || (plan.weighty && COMMITS.has(plan.action))) {
+    if (decider === fast) {
+      // The owner is asked only about steps the strong model chose.
+      state.strong = true;
+      return end({ text: move.name, outcome: "not done yet, the step needs the owner, so the strong model decides it" });
+    }
     const proposal = {
       act: move.act, name: move.name, app: look.app, screen: look.screen, typed: state.typed,
       target: { name: "", role: "", ...move.target }, seen: plan.seen.slice(0, 500),
