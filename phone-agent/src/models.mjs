@@ -2,6 +2,7 @@
 // gives `{ value, usage }`, where `value` follows the schema. `image` is
 // `{ png, width, height }`. `points(image)` says which numbers the model should
 // use for a place on the picture, and `place` turns them back into the phone's.
+import { spawn } from "node:child_process";
 import { Failure, postJson } from "./http.mjs";
 
 export const DEFAULT_CLAUDE = "claude-opus-5-5";
@@ -138,16 +139,63 @@ const makers = {
   },
 };
 
+// Claude through the Claude Code program and its owner's sign-in, so a Claude
+// subscription pays. It gets text only: no tools, no settings, no memory.
+function claudeCode({ program = "claude", model = DEFAULT_CLAUDE, effort = "medium" }) {
+  return ({ system, prompt, image, schema, signal }) =>
+    new Promise((resolve, reject) => {
+      if (image) return reject(new Failure("Claude Code is given text only here", true));
+      const args = ["-p", "--model", model, "--effort", effort, "--output-format", "json", "--json-schema", JSON.stringify(schema),
+        "--system-prompt", system, "--tools", "", "--strict-mcp-config", "--setting-sources", "", "--no-session-persistence"];
+      // A key in the environment would make it bill the key, not the subscription.
+      const env = { ...process.env };
+      delete env.ANTHROPIC_API_KEY;
+      delete env.ANTHROPIC_AUTH_TOKEN;
+      const child = spawn(program, args, { env, signal, stdio: ["pipe", "pipe", "pipe"], timeout: 600_000 });
+      let out = "";
+      let err = "";
+      child.stdout.on("data", (chunk) => (out += chunk));
+      child.stderr.on("data", (chunk) => (err += chunk));
+      child.on("error", (error) =>
+        reject(error.name === "AbortError" ? error : new Failure(`Claude Code did not start: ${error.code ?? error.message}`, error.code === "ENOENT")));
+      child.on("close", (code) => {
+        if (signal?.aborted) return;
+        let reply;
+        try {
+          reply = JSON.parse(out);
+        } catch {
+          return reject(new Failure(`Claude Code stopped (${code}): ${(err || out).trim().slice(0, 300)}`));
+        }
+        if (reply.is_error) {
+          const text = String(reply.result ?? reply.subtype ?? "");
+          return reject(new Failure(`Claude Code: ${text.slice(0, 300)}`, /log ?in|auth|sign/i.test(text)));
+        }
+        const value = reply.structured_output ?? parse(String(reply.result ?? ""), "Claude");
+        const usage = reply.usage ?? {};
+        resolve({
+          value,
+          usage: {
+            input: (usage.input_tokens ?? 0) + (usage.cache_read_input_tokens ?? 0) + (usage.cache_creation_input_tokens ?? 0),
+            output: usage.output_tokens ?? 0,
+          },
+        });
+      });
+      child.stdin.end(prompt);
+    });
+}
+makers["claude-code"] = claudeCode;
+
 // `settings` is `{ kind, model, url, keyEnv, vision, points, effort }`. A key is
 // named by its environment variable, so it is never written to the database.
 export function checkModel(settings) {
-  const { kind, model, url, keyEnv, vision, points, effort } = settings ?? {};
-  if (!Object.hasOwn(makers, kind ?? "")) throw Error("The model's kind is ollama, openai or anthropic.");
-  if (!model && kind !== "anthropic") throw Error(`Name the model for ${kind}.`);
+  const { kind, model, url, keyEnv, vision, points, effort, program } = settings ?? {};
+  if (!Object.hasOwn(makers, kind ?? "")) throw Error("The model's kind is ollama, openai, anthropic or claude-code.");
+  if (vision && kind === "claude-code") throw Error("claude-code is given text only; use eyes to see.");
+  if (!model && !/^(anthropic|claude-code)$/.test(kind)) throw Error(`Name the model for ${kind}.`);
   if (kind === "openai" && !url) throw Error("An openai model needs its url, such as http://127.0.0.1:8080/v1.");
   if (url && !/^https?:$/.test(new URL(url).protocol)) throw Error("The model's url starts with http or https.");
   if (points !== undefined && points !== 1000 && points !== "pixels") throw Error('points is "pixels" or 1000.');
-  return { kind, model, url, keyEnv, vision, points, effort };
+  return { kind, model, url, keyEnv, vision, points, effort, program };
 }
 
 // With `eyes`, another model looks at the pictures and this one gets only what
@@ -167,7 +215,7 @@ export function makeModel(settings, { env = process.env, eyes = false } = {}) {
     return older ? shrunk(width, height, 1568, 1568) : shrunk(width, height, 2576, 4784);
   };
   return {
-    vision: checked.vision ?? !eyes,
+    vision: kind === "claude-code" ? false : checked.vision ?? !eyes,
     ask: makers[kind]({ ...checked, model: name, key, token }),
     points,
     place(image, x, y) {

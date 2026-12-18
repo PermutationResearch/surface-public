@@ -99,3 +99,36 @@ test("the deciding model gets no picture once another model is the eyes", () => 
   assert.equal(makeModel(settings, { eyes: true }).vision, false);
   assert.equal(makeModel({ ...settings, vision: true }, { eyes: true }).vision, true);
 });
+
+test("Claude Code answers from the owner's sign-in, with text only and no key", async (t) => {
+  const { mkdtempSync, writeFileSync, readFileSync, chmodSync, rmSync } = await import("node:fs");
+  const { join } = await import("node:path");
+  const { tmpdir } = await import("node:os");
+  const dir = mkdtempSync(join(tmpdir(), "claude-code-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const program = join(dir, "claude");
+  writeFileSync(program, `#!/usr/bin/env node
+let input = "";
+process.stdin.on("data", (c) => (input += c)).on("end", () => {
+  require("fs").writeFileSync(${JSON.stringify(join(dir, "seen.json"))}, JSON.stringify({ args: process.argv.slice(2), input, key: process.env.ANTHROPIC_API_KEY ?? null }));
+  console.log(JSON.stringify(input.includes("fail") ? { is_error: true, result: "Not logged in. Please run /login" }
+    : { is_error: false, result: "", structured_output: { action: "back" }, usage: { input_tokens: 3, cache_read_input_tokens: 4, output_tokens: 5 } }));
+});
+`);
+  chmodSync(program, 0o755);
+  process.env.ANTHROPIC_API_KEY = "should-not-pass";
+  t.after(() => delete process.env.ANTHROPIC_API_KEY);
+  const model = makeModel({ kind: "claude-code", program }, { eyes: true });
+  assert.equal(model.vision, false);
+  const schema = { type: "object" };
+  const out = await model.ask({ system: "S", prompt: "the screen", schema, signal: new AbortController().signal });
+  assert.deepEqual(out, { value: { action: "back" }, usage: { input: 7, output: 5 } });
+  const seen = JSON.parse(readFileSync(join(dir, "seen.json"), "utf8"));
+  assert.equal(seen.input, "the screen");
+  assert.equal(seen.key, null);
+  assert.deepEqual(seen.args.slice(0, 4), ["-p", "--model", "claude-opus-5-5", "--effort"]);
+  assert.equal(seen.args[seen.args.indexOf("--tools") + 1], "");
+  await assert.rejects(model.ask({ system: "S", prompt: "fail", schema }), (e) => e.fatal && /logged in/.test(e.message));
+  await assert.rejects(model.ask({ system: "S", prompt: "x", image: { png: Buffer.from("") }, schema }), /text only/);
+  assert.throws(() => makeModel({ kind: "claude-code", vision: true }), /text only/);
+});

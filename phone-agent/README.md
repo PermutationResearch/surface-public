@@ -49,13 +49,13 @@ A hosted model receives the goal, the screen's text and its picture at every ste
 ### The whole setup in one command
 
 ```
-export ANTHROPIC_API_KEY=...   # or ANTHROPIC_AUTH_TOKEN
+claude auth login --claudeai   # once
 ./start.sh
 ```
 
 It starts PaddleOCR-VL-1.8 to read the text and where it is, VisionPsy2-850M to see what is selected, on top or in a picture, and the service with Claude Opus 5.5 deciding every step. The pictures stay on this computer; Claude gets only text. The models come from `/Volumes/LaCie/surface-models`, or from `PHONE_AGENT_MODELS`.
 
-Claude is reached with a Claude API key from a Claude Console account. A Claude Pro or Max subscription does not give one.
+Opus 5.5 is reached through the Claude Code program (`"kind": "claude-code"`), signed in with your Claude subscription, and is given text only, with no tools, settings or memory. Set `CLAUDE_CODE` when the program is not on the PATH. A subscription is for your own use; a service for other customers should use an API key (`"kind": "anthropic"`) instead.
 
 ### A small model to see, a better one to decide
 

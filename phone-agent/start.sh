@@ -3,12 +3,14 @@
 # phone's screen, and Claude Opus 5.5 decides each step from what they tell it.
 #   PaddleOCR-VL-1.8  the text and where it is, at every step
 #   VisionPsy2-850M   what is selected, on top or in a picture, and questions
-# Claude needs a Claude API key, not a Claude subscription: ANTHROPIC_API_KEY,
-# or ANTHROPIC_AUTH_TOKEN from `ant auth login` with a Claude Console account.
+# Claude is reached through the Claude Code program, signed in once with
+# `claude auth login`, so your Claude subscription pays. Set CLAUDE_CODE to
+# the program when it is not on the PATH.
 set -eu
 cd "$(dirname "$0")"
-if [ -z "${ANTHROPIC_API_KEY:-}${ANTHROPIC_AUTH_TOKEN:-}" ]; then
-  echo "Set ANTHROPIC_API_KEY to a Claude API key first." >&2
+claude=${CLAUDE_CODE:-claude}
+if ! "$claude" auth status 2>/dev/null | grep -q '"loggedIn": true'; then
+  echo "Sign Claude Code in first: $claude auth login --claudeai" >&2
   exit 1
 fi
 models=${PHONE_AGENT_MODELS:-/Volumes/LaCie/surface-models}
@@ -29,7 +31,7 @@ for port in 8795 8796; do
     sleep 2
   done
 done
-opus='{"kind": "anthropic", "model": "claude-opus-5-5"}'
+opus=$(node -e 'console.log(JSON.stringify({ kind: "claude-code", model: "claude-opus-5-5", program: process.argv[1] }))' "$claude")
 export PHONE_AGENT_MODEL="${PHONE_AGENT_MODEL:-$opus}"
 export PHONE_AGENT_OCR='{"kind": "paddle", "url": "http://127.0.0.1:8795/v1"}'
 export PHONE_AGENT_EYES='{"kind": "openai", "model": "eyes", "url": "http://127.0.0.1:8796/v1"}'
