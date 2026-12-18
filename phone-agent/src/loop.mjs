@@ -145,22 +145,30 @@ async function see({ surface, model, ocr, eyes, serial, signal }) {
   // nothing. One that does not gets the text and where it is at every step.
   const reading = ocr && (bare || !model.vision);
   const picture = model.vision || eyes || reading ? await surface.picture(serial, signal) : null;
-  const read = !(reading && picture)
-    ? []
-    : await ocr(picture, signal).catch((error) => {
-        // The lines, or the model's own sight, are enough to go on with.
-        if (signal.aborted || (bare && !model.vision)) throw error;
-        return [];
-      });
+  // The reader and the eyes look at the same picture at the same time. The
+  // eyes are stopped when the reader finds that a person is needed.
+  const looking = new AbortController();
+  const stop = () => looking.abort();
+  signal.addEventListener("abort", stop, { once: true });
+  const seeing = eyes && picture && !model.vision;
+  const [readOut, toldOut] = await Promise.allSettled([
+    !(reading && picture)
+      ? []
+      : ocr(picture, signal).then((read) => {
+          if (forPerson(read.map((r) => r.text), [])) stop();
+          return read;
+        }),
+    seeing ? eyes(picture, looking.signal) : "",
+  ]).finally(() => signal.removeEventListener("abort", stop));
+  if (signal.aborted) throw signal.reason;
+  // The lines, or the model's own sight, are enough to go on with.
+  if (readOut.status === "rejected" && bare && !model.vision) throw readOut.reason;
+  const read = readOut.status === "fulfilled" ? readOut.value : [];
   const asked = forPerson(read.map((r) => r.text), []);
   if (asked) return { person: asked };
-  const told = !(eyes && picture && !model.vision)
-    ? ""
-    : await eyes(picture, signal).catch((error) => {
-        // The lines are enough to go on with, when there are any.
-        if (signal.aborted || (bare && !read.length)) throw error;
-        return "";
-      });
+  // So are the lines without the eyes, when there are any.
+  if (toldOut.status === "rejected" && bare && !read.length) throw toldOut.reason;
+  const told = toldOut.status === "fulfilled" ? toldOut.value : "";
   return { look, lines, picture, read, told, layers };
 }
 

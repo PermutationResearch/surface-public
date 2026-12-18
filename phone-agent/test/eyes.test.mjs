@@ -57,3 +57,29 @@ test("without its eyes the lines still do, but not on a screen that lists nothin
   const look = async () => ({ look: 1, app: "org.game", width: 1080, height: 2400, screen: "" });
   await assert.rejects(step({ ...context, surface: { ...context.surface, look, tree: async () => [] } }), /down/);
 });
+
+test("the reader and the eyes look at the same time", async (t) => {
+  const { context } = await setUp(t, [plan("back")], () => "");
+  let running = 0;
+  let most = 0;
+  const busy = async (value) => {
+    most = Math.max(most, ++running);
+    await new Promise((done) => setTimeout(done, 30));
+    running--;
+    return value;
+  };
+  context.ocr = () => busy([{ text: "Hello", x: 1, y: 1 }]);
+  context.eyes = () => busy("A screen.");
+  await step(context);
+  assert.equal(most, 2);
+});
+
+test("the eyes are stopped once the reader finds a person is needed", async (t) => {
+  const { context } = await setUp(t, [plan("back")], () => "");
+  let stopped = false;
+  context.ocr = async () => [{ text: "Enter the verification code", x: 1, y: 1 }];
+  context.eyes = (picture, signal) =>
+    new Promise((done, fail) => signal.addEventListener("abort", () => ((stopped = true), fail(signal.reason))));
+  assert.equal((await step(context)).status, "needs_person");
+  assert.ok(stopped);
+});

@@ -55,7 +55,7 @@ claude auth login --claudeai   # once
 
 It starts PaddleOCR-VL-1.8 to read the text and where it is, VisionPsy2-850M to see what is selected, on top or in a picture, and the service with Claude Opus 5.5 deciding every step. The pictures stay on this computer; Claude gets only text. The models come from `/Volumes/LaCie/surface-models`, or from `PHONE_AGENT_MODELS`.
 
-Tried on an Android 14 emulator with "Which Android version is this phone on?": Opus opened Settings, scrolled, opened About and answered "Android 14" in 4 steps. Each step took about 40 seconds: PaddleOCR about 16, VisionPsy2 about 15, one after the other, and Opus the rest. The first step took longer while the models warmed up.
+Tried on an Android 14 emulator with "Which Android version is this phone on?": Opus opened Settings, scrolled, opened About and answered "Android 14" in 4 steps. Each step took about 40 seconds: PaddleOCR about 16, VisionPsy2 about 15, one after the other, and Opus the rest. The two now look at the same picture at the same time. On three screenshots, measured once each, that took 28, 25 and 23 seconds where one after the other took 28, 42 and 37; it gains nothing when the reader is quick. The first step took longer while the models warmed up.
 
 Opus 5.5 is reached through the Claude Code program (`"kind": "claude-code"`), signed in with your Claude subscription, and is given text only, with no tools, settings or memory. Set `CLAUDE_CODE` when the program is not on the PATH. A subscription is for your own use; a service for other customers should use an API key (`"kind": "anthropic"`) instead.
 
