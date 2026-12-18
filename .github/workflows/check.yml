@@ -80,3 +80,6 @@ jobs:
       - name: Test social-vision
         working-directory: social-vision
         run: node --test tests/*.test.mjs
+      - name: Test phone-agent
+        working-directory: phone-agent
+        run: npm test
