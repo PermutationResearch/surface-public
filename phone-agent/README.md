@@ -46,6 +46,17 @@ Some apps forbid pictures of their screens. Those are worked from the screen's l
 
 A hosted model receives the goal, the screen's text and its picture at every step.
 
+### The whole setup in one command
+
+```
+export ANTHROPIC_API_KEY=...   # or ANTHROPIC_AUTH_TOKEN
+./start.sh
+```
+
+It starts PaddleOCR-VL-1.8 to read the text and where it is, VisionPsy2-850M to see what is selected, on top or in a picture, and the service with Claude Opus 5.5 deciding every step. The pictures stay on this computer; Claude gets only text. The models come from `/Volumes/LaCie/surface-models`, or from `PHONE_AGENT_MODELS`.
+
+Claude is reached with a Claude API key from a Claude Console account. A Claude Pro or Max subscription does not give one.
+
 ### A small model to see, a better one to decide
 
 `PHONE_AGENT_EYES` names a second model, in the same form, that looks at the pictures. Each step it describes the screen in a few sentences: the page, a window on top, what is selected or typed, and what pictures and icons show. The model that decides gets that description and the screen's lines, never the picture, so it can be a model that only reads, and the pictures can stay on this computer. It can also ask the small model a question about the picture with `look_closer`.
@@ -62,7 +73,7 @@ A small model can be wrong about what it sees, so the deciding model is told to 
 
 ### The text reader
 
-Some apps draw their own screens and list nothing. For those, and for models that cannot see, a small local model can read the text from the picture. `./ocr.sh` serves one with llama.cpp, from `PHONE_AGENT_MODELS`:
+A small local model can read the text from the picture, with where each text is. For a deciding model that does not see the picture, it reads at every step, which adds its time to each step. For one that sees, it reads only screens that list next to nothing, as apps that draw their own do. `./ocr.sh` serves one with llama.cpp, from `PHONE_AGENT_MODELS`:
 
 | Reader | Setting | On a picture of an inbox, 1170 by 2532, on an Apple silicon Mac |
 | --- | --- | --- |

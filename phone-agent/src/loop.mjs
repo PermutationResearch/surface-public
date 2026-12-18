@@ -141,12 +141,15 @@ async function see({ surface, model, ocr, eyes, serial, signal }) {
   const named = lines.filter((line) => line.name && line.name !== line.role).length;
   // Apps that draw their own screens list next to nothing.
   const bare = named < 4;
-  const picture = model.vision || eyes || (ocr && bare) ? await surface.picture(serial, signal) : null;
-  const read = !(ocr && picture && bare)
+  // A model that sees reads the picture itself, unless it lists next to
+  // nothing. One that does not gets the text and where it is at every step.
+  const reading = ocr && (bare || !model.vision);
+  const picture = model.vision || eyes || reading ? await surface.picture(serial, signal) : null;
+  const read = !(reading && picture)
     ? []
     : await ocr(picture, signal).catch((error) => {
-        // A model that sees can go on without the reader.
-        if (signal.aborted || !model.vision) throw error;
+        // The lines, or the model's own sight, are enough to go on with.
+        if (signal.aborted || (bare && !model.vision)) throw error;
         return [];
       });
   const asked = forPerson(read.map((r) => r.text), []);

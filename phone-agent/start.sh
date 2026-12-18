@@ -1,0 +1,36 @@
+#!/bin/sh
+# The whole service: two small models on this computer read and see the
+# phone's screen, and Claude Opus 5.5 decides each step from what they tell it.
+#   PaddleOCR-VL-1.8  the text and where it is, at every step
+#   VisionPsy2-850M   what is selected, on top or in a picture, and questions
+# Claude needs a Claude API key, not a Claude subscription: ANTHROPIC_API_KEY,
+# or ANTHROPIC_AUTH_TOKEN from `ant auth login` with a Claude Console account.
+set -eu
+cd "$(dirname "$0")"
+if [ -z "${ANTHROPIC_API_KEY:-}${ANTHROPIC_AUTH_TOKEN:-}" ]; then
+  echo "Set ANTHROPIC_API_KEY to a Claude API key first." >&2
+  exit 1
+fi
+models=${PHONE_AGENT_MODELS:-/Volumes/LaCie/surface-models}
+for file in PaddleOCR-VL-1.8-GGUF.gguf PaddleOCR-VL-1.8-GGUF-mmproj.gguf VisionPsy2-850M-q4_k_m-imat.gguf mmproj-VisionPsy2-850M-q8.gguf; do
+  [ -f "$models/$file" ] || { echo "$models/$file is missing. Set PHONE_AGENT_MODELS to the folder that has it." >&2; exit 1; }
+done
+logs=${PHONE_AGENT_DIR:-var}
+mkdir -p "$logs"
+PHONE_AGENT_OCR_PORT=8795 ./ocr.sh paddle > "$logs/paddle.log" 2>&1 &
+reader=$!
+PHONE_AGENT_OCR_PORT=8796 ./ocr.sh psy > "$logs/eyes.log" 2>&1 &
+eyes=$!
+trap 'kill $reader $eyes 2>/dev/null' EXIT INT TERM
+echo "Loading the two small models. From a slow disk this takes a few minutes."
+for port in 8795 8796; do
+  until curl -sf "http://127.0.0.1:$port/health" > /dev/null; do
+    kill -0 $reader 2>/dev/null && kill -0 $eyes 2>/dev/null || { echo "A small model did not start. See $logs/paddle.log and $logs/eyes.log." >&2; exit 1; }
+    sleep 2
+  done
+done
+opus='{"kind": "anthropic", "model": "claude-opus-5-5"}'
+export PHONE_AGENT_MODEL="${PHONE_AGENT_MODEL:-$opus}"
+export PHONE_AGENT_OCR='{"kind": "paddle", "url": "http://127.0.0.1:8795/v1"}'
+export PHONE_AGENT_EYES='{"kind": "openai", "model": "eyes", "url": "http://127.0.0.1:8796/v1"}'
+node src/main.mjs serve
