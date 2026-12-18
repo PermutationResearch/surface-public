@@ -56,6 +56,8 @@ PHONE_AGENT_EYES='{"kind": "openai", "model": "psy", "url": "http://127.0.0.1:87
 
 With VisionPsy2-850M from `./ocr.sh psy` as the eyes, on three test pictures, it answered all three questions right: which chat had 11 unread messages, which name a flower was next to, and which time was selected. Its descriptions gave the selected time and the state of a switch, but called an app by the wrong name and took a user name for typed text. Each answer took 7 to 10 seconds on an Apple silicon Mac.
 
+PaddleOCR-VL-1.8 cannot be the eyes. Asked the same questions, it read out all the text on the screen every time and answered none of them, and with an answer format required it failed.
+
 A small model can be wrong about what it sees, so the deciding model is told to trust the lines over it. The rules below never depend on it, and a screen with a password is not shown to it. To have the deciding model see the picture too, give it `"vision": true`. `tokens` counts the deciding model only.
 
 ### The text reader
@@ -115,4 +117,4 @@ They still share this computer, its Surface service and one database file, which
 
 `npm test` runs the tests against a pretend phone service and a scripted model.
 
-By hand, on an Android 14 emulator with a person answering in the model's place: a text message was written, approved and sent, with the program killed half way, and a password screen stopped the task. VisionPsy2 as the eyes was tried on pictures, not on a phone. The requests to Claude and to Ollama are only tested against pretend services so far.
+By hand, on an Android 14 emulator with a person answering in the model's place: a text message was written, approved and sent, with the program killed half way, and a password screen stopped the task. VisionPsy2 as the eyes was tried on pictures, not on a phone. Ollama answered in the required format with `qwen2.5:1.5b`, a text model too small to decide well: its steps were refused by the rules. The requests to Claude are only tested against a pretend service so far.
