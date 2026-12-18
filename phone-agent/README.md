@@ -77,7 +77,7 @@ Then the answer was reordered so the move comes first, and the move is made as s
 | Opus, before | 31 s, 33 s | 42 s, 37 s |
 | Opus, move made early, loading screens waited for | 31 s, 27 s | 33 s, 25 s |
 
-A step that asks Opus now takes about 4 to 6 seconds, of which Claude Code takes about 1.8 before Opus starts writing; one planned ahead about 3. The report at the end takes two calls, the answer and its check, about 7 to 10 seconds. Each is a handful of runs, not a benchmark.
+A step that asks Opus now takes about 4 to 6 seconds, of which Claude Code takes about 1.8 before Opus starts writing; one planned ahead about 3. The report at the end takes two calls, the answer and its check. The check now starts as soon as the answer says "done", and ends at its first yes, so the end takes about 5.5 to 8 seconds instead of 7 to 10. A check stopped at its yes reports no token counts, so a task's token total leaves those out. Each is a handful of runs, not a benchmark.
 
 A goal that is one plain command, such as "Go home", "Scroll down", "Open Settings" or "Open https://…", is made with no model at all.
 

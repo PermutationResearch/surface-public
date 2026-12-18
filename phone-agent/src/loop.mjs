@@ -55,9 +55,11 @@ export const PLAN = object({
   },
 });
 
+// The verdict first: a yes ends the check at once. The model thinks before it
+// writes either.
 export const VERDICT = object({
-  evidence: { type: "string", description: "What on the screen or in the steps shows it. One sentence." },
   achieved: { type: "boolean" },
+  evidence: { type: "string", description: "What on the screen or in the steps shows it. One sentence." },
 });
 
 // The same rules for an Android phone and an iOS Simulator, with their few differences.
@@ -348,10 +350,32 @@ export async function step(context) {
   // A screen that lists nothing can change without a line of it changing.
   const most = (p) => (p.action === "wait" || !lines.length ? 10 : 3);
 
+  // The check of a report that the goal is reached, by the other model: the
+  // fast one checks the strong one's work, and the strong one the fast one's.
+  // It starts as soon as the report is written and ends at its first yes.
+  let checking = null;
+  const verify = (claim, by) => {
+    const checker = fast && by === model ? fast : model;
+    const stopper = new AbortController();
+    let yes;
+    const said = new Promise((done) => (yes = done));
+    const full = checker.ask({
+      system,
+      prompt: asked + `\n\nYou are about to report that the goal is reached, with the result ${JSON.stringify(claim)}. Look again as a strict checker would. Do the screen and the steps show that all of the goal is reached and the result is right?`,
+      image: checker.vision ? picture : null, schema: VERDICT, signal: AbortSignal.any([signal, stopper.signal]),
+      early: (value) => value?.achieved === true && yes({ value, usage: null }), upTo: "achieved",
+    });
+    full.catch(() => {});
+    const result = Promise.race([said, full]).finally(() => stopper.abort());
+    result.catch(() => {});
+    return { claim, by, checker, result, stop: () => stopper.abort() };
+  };
+
   // The move is made as soon as its fields are complete, while the model still
   // writes the rest of its answer, when it needs nobody's agreement.
   let early = null;
   const first = (part) => {
+    if (part?.action === "done" && !checking && typeof part.text === "string") checking = verify(part.text, decider);
     if (early || !EARLY.has(part?.action) || (part.weighty && COMMITS.has(part.action))) return;
     let move;
     try {
@@ -397,21 +421,18 @@ export async function step(context) {
   const wrong = Object.entries(PLAN.properties).find(([name, { type }]) =>
     type === "integer" ? !Number.isInteger(plan?.[name]) : type === "array" ? !Array.isArray(plan?.[name]) : typeof plan?.[name] !== type);
   state.note = "";
+  if (wrong || !ACTIONS.includes(plan.action) || plan.action !== "done") checking?.stop();
   if (wrong || !ACTIONS.includes(plan.action)) return end({ text: "an unusable answer", outcome: `refused, ${wrong ? wrong[0] : "action"} was missing or wrong` });
   state.memory = plan.memory.slice(0, 2000);
 
   if (plan.action === "ask_person") return end(stop("needs_person", plan.text.slice(0, 500) || "The model asked for a person."));
   if (plan.action === "done") {
-    // Checked by the other model: the fast one checks the strong one's work,
-    // and the strong one checks the fast one's.
-    const checker = fast && decider === model ? fast : model;
-    const check = await checker.ask({
-      system,
-      prompt: asked + `\n\nYou are about to report that the goal is reached, with the result ${JSON.stringify(plan.text)}. Look again as a strict checker would. Do the screen and the steps show that all of the goal is reached and the result is right?`,
-      image: checker.vision ? picture : null, schema: VERDICT, signal,
-    });
-    tally(checker);
-    count(check.usage);
+    if (checking && (checking.claim !== plan.text || checking.by !== decider)) checking.stop();
+    const run = checking?.claim === plan.text && checking.by === decider ? checking : verify(plan.text, decider);
+    const check = await run.result;
+    tally(run.checker);
+    // A check ended at its first yes reports no tokens.
+    if (check.usage) count(check.usage);
     if (check.value?.achieved === true) return end({ status: "done", result: plan.text.slice(0, 4000) });
     state.doubts += 1;
     const why = String(check.value?.evidence ?? "no reason given").slice(0, 300);
