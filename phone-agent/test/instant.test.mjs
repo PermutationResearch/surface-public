@@ -8,6 +8,8 @@ test("plain commands are known without a model, and nothing else is", () => {
   assert.deepEqual(instant("back"), { action: "back", text: "" });
   assert.deepEqual(instant("Scroll down"), { action: "scroll", text: "down" });
   assert.deepEqual(instant("Open Settings"), { action: "open", text: "com.android.settings" });
+  assert.deepEqual(instant("Open Settings", "ios"), { action: "open", text: "com.apple.Preferences" });
+  assert.deepEqual(instant("open safari", "ios"), { action: "open", text: "com.apple.mobilesafari" });
   assert.deepEqual(instant("open com.example.app"), { action: "open", text: "com.example.app" });
   assert.deepEqual(instant("Open https://example.com"), { action: "open", text: "https://example.com" });
   for (const goal of ["Open my bank and pay Ana", "Go home and call mom", "open the thing", "Send a message"]) assert.equal(instant(goal), null, goal);

@@ -284,18 +284,28 @@ fn call(port: u16, path: &str, body: &Value, limit: Duration) -> Result<Vec<u8>,
     Err(detail["detail"].as_str().unwrap_or("the runner refused").chars().take(300).collect())
 }
 
-/// The apps in `launchctl list`, other than the home screen and the runner.
+/// The apps in `launchctl list`, the last started first, other than the home
+/// screen, the runner and the system's own background renderers, which iOS also
+/// counts as in front.
 fn apps(out: &str) -> Vec<String> {
-    let mut apps: Vec<String> = out
-        .split_whitespace()
-        .filter_map(|word| word.strip_prefix("UIKitApplication:"))
-        .filter_map(|app| app.split('[').next())
-        .filter(|app| !app.starts_with("dev.surface.runner") && *app != "com.apple.springboard")
-        .map(String::from)
+    const BACKGROUND: [&str; 4] = ["com.apple.springboard", "dev.surface.runner", "com.apple.chrono.", "com.apple.Spotlight"];
+    let mut apps: Vec<(u64, String)> = out
+        .lines()
+        .filter_map(|line| {
+            let mut fields = line.split_whitespace();
+            let pid = fields.next()?.parse().ok()?;
+            let app = fields.nth(1)?.strip_prefix("UIKitApplication:")?.split('[').next()?;
+            (!BACKGROUND.iter().any(|skip| app.starts_with(skip))).then(|| (pid, app.to_string()))
+        })
         .collect();
-    apps.sort();
-    apps.dedup();
-    apps
+    apps.sort_by(|a, b| b.0.cmp(&a.0));
+    let mut seen = Vec::new();
+    for (_, app) in apps {
+        if !seen.contains(&app) {
+            seen.push(app);
+        }
+    }
+    seen
 }
 
 #[cfg(test)]
@@ -319,9 +329,9 @@ mod tests {
     }
 
     #[test]
-    fn the_running_apps_leave_out_the_home_screen_and_the_runner() {
-        let out = "PID\tStatus\tLabel\n12\t0\tUIKitApplication:com.apple.Preferences[9a1f][rb-legacy]\n13\t0\tUIKitApplication:com.apple.springboard[1]\n14\t0\tUIKitApplication:dev.surface.runner.xctrunner[2]\n15\t0\tcom.apple.backboardd\n16\t0\tUIKitApplication:com.apple.Preferences[77]\n";
-        assert_eq!(apps(out), ["com.apple.Preferences"]);
+    fn the_running_apps_come_last_started_first_without_background_ones() {
+        let out = "PID\tStatus\tLabel\n12\t0\tUIKitApplication:com.apple.Preferences[9a1f][rb-legacy]\n13\t0\tUIKitApplication:com.apple.springboard[1]\n14\t0\tUIKitApplication:dev.surface.runner.xctrunner[2]\n15\t0\tcom.apple.backboardd\n90\t0\tUIKitApplication:com.apple.chrono.WidgetRenderer-Default[3]\n40\t0\tUIKitApplication:com.apple.mobilecal[4]\n";
+        assert_eq!(apps(out), ["com.apple.mobilecal", "com.apple.Preferences"]);
     }
 
     /// As the runner writes a Settings screen with a search field and a

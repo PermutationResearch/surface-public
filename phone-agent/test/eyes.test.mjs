@@ -138,3 +138,20 @@ test("a screen still loading is looked at again before the small models are woke
   assert.equal(looks, 3);
   assert.deepEqual([reads, asked.length], [0, 0]);
 });
+
+test("on an iOS Simulator the model is told so, with iOS app ids and no back key", async (t) => {
+  const { model, context } = await setUp(t, [plan("back")], () => "");
+  const look = context.surface.look;
+  context.surface = { ...context.surface, look: async (...args) => ({ ...(await look(...args)), platform: "ios" }) };
+  await step(context);
+  assert.match(model.asked[0].system, /one iPhone \(iOS\)/);
+  assert.match(model.asked[0].system, /com\.apple\.Preferences/);
+  assert.doesNotMatch(model.asked[0].system, /com\.android|Plain English letters/);
+});
+
+test("on an Android phone the rules stay Android's", async (t) => {
+  const { model, context } = await setUp(t, [plan("back")], () => "");
+  await step(context);
+  assert.match(model.asked[0].system, /one Android phone/);
+  assert.match(model.asked[0].system, /com\.android\.settings/);
+});

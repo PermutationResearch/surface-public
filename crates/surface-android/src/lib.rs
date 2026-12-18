@@ -777,7 +777,7 @@ impl Phone {
             holds: true,
         };
         Ok(
-            json!({"look": state.look.number, "app": state.app, "width": self.info.width, "height": self.info.height, "screen": text}),
+            json!({"look": state.look.number, "app": state.app, "platform": if self.sim.is_some() { "ios" } else { "android" }, "width": self.info.width, "height": self.info.height, "screen": text}),
         )
     }
 
