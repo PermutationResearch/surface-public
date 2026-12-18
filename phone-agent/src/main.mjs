@@ -2,6 +2,7 @@
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { checkModel, makeModel } from "./models.mjs";
+import { makeEyes } from "./eyes.mjs";
 import { makeReader } from "./ocr.mjs";
 import { makeRunner } from "./runner.mjs";
 import { makeServer } from "./server.mjs";
@@ -42,13 +43,15 @@ function number(name, fallback, low, high) {
 function serve() {
   const model = json("PHONE_AGENT_MODEL") ?? { kind: "anthropic" };
   const reader = json("PHONE_AGENT_OCR");
+  const sight = json("PHONE_AGENT_EYES");
+  const eyes = sight && makeEyes(makeModel(sight));
   const port = number("PHONE_AGENT_PORT", 8792, 1, 65535);
   const parallel = number("PHONE_AGENT_PARALLEL", 4, 1, 100);
   const holdMs = number("PHONE_AGENT_HOLD_MINUTES", 15, 1, 55) * 60_000;
   checkModel(model);
   // Say at once that a key is missing, rather than at the first task.
   try {
-    makeModel(model);
+    makeModel(model, { eyes: Boolean(eyes) });
   } catch (error) {
     console.error(`${error.message}. Tasks of customers without a model of their own will wait for it.`);
   }
@@ -59,7 +62,7 @@ function serve() {
   });
   const unlock = lockFolder(folder);
   const store = openStore(folder);
-  const runner = makeRunner({ store, surface, ocr: reader && makeReader(reader), defaultModel: model, parallel, holdMs });
+  const runner = makeRunner({ store, surface, ocr: reader && makeReader(reader), eyes, defaultModel: model, parallel, holdMs });
   const server = makeServer({ store, runner, surface });
   server.on("error", (error) => {
     console.error(error.message);

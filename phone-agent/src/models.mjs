@@ -150,7 +150,9 @@ export function checkModel(settings) {
   return { kind, model, url, keyEnv, vision, points, effort };
 }
 
-export function makeModel(settings, env = process.env) {
+// With `eyes`, another model looks at the pictures and this one gets only what
+// they tell, unless its own settings say that it sees.
+export function makeModel(settings, { env = process.env, eyes = false } = {}) {
   const checked = checkModel(settings);
   const { kind, keyEnv } = checked;
   const key = keyEnv ? env[keyEnv] : kind === "anthropic" ? env.ANTHROPIC_API_KEY : undefined;
@@ -165,7 +167,7 @@ export function makeModel(settings, env = process.env) {
     return older ? shrunk(width, height, 1568, 1568) : shrunk(width, height, 2576, 4784);
   };
   return {
-    vision: checked.vision !== false,
+    vision: checked.vision ?? !eyes,
     ask: makers[kind]({ ...checked, model: name, key, token }),
     points,
     place(image, x, y) {

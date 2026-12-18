@@ -40,11 +40,21 @@ Customers, phones and keys can be changed while the service runs.
 - The service has to support JSON schemas. An answer that does not fit is refused, whatever the service.
 - With Claude, a request that its safety checks decline is tried on another Claude model in the same call.
 
-The model has to be able to plan. VisionPsy2-850M, which is good enough to read text, could not open an app in 8 steps.
+The deciding model has to be able to plan. VisionPsy2-850M, good enough to read text, could not open an app in 8 steps on its own.
 
 Some apps forbid pictures of their screens. Those are worked from the screen's lines alone.
 
 A hosted model receives the goal, the screen's text and its picture at every step.
+
+### A small model to see, a better one to decide
+
+`PHONE_AGENT_EYES` names a second model, in the same form, that looks at the pictures. Each step it describes the screen in a few sentences: the page, a window on top, what is selected or typed, and what pictures and icons show. The model that decides gets that description and the screen's lines, never the picture, so it can be a model that only reads, and the pictures can stay on this computer. It can also ask the small model a question about the picture with `look_closer`.
+
+```
+PHONE_AGENT_EYES='{"kind": "openai", "model": "psy", "url": "http://127.0.0.1:8796/v1"}'
+```
+
+A small model can be wrong about what it sees, so the deciding model is told to trust the lines over it. The rules below never depend on it, and a screen with a password is not shown to it. To have the deciding model see the picture too, give it `"vision": true`. `tokens` counts the deciding model only.
 
 ### The text reader
 
@@ -95,6 +105,7 @@ They still share this computer, its Surface service and one database file, which
 | `PHONE_AGENT_DIR` | `var` here, for the database |
 | `PHONE_AGENT_PORT` | 8792 |
 | `PHONE_AGENT_PARALLEL` | 4 tasks at once |
+| `PHONE_AGENT_MODEL`, `PHONE_AGENT_EYES`, `PHONE_AGENT_OCR` | Claude; none; none. See above. |
 | `SURFACE_URL` | `http://127.0.0.1:8787` |
 | `SURFACE_TOKEN`, or `SURFACE_OPTCHAT_DIR` with the `access-token` file | `../var/optchat` |
 
@@ -102,4 +113,4 @@ They still share this computer, its Surface service and one database file, which
 
 `npm test` runs the tests against a pretend phone service and a scripted model.
 
-By hand, on an Android 14 emulator with a person answering in the model's place: a text message was written, approved and sent, with the program killed half way, and a password screen stopped the task. The requests to Claude and to Ollama are only tested against pretend services so far.
+By hand, on an Android 14 emulator with a person answering in the model's place: a text message was written, approved and sent, with the program killed half way, and a password screen stopped the task. The requests to Claude and to Ollama, and a small model as the eyes, are only tested against pretend services so far.

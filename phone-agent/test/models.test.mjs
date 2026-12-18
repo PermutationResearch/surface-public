@@ -26,7 +26,7 @@ const request = { system: "rules", prompt: "what now", image, schema };
 
 test("Claude is asked in the form its newest models accept", async (t) => {
   const { got, url } = await service(t, [200, { stop_reason: "end_turn", content: [{ type: "thinking", thinking: "" }, { type: "text", text: '{"ok":true}' }], usage: { input_tokens: 7, output_tokens: 3 } }]);
-  const model = makeModel({ kind: "anthropic", url }, { ANTHROPIC_API_KEY: "k" });
+  const model = makeModel({ kind: "anthropic", url }, { env: { ANTHROPIC_API_KEY: "k" } });
   assert.deepEqual(await model.ask(request), { value: { ok: true }, usage: { input: 7, output: 3 } });
   const [{ path, headers, body }] = got;
   assert.equal(path, "/v1/messages");
@@ -40,14 +40,14 @@ test("Claude is asked in the form its newest models accept", async (t) => {
 
 test("a refusal is final, and a cut answer is not taken for a whole one", async (t) => {
   const { url } = await service(t, [200, { stop_reason: "refusal", content: [] }], [200, { stop_reason: "max_tokens", content: [{ type: "text", text: '{"ok":true}' }] }]);
-  const model = makeModel({ kind: "anthropic", url }, { ANTHROPIC_API_KEY: "k" });
+  const model = makeModel({ kind: "anthropic", url }, { env: { ANTHROPIC_API_KEY: "k" } });
   await assert.rejects(model.ask(request), (error) => error.fatal === true && /declined/.test(error.shown));
   await assert.rejects(model.ask(request), (error) => error.fatal === false);
 });
 
 test("llama-server and hosted models get the picture and the schema", async (t) => {
   const { got, url } = await service(t, [200, { choices: [{ finish_reason: "stop", message: { content: '{"ok":false}' } }], usage: { prompt_tokens: 5, completion_tokens: 1 } }]);
-  const model = makeModel({ kind: "openai", model: "some-vl", url: url + "/v1/", keyEnv: "THEIRS" }, { THEIRS: "secret" });
+  const model = makeModel({ kind: "openai", model: "some-vl", url: url + "/v1/", keyEnv: "THEIRS" }, { env: { THEIRS: "secret" } });
   assert.deepEqual((await model.ask(request)).value, { ok: false });
   assert.equal(got[0].path, "/v1/chat/completions");
   assert.equal(got[0].headers.authorization, "Bearer secret");
@@ -78,7 +78,7 @@ test("a place on the shrunk picture lands on the right place of the phone", () =
   assert.deepEqual(shrunk(1920, 1080, 1568, 1568), [1456, 819]);
   assert.deepEqual(shrunk(1075, 1520, 1568, 1568), [924, 1307]);
   const big = { width: 1440, height: 3120 };
-  const claude = makeModel({ kind: "anthropic" }, { ANTHROPIC_API_KEY: "k" });
+  const claude = makeModel({ kind: "anthropic" }, { env: { ANTHROPIC_API_KEY: "k" } });
   const [w, h] = claude.points(big);
   assert.ok(w < 1440 && h < 3120);
   assert.deepEqual(claude.place(big, w, h), [1439, 3119]);
@@ -90,5 +90,12 @@ test("a place on the shrunk picture lands on the right place of the phone", () =
 test("a model's settings are checked before they are saved", () => {
   for (const bad of [{}, { kind: "other" }, { kind: "ollama" }, { kind: "openai", model: "m" }, { kind: "ollama", model: "m", url: "file:///etc" }, { kind: "ollama", model: "m", points: 5 }])
     assert.throws(() => checkModel(bad), Error, JSON.stringify(bad));
-  assert.throws(() => makeModel({ kind: "anthropic", keyEnv: "NOT_SET" }, { ANTHROPIC_API_KEY: "ours" }), /NOT_SET/);
+  assert.throws(() => makeModel({ kind: "anthropic", keyEnv: "NOT_SET" }, { env: { ANTHROPIC_API_KEY: "ours" } }), /NOT_SET/);
+});
+
+test("the deciding model gets no picture once another model is the eyes", () => {
+  const settings = { kind: "ollama", model: "m" };
+  assert.equal(makeModel(settings).vision, true);
+  assert.equal(makeModel(settings, { eyes: true }).vision, false);
+  assert.equal(makeModel({ ...settings, vision: true }, { eyes: true }).vision, true);
 });

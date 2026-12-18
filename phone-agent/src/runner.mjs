@@ -6,7 +6,7 @@ import { makeModel } from "./models.mjs";
 
 
 export function makeRunner({
-  store, surface, ocr = null, defaultModel, parallel = 4, holdMs = 15 * 60_000, tickMs = 1000,
+  store, surface, ocr = null, eyes = null, defaultModel, parallel = 4, holdMs = 15 * 60_000, tickMs = 1000,
   retryMs = 1000, modelFor, clock = Date.now, log = console.error,
 }) {
   // Surface lets a claim last an hour at most.
@@ -18,7 +18,7 @@ export function makeRunner({
   let ticking = null;
   let timer = null;
 
-  const model = modelFor ?? ((customer) => makeModel(store.modelOf(customer) ?? defaultModel));
+  const model = modelFor ?? ((customer) => makeModel(store.modelOf(customer) ?? defaultModel, { eyes: Boolean(eyes) }));
   const agentOf = (id) => "task " + id.slice(0, 8);
   // The claim runs out by itself when Surface cannot be told.
   const free = (task) => surface.release(task.serial, agentOf(task.id)).catch(() => {});
@@ -50,7 +50,7 @@ export function makeRunner({
         const agent = agentOf(id);
         await surface.claim(task.serial, agent, claimSeconds, signal);
         const out = await takeStep({
-          task, past: store.past(id), state: JSON.parse(task.state), approved, surface, ocr,
+          task, past: store.past(id), state: JSON.parse(task.state), approved, surface, ocr, eyes,
           model: model(task.customer), serial: task.serial, agent, signal,
           begin(text) {
             // The last look at what the owner wants before the phone is touched.
