@@ -115,6 +115,24 @@ A small local model can read the text from the picture, with where each text is.
 
 Use PaddleOCR unless memory is short. That is one picture, not a benchmark.
 
+## iOS Simulators
+
+Surface can also give the agent an iOS Simulator on a Mac with Xcode. Name the booted simulators when starting Surface, by UDID or all with `booted`:
+
+```sh
+SURFACE_IOS_SIMULATORS=booted surface serve
+```
+
+Surface then builds a small UI-test runner from `crates/surface-android/simulator` (about 20 MB, kept in `~/Library/Caches/dev.surface`) and starts it inside each named simulator. The runner reads the screen through Apple's XCUITest and answers on 127.0.0.1 only. The simulator shows up in `/v1/devices` with `"platform": "ios"`, and look, screenshot, tap, hold, type (any letters), scroll, swipe, home and open work as on Android. The agent is told it works on an iPhone and opens apps by bundle id: "Open Settings" opens `com.apple.Preferences`. The password check works the same way, from iOS's secure fields.
+
+Two runs of "In the Settings app, find which iOS version the phone runs" from Settings closed took 28 and 46 seconds, both right. The slower one went back once, probably because it looked while iOS was still sliding the new screen in.
+
+Limits:
+- iPhones have no back key: back touches the back button at the top left, and is refused on a screen without one.
+- iOS also lists what lies under a sheet or search screen, so the agent can see rows it cannot touch.
+- No live video, slim mode or phone controls (location and the like) for simulators yet; the screenshot works.
+- Simulators only. Real iPhones need each one signed with an Apple developer account.
+
 ## What it will not do by itself
 
 These hold whatever the model answers:

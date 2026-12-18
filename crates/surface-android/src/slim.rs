@@ -176,6 +176,7 @@ impl Phone {
     /// What slim mode has switched off, asked of the phone.
     pub fn slim_status(&self) -> Result<Value, String> {
         self.check_on()?;
+        self.android_only()?;
         let slim = self.ask_slim()?;
         let out = slim.json();
         *lock(&self.slim) = slim;
@@ -211,6 +212,7 @@ impl Phone {
         {
             let _turn = lock(&self.turn);
             self.check_on()?;
+            self.android_only()?;
             let before = self.ask_slim()?;
             let enabled = self.shell("pm list packages -e --user 0")?;
             let enabled = listed(&enabled);
@@ -278,6 +280,7 @@ impl Phone {
     pub fn unslim(&self) -> Result<Value, String> {
         let _turn = lock(&self.turn);
         self.check_on()?;
+        self.android_only()?;
         let before = self.ask_slim()?;
         if !before.off.is_empty() {
             self.switch("enable", &before.off)?;

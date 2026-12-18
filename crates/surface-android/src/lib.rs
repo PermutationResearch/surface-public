@@ -13,6 +13,7 @@ pub mod layers;
 pub mod record;
 pub mod sdk;
 mod session;
+pub mod simulator;
 mod slim;
 mod stats;
 pub mod throwaway;
@@ -154,6 +155,8 @@ pub struct Phone {
     hands: Mutex<Shell>,
     eyes: Mutex<Shell>,
     reader: Mutex<Reader>,
+    /// An iOS Simulator rather than an Android phone: see `simulator`.
+    sim: Option<simulator::Simulator>,
 }
 
 fn late(limit: Duration) -> String {
@@ -232,6 +235,41 @@ impl Phone {
             hands: Mutex::default(),
             eyes: Mutex::default(),
             reader: Mutex::default(),
+            sim: None,
+        })
+    }
+
+    fn simulator(
+        adb: &Adb,
+        sim: simulator::Simulator,
+        store: Option<&PathBuf>,
+    ) -> Result<Self, String> {
+        let (width, height, scale) = sim.size()?;
+        let notes = Notes::open(store.map(|dir| dir.join(format!("ios-{}.json", sim.udid))))?;
+        Ok(Self {
+            serial: sim.udid.clone(),
+            emulator: None,
+            power: Mutex::default(),
+            adb: adb.clone(),
+            info: Info {
+                name: sim.name.clone(),
+                model: "iOS Simulator".into(),
+                android: String::new(),
+                width,
+                height,
+                density: scale,
+            },
+            turn: Mutex::new(()),
+            state: Mutex::new(State {
+                notes,
+                ..State::default()
+            }),
+            slim: Mutex::default(),
+            stats: Mutex::default(),
+            hands: Mutex::default(),
+            eyes: Mutex::default(),
+            reader: Mutex::default(),
+            sim: Some(sim),
         })
     }
 
@@ -267,6 +305,12 @@ impl Phone {
 
     /// Wait until what an action started is on the screen, and see which app it is.
     fn settle(&self) {
+        if self.sim.is_some() {
+            // XCUITest returns when the touch is made, before iOS has moved.
+            sleep(Duration::from_millis(350));
+            self.see_app();
+            return;
+        }
         let began = Instant::now();
         sleep(Duration::from_millis(60));
         loop {
@@ -284,6 +328,19 @@ impl Phone {
 
     /// See which app is in front. True while the phone is still switching to it.
     fn see_app(&self) -> bool {
+        if let Some(sim) = &self.sim {
+            let front = sim.front();
+            let mut state = lock(&self.state);
+            match front {
+                Ok(app) => {
+                    state.silent = None;
+                    state.misses = 0;
+                    state.app = app;
+                }
+                Err(_) => state.miss(),
+            }
+            return false;
+        }
         let ask = "head -3 /proc/meminfo; cat /proc/loadavg; dumpsys window displays | grep -E 'mCurrentFocus|mFocusedApp'";
         let seen = self.quick(&self.eyes, ask, PROBE, true);
         let Ok(out) = seen else {
@@ -608,6 +665,8 @@ impl Phone {
             "power": power, "stopped": stopped, "health": health, "slim": slim,
             "emulated": self.emulator.is_some(), "claimed_by": state.claimed_by(),
             "id": self.serial, "name": self.info.name, "model": self.info.model, "android": self.info.android,
+            "platform": if self.sim.is_some() { "ios" } else { "android" },
+            "ios": self.sim.as_ref().map(|sim| sim.ios.clone()),
             "width": self.info.width, "height": self.info.height, "density": self.info.density,
             "app": state.app, "agent": activity.agent, "actor": activity.actor,
             "doing": activity.doing, "failed": activity.failed, "busy": state.busy, "answering": power == "on" && state.silent.is_none(),
@@ -624,6 +683,9 @@ impl Phone {
 
     pub fn screenshot(&self) -> Result<Vec<u8>, String> {
         self.check_ready()?;
+        if let Some(sim) = &self.sim {
+            return sim.screenshot();
+        }
         let png = self.adb.bytes(&self.serial, "screencap -p", SLOW)?;
         if png.starts_with(b"\x89PNG") {
             return Ok(png);
@@ -638,6 +700,11 @@ impl Phone {
     /// minutes, so the reader asks again when the stream stops.
     pub fn video(&self) -> Result<Child, String> {
         self.check_ready()?;
+        if self.sim.is_some() {
+            return Err(
+                "Surface has no live video of an iOS Simulator yet, use the screenshot".into(),
+            );
+        }
         let scale = (720.0 / self.info.width.min(self.info.height)).min(1.0);
         let even = |value: f32| (value * scale / 8.0).round() as u32 * 8;
         let line = format!(
@@ -651,6 +718,17 @@ impl Phone {
     pub fn layers(&self) -> Result<Layers, String> {
         self.check_ready()?;
         let began = Instant::now();
+        if let Some(sim) = &self.sim {
+            loop {
+                let layers = Layers::parse(&sim.tree()?)?;
+                // An app shows an empty window before what is in it.
+                if !layers.is_empty() || began.elapsed() >= EMPTY_LIMIT {
+                    lock(&self.stats).read(began.elapsed());
+                    return Ok(layers);
+                }
+                sleep(Duration::from_millis(60));
+            }
+        }
         loop {
             let tree = lock(&self.reader).tree(&self.adb, &self.serial, QUICK);
             match tree.map(|tree| Layers::parse(&tree)) {
@@ -705,7 +783,7 @@ impl Phone {
             holds: true,
         };
         Ok(
-            json!({"look": state.look.number, "app": state.app, "width": self.info.width, "height": self.info.height, "screen": text}),
+            json!({"look": state.look.number, "app": state.app, "platform": if self.sim.is_some() { "ios" } else { "android" }, "width": self.info.width, "height": self.info.height, "screen": text}),
         )
     }
 
@@ -811,12 +889,17 @@ impl Phone {
         match word(value, "type") {
             "tap" => {
                 let at = self.aim(value, &query, "Tapping")?;
-                self.touch(&format!("input tap {:.0} {:.0}", at.0, at.1))?;
+                self.tap_at(at)?;
                 Ok("tapped".into())
             }
             "long_press" => {
                 let (x, y) = self.aim(value, &query, "Holding")?;
-                self.hand(&format!("input swipe {x:.0} {y:.0} {x:.0} {y:.0} 700"))?;
+                match &self.sim {
+                    Some(sim) => sim.press((x, y), 700)?,
+                    None => {
+                        drop(self.hand(&format!("input swipe {x:.0} {y:.0} {x:.0} {y:.0} 700"))?)
+                    }
+                }
                 Ok("held".into())
             }
             "type" => self.type_text(value, &query),
@@ -884,6 +967,11 @@ impl Phone {
 
     /// Change the phone itself rather than touch its screen: see `controls`.
     fn control(&self, action: &str, step: controls::Step) -> Result<String, String> {
+        if self.sim.is_some() {
+            return Err(format!(
+                "{action} is for Android phones, not an iOS Simulator"
+            ));
+        }
         self.say(step.doing);
         let out = if step.console {
             if !self.serial.starts_with("emulator-") {
@@ -947,6 +1035,23 @@ impl Phone {
 
     fn type_text(&self, value: &Value, query: &Query) -> Result<String, String> {
         let text = word(value, "text");
+        if let Some(sim) = &self.sim {
+            if query.is_set() || value.get("n").is_some() {
+                let at = self.aim(value, query, "Typing in")?;
+                sim.tap(at)?;
+                sleep(Duration::from_millis(400));
+            } else {
+                self.say("Typing");
+            }
+            if value.get("replace").and_then(Value::as_bool) == Some(true) {
+                sim.clear()?;
+            }
+            let submit = value.get("submit").and_then(Value::as_bool) == Some(true);
+            let began = Instant::now();
+            sim.type_text(&format!("{text}{}", if submit { "\n" } else { "" }))?;
+            lock(&self.stats).touched(began.elapsed());
+            return Ok("typed".into());
+        }
         if let Some(odd) = text.chars().find(|ch| !matches!(ch, ' '..='~')) {
             return Err(format!("the phone's keyboard command cannot type {odd:?}, only plain English letters, digits and signs"));
         }
@@ -985,6 +1090,11 @@ impl Phone {
 
     fn swipe(&self, from: (f32, f32), to: (f32, f32), ms: u64) -> Result<(), String> {
         self.point(from);
+        if let Some(sim) = &self.sim {
+            sim.swipe(from, to, ms)?;
+            self.point(to);
+            return Ok(());
+        }
         self.hand(&format!(
             "input swipe {:.0} {:.0} {:.0} {:.0} {ms}",
             from.0, from.1, to.0, to.1
@@ -1024,14 +1134,53 @@ impl Phone {
         Ok("scrolled".into())
     }
 
+    fn android_only(&self) -> Result<(), String> {
+        match self.sim {
+            Some(_) => Err("this is for Android phones, not an iOS Simulator".into()),
+            None => Ok(()),
+        }
+    }
+
+    fn tap_at(&self, at: (f32, f32)) -> Result<(), String> {
+        let began = Instant::now();
+        match &self.sim {
+            Some(sim) => sim.tap(at)?,
+            None => drop(self.hand(&format!("input tap {:.0} {:.0}", at.0, at.1))?),
+        }
+        lock(&self.stats).touched(began.elapsed());
+        Ok(())
+    }
+
     fn key(&self, doing: &str, code: &str) -> Result<String, String> {
         self.say(doing);
+        if let Some(sim) = &self.sim {
+            match code {
+                "BACK" => sim.back()?,
+                "HOME" => sim.home()?,
+                "ENTER" => sim.type_text("\n")?,
+                "DEL" => sim.delete(1)?,
+                _ => return Err("an iOS Simulator has no such key".into()),
+            }
+            return Ok("pressed".into());
+        }
         self.touch(&format!("input keyevent {code}"))?;
         Ok("pressed".into())
     }
 
     fn open(&self, value: &Value) -> Result<String, String> {
         let (app, url) = (word(value, "app"), word(value, "url"));
+        if let Some(sim) = &self.sim {
+            if !app.is_empty() {
+                self.say(format!("Opening {app}"));
+                sim.launch(app)?;
+            } else if !url.is_empty() {
+                self.say("Opening a link");
+                sim.open_url(url)?;
+            } else {
+                return Err("open needs an app or a url".into());
+            }
+            return Ok("opened".into());
+        }
         if !app.is_empty() {
             self.say(format!("Opening {}", app_name(app)));
             self.wake(app)?;
@@ -1204,6 +1353,8 @@ pub struct Phones {
     tried: Mutex<Option<Instant>>,
     /// The memory left on the computer. Tests give their own.
     memory: MemoryLeft,
+    /// The iOS Simulators to use, from `SURFACE_IOS_SIMULATORS`: see `simulator`.
+    simulators: String,
 }
 
 type MemoryLeft = Box<dyn Fn(&Sdk) -> Option<Memory> + Send + Sync>;
@@ -1252,6 +1403,7 @@ impl Phones {
             waiting: Mutex::default(),
             tried: Mutex::new(None),
             memory: Box::new(Sdk::memory),
+            simulators: std::env::var("SURFACE_IOS_SIMULATORS").unwrap_or_default(),
         }
     }
 
@@ -1659,7 +1811,7 @@ impl Phones {
         };
         let known: Vec<Arc<Phone>> = lock(&self.list).values().cloned().collect();
         for phone in known {
-            if !serials.contains(&phone.serial) && !phone.gone() {
+            if phone.sim.is_none() && !serials.contains(&phone.serial) && !phone.gone() {
                 lock(&self.list).remove(&phone.serial);
             }
         }
@@ -1720,7 +1872,47 @@ impl Phones {
                 .filter_map(|visit| visit.join().ok()?.err())
                 .collect()
         });
+        let mut problems = problems;
+        problems.extend(self.look_simulators());
         *lock(&self.problem) = problems.join(". ");
+    }
+
+    /// Add the simulators named in `SURFACE_IOS_SIMULATORS` that run, and drop
+    /// those that stopped.
+    fn look_simulators(&self) -> Vec<String> {
+        if self.simulators.trim().is_empty() {
+            return Vec::new();
+        }
+        let booted = simulator::booted(&self.simulators);
+        let known: Vec<Arc<Phone>> = lock(&self.list)
+            .values()
+            .filter(|phone| phone.sim.is_some())
+            .cloned()
+            .collect();
+        for phone in &known {
+            if !booted.iter().any(|(udid, ..)| *udid == phone.serial) {
+                lock(&self.list).remove(&phone.serial);
+            }
+        }
+        let mut problems = Vec::new();
+        for (udid, name, ios) in booted {
+            if let Some(phone) = known.iter().find(|phone| phone.serial == udid) {
+                phone.see_app();
+                continue;
+            }
+            match Phone::simulator(
+                &self.adb,
+                simulator::Simulator::new(udid.clone(), name, ios),
+                self.store.as_ref(),
+            ) {
+                Ok(phone) => {
+                    phone.see_app();
+                    lock(&self.list).insert(udid, Arc::new(phone));
+                }
+                Err(err) => problems.push(format!("{udid}: {err}")),
+            }
+        }
+        problems
     }
 
     pub fn summary(&self) -> Value {
@@ -1815,6 +2007,7 @@ mod tests {
             hands: Mutex::default(),
             eyes: Mutex::default(),
             reader: Mutex::default(),
+            sim: None,
         }
     }
 
