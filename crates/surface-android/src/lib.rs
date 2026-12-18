@@ -12,8 +12,8 @@ pub mod host;
 pub mod layers;
 pub mod record;
 pub mod sdk;
-pub mod simulator;
 mod session;
+pub mod simulator;
 mod slim;
 mod stats;
 pub mod throwaway;
@@ -239,7 +239,11 @@ impl Phone {
         })
     }
 
-    fn simulator(adb: &Adb, sim: simulator::Simulator, store: Option<&PathBuf>) -> Result<Self, String> {
+    fn simulator(
+        adb: &Adb,
+        sim: simulator::Simulator,
+        store: Option<&PathBuf>,
+    ) -> Result<Self, String> {
         let (width, height, scale) = sim.size()?;
         let notes = Notes::open(store.map(|dir| dir.join(format!("ios-{}.json", sim.udid))))?;
         Ok(Self {
@@ -697,7 +701,9 @@ impl Phone {
     pub fn video(&self) -> Result<Child, String> {
         self.check_ready()?;
         if self.sim.is_some() {
-            return Err("Surface has no live video of an iOS Simulator yet, use the screenshot".into());
+            return Err(
+                "Surface has no live video of an iOS Simulator yet, use the screenshot".into(),
+            );
         }
         let scale = (720.0 / self.info.width.min(self.info.height)).min(1.0);
         let even = |value: f32| (value * scale / 8.0).round() as u32 * 8;
@@ -890,7 +896,9 @@ impl Phone {
                 let (x, y) = self.aim(value, &query, "Holding")?;
                 match &self.sim {
                     Some(sim) => sim.press((x, y), 700)?,
-                    None => drop(self.hand(&format!("input swipe {x:.0} {y:.0} {x:.0} {y:.0} 700"))?),
+                    None => {
+                        drop(self.hand(&format!("input swipe {x:.0} {y:.0} {x:.0} {y:.0} 700"))?)
+                    }
                 }
                 Ok("held".into())
             }
@@ -960,7 +968,9 @@ impl Phone {
     /// Change the phone itself rather than touch its screen: see `controls`.
     fn control(&self, action: &str, step: controls::Step) -> Result<String, String> {
         if self.sim.is_some() {
-            return Err(format!("{action} is for Android phones, not an iOS Simulator"));
+            return Err(format!(
+                "{action} is for Android phones, not an iOS Simulator"
+            ));
         }
         self.say(step.doing);
         let out = if step.console {
@@ -1131,7 +1141,7 @@ impl Phone {
         }
     }
 
-        fn tap_at(&self, at: (f32, f32)) -> Result<(), String> {
+    fn tap_at(&self, at: (f32, f32)) -> Result<(), String> {
         let began = Instant::now();
         match &self.sim {
             Some(sim) => sim.tap(at)?,
@@ -1874,7 +1884,11 @@ impl Phones {
             return Vec::new();
         }
         let booted = simulator::booted(&self.simulators);
-        let known: Vec<Arc<Phone>> = lock(&self.list).values().filter(|phone| phone.sim.is_some()).cloned().collect();
+        let known: Vec<Arc<Phone>> = lock(&self.list)
+            .values()
+            .filter(|phone| phone.sim.is_some())
+            .cloned()
+            .collect();
         for phone in &known {
             if !booted.iter().any(|(udid, ..)| *udid == phone.serial) {
                 lock(&self.list).remove(&phone.serial);
@@ -1886,7 +1900,11 @@ impl Phones {
                 phone.see_app();
                 continue;
             }
-            match Phone::simulator(&self.adb, simulator::Simulator::new(udid.clone(), name, ios), self.store.as_ref()) {
+            match Phone::simulator(
+                &self.adb,
+                simulator::Simulator::new(udid.clone(), name, ios),
+                self.store.as_ref(),
+            ) {
                 Ok(phone) => {
                     phone.see_app();
                     lock(&self.list).insert(udid, Arc::new(phone));
