@@ -111,8 +111,11 @@ test("Claude Code answers from the owner's sign-in, with text only and no key", 
 let input = "";
 process.stdin.on("data", (c) => (input += c)).on("end", () => {
   require("fs").writeFileSync(${JSON.stringify(join(dir, "seen.json"))}, JSON.stringify({ args: process.argv.slice(2), input, key: process.env.ANTHROPIC_API_KEY ?? null }));
-  console.log(JSON.stringify(input.includes("fail") ? { is_error: true, result: "Not logged in. Please run /login" }
-    : { is_error: false, result: "", structured_output: { action: "back" }, usage: { input_tokens: 3, cache_read_input_tokens: 4, output_tokens: 5 } }));
+  if (input.includes("fail")) return console.log(JSON.stringify({ type: "result", is_error: true, result: "Not logged in. Please run /login" }));
+  // Streamed in pieces, as Claude Code does, with a key named like a field inside a string.
+  for (const part of ['{"action":"ba', 'ck","text":"say \\\\"weighty\\\\": true",', '"weighty":fal', 'se,"memory":"m"}'])
+    console.log(JSON.stringify({ type: "stream_event", event: { type: "content_block_delta", delta: { type: "input_json_delta", partial_json: part } } }));
+  console.log(JSON.stringify({ type: "result", is_error: false, result: "", structured_output: { action: "back", text: 'say "weighty": true', weighty: false, memory: "m" }, usage: { input_tokens: 3, cache_read_input_tokens: 4, output_tokens: 5 } }));
 });
 `);
   chmodSync(program, 0o755);
@@ -121,8 +124,10 @@ process.stdin.on("data", (c) => (input += c)).on("end", () => {
   const model = makeModel({ kind: "claude-code", program }, { eyes: true });
   assert.equal(model.vision, false);
   const schema = { type: "object" };
-  const out = await model.ask({ system: "S", prompt: "the screen", schema, signal: new AbortController().signal });
-  assert.deepEqual(out, { value: { action: "back" }, usage: { input: 7, output: 5 } });
+  const firsts = [];
+  const out = await model.ask({ system: "S", prompt: "the screen", schema, signal: new AbortController().signal, early: (value) => firsts.push(value), upTo: "weighty" });
+  assert.deepEqual(out, { value: { action: "back", text: 'say "weighty": true', weighty: false, memory: "m" }, usage: { input: 7, output: 5 } });
+  assert.deepEqual(firsts, [{ action: "back", text: 'say "weighty": true', weighty: false }], "the first fields came once, before the rest");
   const seen = JSON.parse(readFileSync(join(dir, "seen.json"), "utf8"));
   assert.equal(seen.input, "the screen");
   assert.equal(seen.key, null);

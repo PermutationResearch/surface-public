@@ -17,6 +17,16 @@ const COMMITS = new Set(["tap", "long_press", "enter", "swipe"]);
 const AHEAD = ["tap", "long_press", "type", "retype", "enter", "scroll", "back", "wait"];
 const MOST_AHEAD = 5;
 
+// Moves that can be made before the model has finished its answer.
+const EARLY = new Set(["tap", "long_press", "type", "retype", "enter", "scroll", "swipe", "back", "home", "open", "wait"]);
+
+// The moves planned ahead, as far as they are usable.
+const ahead = (then) =>
+  (Array.isArray(then) ? then : [])
+    .filter((next) => AHEAD.includes(next?.action) && typeof next.target === "string" && typeof next.text === "string")
+    .slice(0, MOST_AHEAD)
+    .map(({ action, target, text }) => ({ action, target: target.slice(0, 300), text: text.slice(0, 2000) }));
+
 const object = (properties) => ({
   type: "object",
   properties,
@@ -24,15 +34,16 @@ const object = (properties) => ({
   additionalProperties: false,
 });
 
+// The move comes first, so that it can be made while the rest is written.
 export const PLAN = object({
-  seen: { type: "string", description: "What the screen shows now, and whether the last step worked. One sentence." },
-  memory: { type: "string", description: "Facts and progress to keep for later steps. Replaces the previous memory." },
   action: { type: "string", enum: ACTIONS },
   line: { type: "integer", description: "The number of a screen line to act on, or 0." },
   x: { type: "integer", description: "Where on the picture, when no line fits, or 0." },
   y: { type: "integer", description: "Where on the picture, when no line fits, or 0." },
   text: { type: "string", description: "The text, direction, app or answer the action needs, or empty." },
   weighty: { type: "boolean", description: "True when this step sends, posts, buys, pays, deletes or agrees to something, or others will see it." },
+  seen: { type: "string", description: "What the screen shows now, and whether the last step worked. One sentence." },
+  memory: { type: "string", description: "Facts and progress to keep for later steps. Replaces the previous memory." },
   then: {
     type: "array",
     description: `Up to ${MOST_AHEAD} moves to make right after this one without asking you, or none.`,
@@ -98,6 +109,22 @@ function prompt({ task, state, past, look, read, told, size }) {
 
 const stop = (status, reason) => ({ status, reason });
 
+// Apps an instant command can open by name.
+const APPS = { settings: "com.android.settings", chrome: "com.android.chrome", messages: "com.google.android.apps.messaging", camera: "com.android.camera2" };
+
+// A goal that is one plain command needs no model: the step for it, or null.
+export function instant(goal) {
+  const said = goal.trim().replace(/[.!]+$/, "").replace(/\s+/g, " ");
+  const plain = said.toLowerCase();
+  if (/^(go )?(home|back)$/.test(plain)) return { action: plain.replace("go ", ""), text: "" };
+  const scroll = plain.match(/^scroll (down|up)$/);
+  if (scroll) return { action: "scroll", text: scroll[1] };
+  const open = said.match(/^open (?:the )?(\S+)(?: app)?$/i);
+  if (!open) return null;
+  const app = APPS[open[1].toLowerCase()] ?? open[1];
+  return /^https?:\/\/\S+$|^[A-Za-z]\w*(\.\w+)+$/.test(app) ? { action: "open", text: app } : null;
+}
+
 // The model's answer as actions for the phone, with a name for people to read.
 // Throws a plain sentence, which the model reads as the outcome of its step.
 export function resolve(plan, { lines, look, place, at }) {
@@ -152,16 +179,24 @@ export function resolve(plan, { lines, look, place, at }) {
 
 // Reads the phone. The layers say what the short lines do not: which field is
 // for a password, and what is at a point.
-async function see({ surface, model, ocr, eyes, serial, signal }) {
-  const look = await surface.look(serial, signal);
-  const lines = readLines(look);
-  const layers = await surface.tree(serial, signal);
-  const person = forPerson(lines.map((line) => line.name), layers);
-  if (person) return { person };
-  const named = lines.filter((line) => line.name && line.name !== line.role).length;
-  // Apps that draw their own screens list next to nothing. A short screen
-  // with a field waiting for typing, as a search page is, says enough.
-  const bare = named < 4 && !lines.some((line) => line.focused);
+async function see({ surface, model, ocr, eyes, serial, signal, settle = 400 }) {
+  let look, lines, layers, bare;
+  // A screen that is still loading lists next to nothing for a moment, so it
+  // is looked at again a few times before the small models are woken for it.
+  for (let tries = 0; ; tries++) {
+    look = await surface.look(serial, signal);
+    lines = readLines(look);
+    layers = await surface.tree(serial, signal);
+    const person = forPerson(lines.map((line) => line.name), layers);
+    if (person) return { person };
+    const named = lines.filter((line) => line.name && line.name !== line.role).length;
+    // Apps that draw their own screens list next to nothing. A short screen
+    // with a field waiting for typing, as a search page is, says enough.
+    bare = named < 4 && !lines.some((line) => line.focused);
+    if (!bare || tries >= 3 || !(ocr || eyes)) break;
+    await new Promise((done) => setTimeout(done, settle));
+    signal.throwIfAborted();
+  }
   // Android lists the text of most screens, with where it is, in milliseconds.
   // The small models look only at screens that list next to nothing, as apps
   // that draw their own do, or when the deciding model asks a question.
@@ -226,7 +261,7 @@ export async function step(context) {
     return end({ text, outcome: answer.ok ? "done" : "failed, " + answer.detail });
   };
 
-  const seen = await see({ surface, model, ocr, eyes, serial, signal });
+  const seen = await see({ surface, model, ocr, eyes, serial, signal, settle: context.settle });
   if (seen.person) return end(stop("needs_person", seen.person));
   let { look, lines, picture, read, told } = seen;
 
@@ -262,7 +297,7 @@ export async function step(context) {
       }
       await new Promise((done) => setTimeout(done, 400));
       signal.throwIfAborted();
-      const again = await see({ surface, model, ocr, eyes, serial, signal });
+      const again = await see({ surface, model, ocr, eyes, serial, signal, settle: context.settle });
       if (again.person) return end(stop("needs_person", again.person));
       ({ look, lines, picture, read, told } = again);
       Object.assign(seen, again);
@@ -278,11 +313,52 @@ export async function step(context) {
     state.note = `Your planned move ${said} was not made: ${why}. Here is the screen as it is now.`;
   }
 
+  // One plain command: made, then reported, with no model.
+  const command = instant(task.goal);
+  if (command) {
+    if (past.length) {
+      const last = past.at(-1);
+      return end(last.outcome === "done" ? { status: "done", result: `Done: ${last.text}.` } : stop("failed", `${last.text}: ${last.outcome ?? "it may not have happened"}`));
+    }
+    const move = resolve({ ...command, line: 0, x: 0, y: 0, weighty: false }, { lines, look, place: () => [0, 0], at: () => ({ name: "" }) });
+    return touch(move.act, move.name);
+  }
+
   const size = !picture ? null : model.vision ? model.points(picture) : [picture.width, picture.height];
   const reading = read.map((r) => (r.x === undefined || !model.vision ? r : { ...r, x: Math.round((r.x * size[0]) / picture.width), y: Math.round((r.y * size[1]) / picture.height) }));
   const asked = prompt({ task, state, past, look, read: reading, told, size });
   // A fast model decides the ordinary moves. The strong one takes over after a
   // move went wrong, and for a step that commits to something or needs a person.
+  const at = (x, y) => {
+    const layer = hitAt(seen.layers, x, y);
+    return layer.name && layer.name !== layer.role ? layer : textAt(read, x, y, picture);
+  };
+  const place = size ? (model.vision ? (x, y) => model.place(picture, x, y) : (x, y) => [x, y]) : () => { throw Error("there is no picture to give a place on, use a line"); };
+  // The same move on the same screen, to notice one that changes nothing.
+  const key = (p) => JSON.stringify([look.app, look.screen, read.map((r) => r.text), [p.action, p.line, p.x, p.y, p.text, p.weighty]]);
+  // A screen that lists nothing can change without a line of it changing.
+  const most = (p) => (p.action === "wait" || !lines.length ? 10 : 3);
+
+  // The move is made as soon as its fields are complete, while the model still
+  // writes the rest of its answer, when it needs nobody's agreement.
+  let early = null;
+  const first = (part) => {
+    if (early || !EARLY.has(part?.action) || (part.weighty && COMMITS.has(part.action))) return;
+    let move;
+    try {
+      move = resolve(part, { lines, look, place, at });
+    } catch {
+      return;
+    }
+    const now = key(part);
+    const repeats = now === state.last ? state.repeats + 1 : 1;
+    if (move.weighty || repeats > most(part)) return;
+    [state.repeats, state.last, state.after] = [repeats, now, look.screen];
+    if (move.typed) state.typed = [...state.typed, move.typed].slice(-10);
+    early = touch(move.act, move.name);
+    early.catch(() => {});
+  };
+
   const tally = (who) => {
     const kind = who === fast ? "fast" : "strong";
     state.calls = { ...state.calls, [kind]: (state.calls[kind] ?? 0) + 1 };
@@ -290,7 +366,7 @@ export async function step(context) {
   const went = past.at(-1)?.outcome ?? "";
   const trouble = state.strong || Boolean(state.note) || state.repeats > 1 || state.doubts > 0 || /^(refused|failed|not done|unknown)/.test(went);
   const ask = async (who) => {
-    const { value, usage: used } = await who.ask({ system: SYSTEM, prompt: asked + "\n\nWhat is the next step?", image: who.vision ? picture : null, schema: PLAN, signal });
+    const { value, usage: used } = await who.ask({ system: SYSTEM, prompt: asked + "\n\nWhat is the next step?", image: who.vision ? picture : null, schema: PLAN, signal, early: first, upTo: "weighty" });
     count(used);
     tally(who);
     return value;
@@ -301,6 +377,12 @@ export async function step(context) {
   if (decider === fast && plan && (plan.action === "ask_person" || (plan.weighty && COMMITS.has(plan.action)))) {
     decider = model;
     plan = await ask(model);
+  }
+  if (early) {
+    state.note = "";
+    if (typeof plan?.memory === "string") state.memory = plan.memory.slice(0, 2000);
+    state.queue = ahead(plan?.then);
+    return await early;
   }
   // A service that ignores the schema must not get an odd answer through.
   const wrong = Object.entries(PLAN.properties).find(([name, { type }]) =>
@@ -328,13 +410,10 @@ export async function step(context) {
     return end({ text: "report the goal as reached", outcome: "refused, the check said: " + why });
   }
 
-  const { seen: _, memory: __, ...bones } = plan;
-  const now = JSON.stringify([look.app, look.screen, read.map((r) => r.text), bones]);
+  const now = key(plan);
   state.repeats = now === state.last ? state.repeats + 1 : 1;
   state.last = now;
-  // A screen that lists nothing can change without a line of it changing.
-  const most = plan.action === "wait" || !lines.length ? 10 : 3;
-  if (state.repeats > most) return end(stop("needs_person", `The same step changed nothing ${most} times.`));
+  if (state.repeats > most(plan)) return end(stop("needs_person", `The same step changed nothing ${most(plan)} times.`));
 
   if (plan.action === "look_closer") {
     const question = plan.text.trim().slice(0, 500);
@@ -348,11 +427,6 @@ export async function step(context) {
 
   let move;
   try {
-    const at = (x, y) => {
-      const layer = hitAt(seen.layers, x, y);
-      return layer.name && layer.name !== layer.role ? layer : textAt(read, x, y, picture);
-    };
-    const place = size ? (model.vision ? (x, y) => model.place(picture, x, y) : (x, y) => [x, y]) : () => { throw Error("there is no picture to give a place on, use a line"); };
     move = resolve(plan, { lines, look, place, at });
   } catch (error) {
     if (error.name !== "Error" || error.fatal !== undefined) throw error;
@@ -371,10 +445,7 @@ export async function step(context) {
     return end({ proposal, picture: (picture ?? (await surface.picture(serial, signal)))?.png ?? null });
   }
   if (move.typed) state.typed = [...state.typed, move.typed].slice(-10);
-  state.queue = plan.then
-    .filter((next) => AHEAD.includes(next?.action) && typeof next.target === "string" && typeof next.text === "string")
-    .slice(0, MOST_AHEAD)
-    .map(({ action, target, text }) => ({ action, target: target.slice(0, 300), text: text.slice(0, 2000) }));
+  state.queue = ahead(plan.then);
   state.after = look.screen;
   return touch(move.act, move.name);
 }

@@ -125,3 +125,16 @@ test("a short screen with a field waiting for typing is not looked at", async (t
   await step(context).catch(() => {});
   assert.deepEqual([reads, asked.length], [0, 0]);
 });
+
+test("a screen still loading is looked at again before the small models are woken", async (t) => {
+  let reads = 0;
+  let looks = 0;
+  const { asked, context } = await setUp(t, [plan("back")], () => "never");
+  context.ocr = async () => (reads++, []);
+  const full = context.surface.look;
+  context.surface = { ...context.surface, look: async (...args) => (++looks < 3 ? { look: 1, app: "org.settings", width: 1080, height: 2400, screen: "" } : full(...args)) };
+  context.settle = 5;
+  await step(context);
+  assert.equal(looks, 3);
+  assert.deepEqual([reads, asked.length], [0, 0]);
+});

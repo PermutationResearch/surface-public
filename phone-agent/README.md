@@ -70,7 +70,16 @@ On the Android 14 emulator, with Opus 5.5 through Claude Code:
 | Turn on dark theme | 4.9 minutes, 5 steps | 24 seconds, 2 steps, with Settings already open on its page |
 | Say the phone's language, from Settings closed | not tried | 48 seconds, 5 steps, one of them planned ahead |
 
-A step that asks Opus takes about 8 seconds; one planned ahead about 2. Each is one run, not a benchmark.
+Then the answer was reordered so the move comes first, and the move is made as soon as it is complete, while Opus still writes its notes and the moves planned ahead. A move that needs the owner never goes early. A screen that lists next to nothing is looked at again a few times, 0.4 seconds apart, before the small models are woken, because a screen still loading looks the same. Two runs of each, from Settings closed:
+
+| | Dark theme | Phone's language |
+| --- | --- | --- |
+| Opus, before | 31 s, 33 s | 42 s, 37 s |
+| Opus, move made early, loading screens waited for | 31 s, 27 s | 33 s, 25 s |
+
+A step that asks Opus now takes about 4 to 6 seconds, of which Claude Code takes about 1.8 before Opus starts writing; one planned ahead about 3. The report at the end takes two calls, the answer and its check, about 7 to 10 seconds. Each is a handful of runs, not a benchmark.
+
+A goal that is one plain command, such as "Go home", "Scroll down", "Open Settings" or "Open https://…", is made with no model at all.
 
 `PHONE_AGENT_FAST` can name a faster model, in the same form, for the ordinary moves. The strong model then takes over after a move went wrong, for a step that needs the owner or a person, and the two check each other's report that the goal is reached. Through Claude Code it did not pay: Haiku 5.5 answered in about 3 seconds where Opus took about 3.3, because starting the program costs most of the time, and it chose longer ways. Two runs of each task, from Settings closed:
 

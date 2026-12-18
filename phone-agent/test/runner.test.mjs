@@ -253,7 +253,7 @@ test("a broken phone or model is tried again, then left to a person", async (t) 
 test("the same useless step is not repeated for ever", async (t) => {
   const model = scriptedModel(tap(4));
   const { phones, runner, add, reach } = await setUp(t, { model });
-  const id = add("Open the settings");
+  const id = add("Find the settings for sound");
   runner.start();
   assert.match((await reach(id, "needs_person")).reason, /changed nothing 3 times/);
   assert.equal(phones.phones.get("P1").acts.length, 3);

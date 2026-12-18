@@ -64,3 +64,37 @@ test("an answer with a broken plan ahead is refused", async (t) => {
   assert.match((await go()).outcome, /refused, then was missing or wrong/);
   assert.equal(phone.acts.length, 0);
 });
+
+test("the move is made while the model is still writing the rest of its answer", async (t) => {
+  const { phone, model, go } = await setUp(t, plan("tap", { line: 1 }));
+  let release;
+  const real = model.ask;
+  model.ask = async (request) => {
+    request.early({ action: "tap", line: 1, x: 0, y: 0, text: "", weighty: false });
+    await new Promise((done) => (release = done));
+    return real(request);
+  };
+  const out = go();
+  await new Promise((done) => setTimeout(done, 100));
+  assert.equal(phone.screen, "chat", "tapped before the answer was finished");
+  release();
+  assert.equal((await out).text, 'tap "Chat"');
+  assert.equal(phone.acts.length, 1);
+});
+
+test("a move that needs the owner is never made early", async (t) => {
+  const { phone, model, go } = await setUp(t, plan("tap", { line: 1 }));
+  phone.screen = "chat";
+  const real = model.ask;
+  model.ask = async (request) => {
+    request.early({ action: "tap", line: 4, x: 0, y: 0, text: "", weighty: false });
+    return real({ ...request, early: null });
+  };
+  model.ask = ((ask) => async (request) => {
+    const out = await ask(request);
+    return { ...out, value: plan("tap", { line: 4 }) };
+  })(model.ask);
+  const out = await go();
+  assert.equal(out.proposal.name, 'tap "Send"');
+  assert.equal(phone.acts.length, 0);
+});

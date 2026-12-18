@@ -140,32 +140,65 @@ const makers = {
 };
 
 // Claude through the Claude Code program and its owner's sign-in, so a Claude
-// subscription pays. It gets text only: no tools, no settings, no memory.
+// subscription pays. It gets text only: no tools, no settings, no memory. The
+// answer streams in, and `early(value)` is called once with the first fields
+// up to `upTo` as soon as they are complete, before the rest has arrived.
 function claudeCode({ program = "claude", model = DEFAULT_CLAUDE, effort = "medium" }) {
-  return ({ system, prompt, image, schema, signal }) =>
+  return ({ system, prompt, image, schema, signal, early, upTo }) =>
     new Promise((resolve, reject) => {
       if (image) return reject(new Failure("Claude Code is given text only here", true));
-      const args = ["-p", "--model", model, "--effort", effort, "--output-format", "json", "--json-schema", JSON.stringify(schema),
-        "--system-prompt", system, "--tools", "", "--strict-mcp-config", "--setting-sources", "", "--no-session-persistence"];
+      const args = ["-p", "--model", model, "--effort", effort, "--output-format", "stream-json", "--verbose", "--include-partial-messages",
+        "--json-schema", JSON.stringify(schema), "--system-prompt", system, "--tools", "", "--strict-mcp-config", "--setting-sources", "", "--no-session-persistence"];
       // A key in the environment would make it bill the key, not the subscription.
       const env = { ...process.env };
       delete env.ANTHROPIC_API_KEY;
       delete env.ANTHROPIC_AUTH_TOKEN;
       const child = spawn(program, args, { env, signal, stdio: ["pipe", "pipe", "pipe"], timeout: 600_000 });
-      let out = "";
+      let pending = "";
+      let written = "";
+      let reply = null;
       let err = "";
-      child.stdout.on("data", (chunk) => (out += chunk));
+      // The first fields end at this key's value, outside any string.
+      const end = upTo && new RegExp(`(?<!\\\\)"${upTo}"\\s*:\\s*(true|false|-?\\d+|"(?:[^"\\\\]|\\\\.)*")`, "g");
+      const line = (text) => {
+        let event;
+        try {
+          event = JSON.parse(text);
+        } catch {
+          return;
+        }
+        if (event.type === "result") reply = event;
+        const part = event.event?.delta?.partial_json ?? event.event?.delta?.text;
+        if (!part || !early || !end) return;
+        written += part;
+        // The key can also stand inside a string that is still being written.
+        for (const found of written.matchAll(end)) {
+          let first;
+          try {
+            first = JSON.parse(written.slice(0, found.index + found[0].length) + "}");
+          } catch {
+            continue;
+          }
+          const call = early;
+          early = null;
+          return call(first);
+        }
+      };
+      child.stdout.on("data", (chunk) => {
+        pending += chunk;
+        let at;
+        while ((at = pending.indexOf("\n")) >= 0) {
+          line(pending.slice(0, at));
+          pending = pending.slice(at + 1);
+        }
+      });
       child.stderr.on("data", (chunk) => (err += chunk));
       child.on("error", (error) =>
         reject(error.name === "AbortError" ? error : new Failure(`Claude Code did not start: ${error.code ?? error.message}`, error.code === "ENOENT")));
       child.on("close", (code) => {
         if (signal?.aborted) return;
-        let reply;
-        try {
-          reply = JSON.parse(out);
-        } catch {
-          return reject(new Failure(`Claude Code stopped (${code}): ${(err || out).trim().slice(0, 300)}`));
-        }
+        if (pending) line(pending);
+        if (!reply) return reject(new Failure(`Claude Code stopped (${code}): ${err.trim().slice(0, 300)}`));
         if (reply.is_error) {
           const text = String(reply.result ?? reply.subtype ?? "");
           return reject(new Failure(`Claude Code: ${text.slice(0, 300)}`, /log ?in|auth|sign/i.test(text)));
