@@ -17,6 +17,7 @@ pub mod simulator;
 mod slim;
 mod stats;
 pub mod throwaway;
+pub mod fingerprint;
 
 use std::collections::{BTreeMap, VecDeque};
 use std::path::PathBuf;
@@ -1832,6 +1833,13 @@ impl Phones {
                 self.check_start(serial, err == BOOTING);
                 format!("{serial}: {err}")
             })?;
+
+            // Soften the usual Android Emulator tells once boot is confirmed.
+            // Skipped for real phones and iOS Simulators.
+            if phone.emulator.is_some() {
+                let _ = fingerprint::Fingerprint::new(true).apply(&phone.adb, &phone.serial);
+            }
+
             phone.draw_screen();
             phone.see_app();
             let _ = phone.slim_status();
