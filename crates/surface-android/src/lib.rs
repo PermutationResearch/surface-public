@@ -1518,11 +1518,19 @@ impl Phones {
             } else {
                 START_LIMIT * 2
             };
-            if start.failed.is_none() && (ended || start.since.elapsed() > limit) {
+            if start.failed.is_some() {
+                continue;
+            }
+            if ended {
                 let said = self
                     .output(name)
                     .and_then(|path| emulator::last_complaint(&path));
                 start.failed = Some(said.unwrap_or_else(|| "It did not start".into()));
+            } else if start.since.elapsed() > limit {
+                start.failed = Some(format!(
+                    "It was not ready after {} minutes",
+                    limit.as_secs() / 60
+                ));
             }
         }
     }
@@ -2510,6 +2518,15 @@ chmod +x platform-tools/adb emulator/emulator"#;
         }
         assert_eq!(state_of(&phones, "One"), "starting");
         assert_eq!(state_of(&phones, "Two"), "off");
+
+        // Past its own limit it is given up, and the reason says how long it had.
+        if let Some(start) = lock(&phones.starting).get_mut("One") {
+            start.since = start.since.checked_sub(FIRST_START_LIMIT).unwrap();
+        }
+        assert_eq!(
+            phones.start_problem("One").as_deref(),
+            Some("It was not ready after 15 minutes")
+        );
         end(&phones, &dir);
     }
 
