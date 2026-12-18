@@ -43,23 +43,6 @@ test("a model that cannot see works a screen that lists nothing from its text", 
   assert.equal(model.asked[0].image, null);
 });
 
-test("a model that cannot see gets the text read off the picture at every step", async () => {
-  const model = { ...scriptedModel(plan("back")), vision: false };
-  let reads = 0;
-  const { context } = bare({ model, ocr: async () => (reads++, [{ text: "14:00", x: 720, y: 1084 }]) });
-  const lines = "1 button \"Book\" at 540,2000\n2 button \"Home\" at 100,100\n3 text \"Total\" at 100,1800\n4 text \"Cabin\" at 100,800";
-  context.surface.look = async () => ({ look: 1, app: "org.cabin", width: 1080, height: 2400, screen: lines });
-  await step(context);
-  assert.equal(reads, 1);
-  assert.match(model.asked[0].prompt, /"14:00" at 720,1084/);
-  const seeing = bare({ model: scriptedModel(plan("back")), ocr: async () => (reads++, []) });
-  seeing.context.surface.look = context.surface.look;
-  await step(seeing.context);
-  assert.equal(reads, 1, "a model that sees reads for itself");
-  context.ocr = async () => { throw Error("down"); };
-  assert.equal((await step(context)).outcome, "done", "the lines are enough when the reader is down");
-});
-
 test("a check for robots is seen in the picture's text too", async () => {
   const model = scriptedModel(plan("tap", { x: 1, y: 1 }));
   const { acts, context } = bare({ model, ocr: async () => [{ text: "I'm not a robot", x: 5, y: 5 }] });

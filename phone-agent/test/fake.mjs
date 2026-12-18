@@ -93,7 +93,7 @@ export async function pretendPhones(serials = ["P1"]) {
   });
 }
 
-export const plan = (action, more = {}) => ({ seen: "a screen", memory: "", action, line: 0, x: 0, y: 0, text: "", weighty: false, ...more });
+export const plan = (action, more = {}) => ({ seen: "a screen", memory: "", action, line: 0, x: 0, y: 0, text: "", weighty: false, then: [], ...more });
 
 // Answers in turn. The last one repeats. A function gets the request.
 export function scriptedModel(...answers) {

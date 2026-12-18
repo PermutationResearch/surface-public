@@ -1,0 +1,66 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { step } from "../src/loop.mjs";
+import { plan, pretendPhones, scriptedModel } from "./fake.mjs";
+
+async function setUp(t, ...answers) {
+  const phones = await pretendPhones();
+  t.after(() => phones.close());
+  await phones.surface.claim("P1", "a", 60);
+  const model = { ...scriptedModel(...answers), vision: false };
+  const context = { task: { goal: "Tell Priya I am on my way" }, past: [], state: {}, surface: phones.surface, model, serial: "P1", agent: "a", signal: new AbortController().signal, begin: () => true };
+  // Steps one after the other, as the runner takes them.
+  const go = async () => {
+    const out = await step(context);
+    context.state = out.state;
+    if (out.text) context.past = [...context.past, { text: out.text, outcome: out.outcome }];
+    return out;
+  };
+  return { phone: phones.phones.get("P1"), model, go };
+}
+
+const ahead = (action, target, text = "") => ({ action, target, text });
+
+test("moves planned ahead are made without asking the model again", async (t) => {
+  const { phone, model, go } = await setUp(t, plan("tap", { line: 1, then: [ahead("type", "Message", "On my way")] }));
+  assert.equal((await go()).text, 'tap "Chat"');
+  assert.equal(phone.screen, "chat");
+  const out = await go();
+  assert.equal(out.text, 'type "On my way" (planned)');
+  assert.equal(out.outcome, "done");
+  assert.equal(model.asked.length, 1);
+  assert.equal(phone.acts.at(-1).text, "On my way");
+});
+
+test("a planned move that needs the owner goes back to the model", async (t) => {
+  const { phone, model, go } = await setUp(t, plan("tap", { line: 1, then: [ahead("tap", "Send")] }), plan("wait"));
+  await go();
+  const out = await go();
+  assert.equal(out.text, "wait");
+  assert.equal(phone.acts.length, 2, "Send was not touched");
+  assert.equal(model.asked.length, 2);
+  assert.match(model.asked[1].prompt, /planned move tap "Send" was not made: the owner must agree to it first/);
+});
+
+test("a planned move whose line is not there goes back to the model", async (t) => {
+  const { model, go } = await setUp(t, plan("tap", { line: 1, then: [ahead("tap", "Photos"), ahead("back", "")] }), plan("wait"));
+  await go();
+  await go();
+  assert.match(model.asked[1].prompt, /planned move tap "Photos" was not made: no line is named "Photos"/);
+  assert.deepEqual((await go(), model.asked.length), 3, "the rest of the plan was dropped");
+});
+
+test("a password screen stops planned moves for a person", async (t) => {
+  const { phone, model, go } = await setUp(t, plan("tap", { line: 2, then: [ahead("tap", "Next")] }));
+  await go();
+  assert.equal(phone.screen, "login");
+  assert.equal((await go()).status, "needs_person");
+  assert.equal(phone.acts.length, 1);
+  assert.equal(model.asked.length, 1);
+});
+
+test("an answer with a broken plan ahead is refused", async (t) => {
+  const { phone, go } = await setUp(t, plan("tap", { line: 1, then: "tap Send" }));
+  assert.match((await go()).outcome, /refused, then was missing or wrong/);
+  assert.equal(phone.acts.length, 0);
+});

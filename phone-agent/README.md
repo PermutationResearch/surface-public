@@ -59,9 +59,22 @@ Tried on an Android 14 emulator with "Which Android version is this phone on?": 
 
 Opus 5.5 is reached through the Claude Code program (`"kind": "claude-code"`), signed in with your Claude subscription, and is given text only, with no tools, settings or memory. Set `CLAUDE_CODE` when the program is not on the PATH. A subscription is for your own use; a service for other customers should use an API key (`"kind": "anthropic"`) instead.
 
+### Speed
+
+Android lists the text of most screens, with where each text is and whether a switch is on, and Surface reads that in milliseconds. So the small models look only at screens that list next to nothing, as games and apps that draw their own do, and when the deciding model asks a question with `look_closer`. The deciding model can also plan up to 5 moves ahead in `then`, naming each move's line by its text. Each is checked against the fresh screen and made without asking it again. A move whose line is not there, or that needs the owner's agreement, goes back to it.
+
+On the Android 14 emulator, with Opus 5.5 through Claude Code:
+
+| Task | Before | Now |
+| --- | --- | --- |
+| Turn on dark theme | 4.9 minutes, 5 steps | 24 seconds, 2 steps, with Settings already open on its page |
+| Say the phone's language, from Settings closed | not tried | 48 seconds, 5 steps, one of them planned ahead |
+
+A step that asks Opus takes about 8 seconds; one planned ahead about 2. Each is one run, not a benchmark.
+
 ### A small model to see, a better one to decide
 
-`PHONE_AGENT_EYES` names a second model, in the same form, that looks at the pictures. Each step it describes the screen in a few sentences: the page, a window on top, what is selected or typed, and what pictures and icons show. The model that decides gets that description and the screen's lines, never the picture, so it can be a model that only reads, and the pictures can stay on this computer. It can also ask the small model a question about the picture with `look_closer`.
+`PHONE_AGENT_EYES` names a second model, in the same form, that looks at the pictures. On a screen that lists next to nothing it describes the screen in a few sentences: the page, a window on top, what is selected or typed, and what pictures and icons show. The model that decides gets that description and the screen's lines, never the picture, so it can be a model that only reads, and the pictures can stay on this computer. It can also ask the small model a question about the picture with `look_closer`.
 
 ```
 PHONE_AGENT_EYES='{"kind": "openai", "model": "psy", "url": "http://127.0.0.1:8796/v1"}'
@@ -75,7 +88,7 @@ A small model can be wrong about what it sees, so the deciding model is told to 
 
 ### The text reader
 
-A small local model can read the text from the picture, with where each text is. For a deciding model that does not see the picture, it reads at every step, which adds its time to each step. For one that sees, it reads only screens that list next to nothing, as apps that draw their own do. `./ocr.sh` serves one with llama.cpp, from `PHONE_AGENT_MODELS`:
+A small local model can read the text from the picture, with where each text is. It reads only screens that list next to nothing, as apps that draw their own do. `./ocr.sh` serves one with llama.cpp, from `PHONE_AGENT_MODELS`:
 
 | Reader | Setting | On a picture of an inbox, 1170 by 2532, on an Apple silicon Mac |
 | --- | --- | --- |

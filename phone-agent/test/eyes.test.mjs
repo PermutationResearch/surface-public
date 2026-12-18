@@ -15,13 +15,38 @@ async function setUp(t, decide, see) {
   return { phone: phones.phones.get("P1"), asked, model, context };
 }
 
-test("the small model sees, the better one decides from its words", async (t) => {
-  const { phone, asked, model, context } = await setUp(t, [plan("tap", { line: 1 })], () => "A home screen with four icons.");
+// A screen that lists nothing, as apps that draw their own show.
+const blank = (context) => {
+  const pictures = { taken: 0 };
+  context.surface = {
+    ...context.surface,
+    look: async () => ({ look: 1, app: "org.game", width: 1080, height: 2400, screen: "" }),
+    tree: async () => [],
+    picture: async (...args) => (pictures.taken++, context.surface.realPicture(...args)),
+    realPicture: context.surface.picture,
+  };
+  return pictures;
+};
+
+test("on a screen that lists nothing, the small model sees and the better one decides from its words", async (t) => {
+  const { asked, model, context } = await setUp(t, [plan("tap", { x: 540, y: 1200 })], () => "A game menu with a Play button.");
+  blank(context);
   assert.equal((await step(context)).outcome, "done");
   assert.ok(asked[0].image.png.length);
   assert.equal(model.asked[0].image, null, "the picture stays with the small model");
-  assert.match(model.asked[0].prompt, /small model that can be wrong.*\nA home screen with four icons/);
-  assert.equal(phone.screen, "chat");
+  assert.match(model.asked[0].prompt, /small model that can be wrong.*\nA game menu with a Play button/);
+});
+
+test("a screen that lists its text is neither read nor described", async (t) => {
+  let reads = 0;
+  const { asked, model, context } = await setUp(t, [plan("tap", { line: 1 })], () => "never");
+  context.ocr = async () => (reads++, []);
+  const shot = context.surface.picture;
+  let pictures = 0;
+  context.surface = { ...context.surface, picture: (...args) => (pictures++, shot(...args)) };
+  assert.equal((await step(context)).outcome, "done");
+  assert.deepEqual([reads, asked.length, pictures], [0, 0, 0]);
+  assert.doesNotMatch(model.asked[0].prompt, /small model/);
 });
 
 test("the better model can ask the small one about the picture", async (t) => {
@@ -29,7 +54,7 @@ test("the better model can ask the small one about the picture", async (t) => {
   const out = await step(context);
   assert.equal(out.text, "look closer: Which bag is red?");
   assert.match(out.outcome, /The second one\./);
-  assert.equal(asked.length, 2);
+  assert.equal(asked.length, 1, "it looks only when asked");
   assert.equal(phone.acts.length, 0);
 });
 
@@ -60,6 +85,7 @@ test("without its eyes the lines still do, but not on a screen that lists nothin
 
 test("the reader and the eyes look at the same time", async (t) => {
   const { context } = await setUp(t, [plan("back")], () => "");
+  blank(context);
   let running = 0;
   let most = 0;
   const busy = async (value) => {
@@ -76,10 +102,17 @@ test("the reader and the eyes look at the same time", async (t) => {
 
 test("the eyes are stopped once the reader finds a person is needed", async (t) => {
   const { context } = await setUp(t, [plan("back")], () => "");
+  blank(context);
   let stopped = false;
   context.ocr = async () => [{ text: "Enter the verification code", x: 1, y: 1 }];
   context.eyes = (picture, signal) =>
     new Promise((done, fail) => signal.addEventListener("abort", () => ((stopped = true), fail(signal.reason))));
   assert.equal((await step(context)).status, "needs_person");
   assert.ok(stopped);
+});
+
+test("the model is told how the screen lines show what is on", async (t) => {
+  const { model, context } = await setUp(t, [plan("back")], () => "");
+  await step(context);
+  assert.match(model.asked[0].system, /A checkbox line without "on" is off/);
 });
