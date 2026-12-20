@@ -1836,10 +1836,10 @@ impl Phones {
                 format!("{serial}: {err}")
             })?;
 
-            // Soften the usual Android Emulator tells once boot is confirmed.
-            // Skipped for real phones and iOS Simulators.
+            eprintln!("FINGERPRINT serial={} emulator={:?}", phone.serial, phone.emulator.is_some());
             if phone.emulator.is_some() {
-                let _ = fingerprint::Fingerprint::new(true).apply(&phone.adb, &phone.serial);
+                let result = fingerprint::Fingerprint::new(true).apply(&phone.adb, &phone.serial);
+                eprintln!("FINGERPRINT apply result: {:?}", result);
             }
 
             phone.draw_screen();
