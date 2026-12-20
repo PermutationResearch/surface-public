@@ -40,7 +40,7 @@ use session::{Fail, Reader, Shell};
 use slim::Slim;
 use stats::Stats;
 
-const QUICK: Duration = Duration::from_secs(10);
+const QUICK: Duration = Duration::from_secs(60);
 const SLOW: Duration = Duration::from_secs(25);
 /// The longest wait for an app to appear.
 const SWITCH_LIMIT: Duration = Duration::from_secs(3);
