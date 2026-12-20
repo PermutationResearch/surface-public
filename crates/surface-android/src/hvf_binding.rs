@@ -87,7 +87,7 @@ impl HvfVcpu {
                 return Err("hv_vm_create failed".into());
             }
 
-            let mem = libc::valloc(mem_size) as *mut u8;
+            let mem = libc::malloc(mem_size) as *mut u8;
             if mem.is_null() {
                 return Err("valloc failed".into());
             }
