@@ -8,3 +8,8 @@ description = "Real Android phones and emulators, read and driven over adb"
 [dependencies]
 roxmltree = "0.20"
 serde_json = { workspace = true }
+[target.'cfg(target_os = "macos")'.dependencies]
+# no extra crate needed; we link the framework directly
+# .cargo/config.toml
+[target.aarch64-apple-darwin]
+rustflags = ["-C", "link-arg=-framework", "-C", "link-arg=Hypervisor"]
