@@ -19,6 +19,7 @@ mod stats;
 pub mod throwaway;
 pub mod fingerprint;
 pub mod hvf;
+pub mod hvf_binding;
 
 use std::collections::{BTreeMap, VecDeque};
 use std::path::PathBuf;
