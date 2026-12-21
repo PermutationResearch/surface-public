@@ -48,12 +48,7 @@ pub trait HvfRegs {
 /// Returns `true` when the exit was fully handled (value written + PC advanced).
 /// Returns `false` when the register is not one we spoof; the caller should
 /// fall through to normal HVF handling.
-pub fn on_sysreg_exit<R: HvfRegs>(
-    reg: u32,
-    dest: u32,
-    fp: &Fingerprint,
-    regs: &mut R,
-) -> bool {
+pub fn on_sysreg_exit<R: HvfRegs>(reg: u32, dest: u32, fp: &Fingerprint, regs: &mut R) -> bool {
     if let Some(value) = handle_sysreg(reg, fp) {
         regs.set_reg(dest, value);
         regs.advance_pc();

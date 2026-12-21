@@ -6,11 +6,8 @@ license.workspace = true
 description = "Real Android phones and emulators, read and driven over adb"
 
 [dependencies]
-libc = "0.2"
 roxmltree = "0.20"
 serde_json = { workspace = true }
-[target.'cfg(target_os = "macos")'.dependencies]
-# no extra crate needed; we link the framework directly
-# .cargo/config.toml
-[target.aarch64-apple-darwin]
-rustflags = ["-C", "link-arg=-framework", "-C", "link-arg=Hypervisor"]
+
+[target.'cfg(all(target_os = "macos", target_arch = "aarch64"))'.dependencies]
+libc = "0.2"
