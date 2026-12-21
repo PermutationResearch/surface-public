@@ -51,7 +51,8 @@ fn main() {
                         .unwrap_or_else(fatal);
                 }
                 _ => {
-                    let phones = Phones::new(adb, Some(data_folder().join("phones"))).with_samsung();
+                    let phones =
+                        Phones::new(adb, Some(data_folder().join("phones"))).with_samsung();
                     println!(
                         "{}",
                         phone_command::run(&phones, &args).unwrap_or_else(fatal)

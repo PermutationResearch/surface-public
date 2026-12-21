@@ -38,4 +38,3 @@ pub fn running() -> bool {
         .output()
         .is_ok_and(|out| String::from_utf8_lossy(&out.stdout).contains("\"PID\""))
 }
-

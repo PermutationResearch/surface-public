@@ -13,17 +13,17 @@ pub mod host;
 pub mod hvf;
 pub mod hvf_binding;
 mod ios;
-#[cfg(unix)]
-mod vphone;
 pub mod layers;
 pub mod record;
+pub mod samsung;
 pub mod sdk;
 mod session;
 pub mod simulator;
 mod slim;
 mod stats;
 pub mod throwaway;
-pub mod samsung;
+#[cfg(unix)]
+mod vphone;
 
 use std::collections::{BTreeMap, VecDeque};
 use std::path::PathBuf;
@@ -989,9 +989,7 @@ impl Phone {
     /// Change the phone itself rather than touch its screen: see `controls`.
     fn control(&self, action: &str, step: controls::Step) -> Result<String, String> {
         if self.sim.is_some() {
-            return Err(format!(
-                "{action} requires an Android phone"
-            ));
+            return Err(format!("{action} requires an Android phone"));
         }
         self.say(step.doing);
         let out = if step.console {
@@ -1150,7 +1148,11 @@ impl Phone {
                 (x, y, layer.h * 0.7)
             } else if self.sim.is_some() && !query.is_set() {
                 // The flat iOS accessibility tree can omit the scroll container.
-                (self.info.width * 0.5, self.info.height * 0.5, self.info.height * 0.5)
+                (
+                    self.info.width * 0.5,
+                    self.info.height * 0.5,
+                    self.info.height * 0.5,
+                )
             } else {
                 return Err("nothing here scrolls".into());
             }
@@ -1483,7 +1485,10 @@ impl Phones {
             };
             let phones = computer["phones"].as_array_mut().unwrap();
             phones.retain(|p| p["name"] != samsung::MODEL);
-            phones.insert(0, json!({"name": samsung::MODEL, "state": state, "lite": false}));
+            phones.insert(
+                0,
+                json!({"name": samsung::MODEL, "state": state, "lite": false}),
+            );
         }
         Ok(computer)
     }
@@ -1986,7 +1991,9 @@ impl Phones {
             .and_then(|p| p.file_name())
             .and_then(|s| s.to_str())
             .filter(|s| {
-                !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || b"_-.".contains(&b))
+                !s.is_empty()
+                    && s.bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b"_-.".contains(&b))
             })
             .ok_or("Use an iPhone machine folder with letters, numbers, dots, _ or -")?;
         let id = format!("ios-vm-{name}");
@@ -2242,7 +2249,10 @@ printf '%s\n' "$0" /bin/sh 4 sh "$0/emulator" "$0" -no-window > avd/emu-launch-p
         let script = fs::read_to_string(&adb)
             .unwrap()
             .replace(r"Pixel_A\nSdk\n14", r"\nSM-S916B\n13")
-            .replace(r#""dumpsys window"*) echo"#, r#""dumpsys window"*) sleep 5; echo"#);
+            .replace(
+                r#""dumpsys window"*) echo"#,
+                r#""dumpsys window"*) sleep 5; echo"#,
+            );
         fs::write(adb, script).unwrap();
         phones.look();
         let summary = phones.named("SM-S916B").unwrap().summary();
