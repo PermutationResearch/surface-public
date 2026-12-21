@@ -1,48 +1,76 @@
 // src/fleet-mapper.mjs
-// Turns BanSignalOrchestrator output into fleet operations.
-// Handlers are stubs — replace the bodies with real ADB, cloud-device,
-// proxy-provider, or quarantine calls.
+// Turns BanSignalOrchestrator output into real fleet operations.
+// Calls Surface's device endpoints and adb where available.
+
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+
+const execFileAsync = promisify(execFile);
+const SURFACE = process.env.SURFACE_URL || "http://127.0.0.1:8787";
+const TOKEN = process.env.SURFACE_TOKEN || "";
+
+async function surface(method, path, body) {
+  const res = await fetch(`${SURFACE}${path}`, {
+    method,
+    headers: {
+      "Content-Type": "application/json",
+      ...(TOKEN ? { Authorization: `Bearer ${TOKEN}` } : {}),
+    },
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  if (!res.ok) throw new Error(`${method} ${path}: ${await res.text()}`);
+  return res.json().catch(() => ({}));
+}
+
+async function adb(serial, ...args) {
+  try {
+    await execFileAsync("adb", ["-s", serial, ...args]);
+  } catch (e) {
+    console.warn(`[adb] ${serial} ${args.join(" ")}: ${e.message}`);
+  }
+}
 
 const handlers = {
   pause: async (accountId, adj) => {
     console.log(`[pause] ${accountId}`);
-    // TODO: stop worker / mark account idle for N hours
+    // Mark idle in Surface and stop further actions on its device
+    await surface("POST", "/v1/devices/release", { agent: accountId });
   },
 
   age: async (accountId, adj) => {
     console.log(`[age] ${accountId}`);
-    // TODO: keep session warm, issue no new actions
+    // Keep the device claimed but do nothing for a while
+    await surface("POST", "/v1/devices/claim", { agent: accountId, seconds: 3600 });
   },
 
   rotate: async (accountId, adj) => {
     console.log(`[rotate] ${accountId}`, adj);
-    // TODO: quarantine device, assign fresh proxy, reset fingerprint, re-provision
+    // Release, wipe app data if we know the serial, then let the next claim get a fresh device
+    await surface("POST", "/v1/devices/release", { agent: accountId });
+    const serial = adj?.serial || process.env.LAST_SERIAL;
+    if (serial) {
+      await adb(serial, "shell", "pm", "clear", "com.instagram.android");
+      await adb(serial, "shell", "pm", "clear", "com.zhiliaoapp.musically");
+    }
   },
 
   slow_down: async (accountId, adj) => {
     const ms = adj?.suggested_delay_ms ?? 1000;
     console.log(`[slow_down] ${accountId} delay=${ms}ms`);
-    // TODO: inject jittered delay before next action
+    await new Promise((r) => setTimeout(r, ms));
   },
 
   challenge: async (accountId, adj) => {
     console.log(`[challenge] ${accountId}`);
-    // TODO: raise friction, require manual step, or add verification
+    // Hold the device and log that a human step is needed
+    await surface("POST", "/v1/devices/claim", { agent: accountId, seconds: 1800 });
+    console.warn(`[challenge] ${accountId} needs manual verification`);
   },
 };
 
-/**
- * Apply recovery actions from an orchestrator payload.
- * Isolates per-account errors so one failure does not abort the batch.
- *
- * @param {object} payload - { results, adjustments } from the runner / detect endpoint
- * @returns {Promise<{ errors: Array<{accountId, action, error}> }>}
- */
 export async function applyAdjustments(payload) {
   const { results = [], adjustments = [] } = payload || {};
-  const byAccount = Object.fromEntries(
-    adjustments.map((a) => [a.account_id, a])
-  );
+  const byAccount = Object.fromEntries(adjustments.map((a) => [a.account_id, a]));
   const errors = [];
 
   for (const r of results) {
@@ -68,16 +96,10 @@ export async function applyAdjustments(payload) {
     }
   }
 
-  if (errors.length) {
-    console.warn(`[mapper] ${errors.length} action error(s)`);
-  }
-
+  if (errors.length) console.warn(`[mapper] ${errors.length} action error(s)`);
   return { errors };
 }
 
-/**
- * Optional: register or override a handler at runtime.
- */
 export function setHandler(action, fn) {
   if (typeof fn !== "function") throw new Error("handler must be a function");
   handlers[action] = fn;
