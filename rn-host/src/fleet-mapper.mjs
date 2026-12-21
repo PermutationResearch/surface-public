@@ -1,100 +1,91 @@
-// src/worker.mjs
-// Per-device tick + concurrent fleet runner.
-// A slow device no longer blocks the others.
+// src/fleet-mapper.mjs
+// Turns a device report into Surface claim/release actions.
 
-import { report } from "./device-agent.mjs";
-import { applyAdjustments } from "./fleet-mapper.mjs";
+const SURFACE = process.env.SURFACE_URL || "http://127.0.0.1:8787";
 
-const DEFAULT_TIMEOUT_MS = 15_000;
-const DEFAULT_CONCURRENCY = 5;
-
-function withTimeout(promise, ms, label) {
-  let timer;
-  const timeout = new Promise((_, reject) => {
-    timer = setTimeout(
-      () => reject(new Error(`${label} timed out after ${ms}ms`)),
-      ms
-    );
+async function surface(method, path, body) {
+  const res = await fetch(`${SURFACE}${path}`, {
+    method,
+    headers: { "Content-Type": "application/json" },
+    body: body ? JSON.stringify(body) : undefined,
   });
-  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
+  if (!res.ok) {
+    const text = await res.text().catch(() => "");
+    throw new Error(`${method} ${path} → ${res.status} ${text}`);
+  }
+  return res.json().catch(() => ({}));
 }
 
-/**
- * One tick for a single device + its accounts.
- * Returns { ok, payload?, errors?, error? }.
- */
-export async function tick(deviceId, accountIds, { timeoutMs = DEFAULT_TIMEOUT_MS } = {}) {
-  if (!deviceId) throw new Error("deviceId required");
-  if (!Array.isArray(accountIds) || accountIds.length === 0) {
-    throw new Error("accountIds required");
-  }
+const handlers = {
+  pause: async (accountId) => {
+    await surface("POST", "/v1/devices/release", { agent: accountId });
+  },
 
-  try {
-    const payload = await withTimeout(
-      report(deviceId, accountIds),
-      timeoutMs,
-      `report:${deviceId}`
-    );
-
-    const { errors = [] } = await applyAdjustments(payload);
-
-    if (errors.length) {
-      console.warn(`[tick] ${deviceId} had ${errors.length} action error(s)`, errors);
-    }
-
-    return { ok: true, payload, errors };
-  } catch (err) {
-    console.error(`[tick] ${deviceId} failed:`, err.message);
-    return { ok: false, error: err.message };
-  }
-}
-
-/**
- * Run many devices concurrently.
- * concurrency limits how many ticks are in flight at once.
- *
- * fleet = [{ id, accountIds }, ...]
- */
-export async function runFleet(fleet, opts = {}) {
-  if (!Array.isArray(fleet) || fleet.length === 0) return [];
-
-  const concurrency = Math.max(1, opts.concurrency ?? DEFAULT_CONCURRENCY);
-  const results = new Array(fleet.length);
-  let nextIndex = 0;
-
-  async function worker() {
-    while (nextIndex < fleet.length) {
-      const idx = nextIndex++;
-      const device = fleet[idx];
-      if (!device?.id || !Array.isArray(device.accountIds)) {
-        results[idx] = { deviceId: device?.id, ok: false, error: "invalid device entry" };
-        continue;
-      }
-      const result = await tick(device.id, device.accountIds, opts);
-      results[idx] = { deviceId: device.id, ...result };
-    }
-  }
-
-  const workers = Array.from(
-    { length: Math.min(concurrency, fleet.length) },
-    () => worker()
-  );
-  await Promise.all(workers);
-  return results;
-}
-
-// Direct run for quick testing
-const isMain = process.argv[1] && import.meta.url.endsWith(process.argv[1].replace(/\\/g, "/"));
-if (isMain) {
-  const fleet = [
-    { id: "emulator-5554", accountIds: ["acc123"] },
-    { id: "127.0.0.1:5555", accountIds: ["acc456"] },
-  ];
-
-  runFleet(fleet, { concurrency: 5 })
-    .then((results) => console.log(JSON.stringify(results, null, 2)))
-    .catch((err) => {
-      console.error(err);
-      process.exit(1);
+  age: async (accountId) => {
+    await surface("POST", "/v1/devices/claim", {
+      agent: accountId,
+      seconds: 3600,
     });
+  },
+
+  rotate: async (accountId, adj) => {
+    await surface("POST", "/v1/devices/release", { agent: accountId });
+    if (adj?.serial) {
+      try {
+        const { execFile } = await import("node:child_process");
+        const { promisify } = await import("node:util");
+        const exec = promisify(execFile);
+        await exec("adb", ["-s", adj.serial, "shell", "pm", "clear", "com.android.chrome"], {
+          timeout: 8000,
+        });
+      } catch {
+        /* best-effort */
+      }
+    }
+  },
+
+  slow_down: async (accountId, adj) => {
+    const ms = Number(adj?.suggested_delay_ms) || 1500;
+    await new Promise((r) => setTimeout(r, Math.min(ms, 10_000)));
+  },
+
+  challenge: async (accountId) => {
+    await surface("POST", "/v1/devices/claim", {
+      agent: accountId,
+      seconds: 1800,
+    });
+    console.warn(`[challenge] ${accountId} needs a human step — phone held for 30 min`);
+  },
+};
+
+/**
+ * payload = {
+ *   deviceId,
+ *   accounts: [{ id, action, ...extra }],
+ *   ...
+ * }
+ *
+ * Returns { errors: [{ accountId, action, error }] }
+ */
+export async function applyAdjustments(payload) {
+  const errors = [];
+  const accounts = payload?.accounts || [];
+
+  for (const account of accounts) {
+    const action = account.action;
+    const handler = handlers[action];
+    if (!handler) continue;
+
+    try {
+      await handler(account.id, account);
+    } catch (err) {
+      errors.push({
+        accountId: account.id,
+        action,
+        error: err.message,
+      });
+    }
+  }
+
+  return { errors };
 }
