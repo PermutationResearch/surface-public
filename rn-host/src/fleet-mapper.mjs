@@ -1,84 +1,91 @@
 // src/fleet-mapper.mjs
-// Turns BanSignalOrchestrator output into fleet operations.
-// Handlers are stubs — replace the bodies with real ADB, cloud-device,
-// proxy-provider, or quarantine calls.
+// Turns a device report into Surface claim/release actions.
+
+const SURFACE = process.env.SURFACE_URL || "http://127.0.0.1:8787";
+
+async function surface(method, path, body) {
+  const res = await fetch(`${SURFACE}${path}`, {
+    method,
+    headers: { "Content-Type": "application/json" },
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  if (!res.ok) {
+    const text = await res.text().catch(() => "");
+    throw new Error(`${method} ${path} → ${res.status} ${text}`);
+  }
+  return res.json().catch(() => ({}));
+}
 
 const handlers = {
-  pause: async (accountId, adj) => {
-    console.log(`[pause] ${accountId}`);
-    // TODO: stop worker / mark account idle for N hours
+  pause: async (accountId) => {
+    await surface("POST", "/v1/devices/release", { agent: accountId });
   },
 
-  age: async (accountId, adj) => {
-    console.log(`[age] ${accountId}`);
-    // TODO: keep session warm, issue no new actions
+  age: async (accountId) => {
+    await surface("POST", "/v1/devices/claim", {
+      agent: accountId,
+      seconds: 3600,
+    });
   },
 
   rotate: async (accountId, adj) => {
-    console.log(`[rotate] ${accountId}`, adj);
-    // TODO: quarantine device, assign fresh proxy, reset fingerprint, re-provision
+    await surface("POST", "/v1/devices/release", { agent: accountId });
+    if (adj?.serial) {
+      try {
+        const { execFile } = await import("node:child_process");
+        const { promisify } = await import("node:util");
+        const exec = promisify(execFile);
+        await exec("adb", ["-s", adj.serial, "shell", "pm", "clear", "com.android.chrome"], {
+          timeout: 8000,
+        });
+      } catch {
+        /* best-effort */
+      }
+    }
   },
 
   slow_down: async (accountId, adj) => {
-    const ms = adj?.suggested_delay_ms ?? 1000;
-    console.log(`[slow_down] ${accountId} delay=${ms}ms`);
-    // TODO: inject jittered delay before next action
+    const ms = Number(adj?.suggested_delay_ms) || 1500;
+    await new Promise((r) => setTimeout(r, Math.min(ms, 10_000)));
   },
 
-  challenge: async (accountId, adj) => {
-    console.log(`[challenge] ${accountId}`);
-    // TODO: raise friction, require manual step, or add verification
+  challenge: async (accountId) => {
+    await surface("POST", "/v1/devices/claim", {
+      agent: accountId,
+      seconds: 1800,
+    });
+    console.warn(`[challenge] ${accountId} needs a human step — phone held for 30 min`);
   },
 };
 
 /**
- * Apply recovery actions from an orchestrator payload.
- * Isolates per-account errors so one failure does not abort the batch.
+ * payload = {
+ *   deviceId,
+ *   accounts: [{ id, action, ...extra }],
+ *   ...
+ * }
  *
- * @param {object} payload - { results, adjustments } from the runner / detect endpoint
- * @returns {Promise<{ errors: Array<{accountId, action, error}> }>}
+ * Returns { errors: [{ accountId, action, error }] }
  */
 export async function applyAdjustments(payload) {
-  const { results = [], adjustments = [] } = payload || {};
-  const byAccount = Object.fromEntries(
-    adjustments.map((a) => [a.account_id, a])
-  );
   const errors = [];
+  const accounts = payload?.accounts || [];
 
-  for (const r of results) {
-    const action = r.recovery_action;
-    if (!action || action === "none") continue;
-
+  for (const account of accounts) {
+    const action = account.action;
     const handler = handlers[action];
-    if (!handler) {
-      console.warn(`[mapper] no handler for recovery_action=${action} (account=${r.account_id})`);
-      continue;
-    }
+    if (!handler) continue;
 
     try {
-      await handler(r.account_id, byAccount[r.account_id]);
+      await handler(account.id, account);
     } catch (err) {
-      const entry = {
-        accountId: r.account_id,
+      errors.push({
+        accountId: account.id,
         action,
-        error: err.message || String(err),
-      };
-      errors.push(entry);
-      console.error(`[mapper] ${action} failed for ${r.account_id}:`, entry.error);
+        error: err.message,
+      });
     }
-  }
-
-  if (errors.length) {
-    console.warn(`[mapper] ${errors.length} action error(s)`);
   }
 
   return { errors };
-}
-
-/**
- * Optional: register or override a handler at runtime.
- */
-export function setHandler(action, fn) {
-  if (typeof fn !== "function") throw new Error("handler must be a function");
-  handlers[action] = fn;
 }

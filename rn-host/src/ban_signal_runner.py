@@ -1,9 +1,8 @@
 #!/usr/bin/env python3
 """
-BanSignalOrchestrator — callable from Node via execSync.
+BanSignalOrchestrator — callable from Node via execSync or as a CLI.
 Concrete rules + SQLite persistence.
-Prints "health_score: <float>" on stdout.
-Also returns suggested adjustments for cross-device coordination.
+Prints "health_score: <float>" then a JSON payload on stdout.
 """
 
 import json
@@ -11,6 +10,7 @@ import sys
 import time
 import random
 import sqlite3
+import hashlib
 from pathlib import Path
 from typing import Optional, Dict, List, Any
 from dataclasses import dataclass, field
@@ -19,12 +19,12 @@ from enum import Enum
 DB_PATH = Path(__file__).parent / "ban_signals.db"
 
 KNOWN_BAD_JA3 = {
-    "e7d705a3286e19ea42f587b344ee6865",  # common python-requests
+    "e7d705a3286e19ea42f587b344ee6865",  # python-requests
     "6734f37431670b3ab4292b8f60f29984",  # curl
-    "b32309a26951912be7dba376398abc3b",  # Go net/http older
+    "b32309a26951912be7dba376398abc3b",  # older Go net/http
 }
 
-SIGNAL_TTL_SECONDS = 24 * 3600  # only score signals from the last 24h
+SIGNAL_TTL_SECONDS = 24 * 3600
 
 
 class SignalType(Enum):
@@ -161,7 +161,7 @@ class BanSignalOrchestrator:
                 int(account.is_flagged),
                 account.action_count_1h,
                 account.created_at,
-                json.dumps(account.ip_addresses[-20:]),  # keep recent only
+                json.dumps(account.ip_addresses[-20:]),
                 json.dumps(account.fingerprints[-30:]),
                 json.dumps(account.tls_ja3s[-20:]),
                 json.dumps(account.tls_ja4s[-20:]),
@@ -183,9 +183,10 @@ class BanSignalOrchestrator:
             ).fetchall()
         return sum(1 for (fps_json,) in rows if fingerprint in json.loads(fps_json or "[]"))
 
-    def _generate_fingerprint(self, account_id: str, context: Dict) -> str:
+    def _stable_fingerprint(self, account_id: str, context: Dict) -> str:
         base = (context.get("user_agent") or "") + (context.get("ip") or "") + account_id
-        return f"fp_{abs(hash(base)) % 10**12:012d}"
+        digest = hashlib.sha256(base.encode()).hexdigest()[:12]
+        return f"fp_{digest}"
 
     def _expire_old_signals(self, account: AccountStatus, now: float):
         cutoff = now - SIGNAL_TTL_SECONDS
@@ -200,18 +201,16 @@ class BanSignalOrchestrator:
         for account_id in account_ids:
             account = self._load_account(account_id)
             self._expire_old_signals(account, now)
-
             new_signals = []
 
-            # Fingerprint
             fp = context.get("fingerprint") or context.get("device_fingerprint")
             if not fp:
-                fp = self._generate_fingerprint(account_id, context)
+                fp = self._stable_fingerprint(account_id, context)
                 new_signals.append({
                     "type": SignalType.DEVICE_FINGERPRINT.value,
                     "severity": "low",
                     "detected_at": now,
-                    "detail": "No fingerprint supplied; generated one for tracking",
+                    "detail": "No fingerprint supplied; generated stable one",
                 })
             if fp not in account.fingerprints:
                 account.fingerprints.append(fp)
@@ -228,7 +227,6 @@ class BanSignalOrchestrator:
                     "detail": f"Fingerprint reused across {shared + 1} accounts",
                 })
 
-            # TLS
             ja3 = context.get("tls_ja3") or context.get("ja3")
             ja4 = context.get("tls_ja4") or context.get("ja4")
             claimed_ua = (context.get("user_agent") or "").lower()
@@ -248,7 +246,7 @@ class BanSignalOrchestrator:
                         "type": SignalType.TLS_FINGERPRINT.value,
                         "severity": "high",
                         "detected_at": now,
-                        "detail": "User-Agent claims Chrome but JA3 matches non-browser library",
+                        "detail": "UA claims Chrome but JA3 matches non-browser library",
                     })
                 if len(account.tls_ja3s) >= 3 and len(set(account.tls_ja3s[-3:])) >= 3:
                     new_signals.append({
@@ -261,7 +259,6 @@ class BanSignalOrchestrator:
             if ja4 and ja4 not in account.tls_ja4s:
                 account.tls_ja4s.append(ja4)
 
-            # IP / proxy / rotation
             ip = context.get("ip")
             if ip and ip not in account.ip_addresses:
                 account.ip_addresses.append(ip)
@@ -295,7 +292,6 @@ class BanSignalOrchestrator:
                     "detail": f"{account.ip_changes_1h} distinct IPs in recent window",
                 })
 
-            # Rate
             action_count = context.get("action_count_1h", account.action_count_1h)
             account.action_count_1h = action_count
             if action_count > 100:
@@ -306,7 +302,6 @@ class BanSignalOrchestrator:
                     "detail": f"{action_count} actions in last hour",
                 })
 
-            # Timing
             if account.last_request_ts is not None:
                 interval = now - account.last_request_ts
                 account.request_intervals.append(interval)
@@ -332,7 +327,6 @@ class BanSignalOrchestrator:
                         })
             account.last_request_ts = now
 
-            # Cross-device
             device_count = len(set(account.fingerprints))
             if device_count >= 4:
                 new_signals.append({
@@ -342,13 +336,11 @@ class BanSignalOrchestrator:
                     "detail": f"Account seen on {device_count} distinct fingerprints",
                 })
 
-            # Apply new signals
             account.signals.extend(new_signals)
             account.is_flagged = bool(new_signals) or any(
                 s.get("severity") in ("medium", "high") for s in account.signals
             )
 
-            # Score only recent signals
             score = 100.0
             for sig in account.signals:
                 sev = sig.get("severity")
@@ -356,7 +348,6 @@ class BanSignalOrchestrator:
             account.health_score = max(0.0, min(100.0, score))
             account.last_checked = now
 
-            # Recovery
             if account.health_score < 25:
                 account.recovery_action = RecoveryAction.ROTATE.value
             elif account.health_score < 40:

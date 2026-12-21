@@ -11,7 +11,10 @@ const DEFAULT_CONCURRENCY = 5;
 function withTimeout(promise, ms, label) {
   let timer;
   const timeout = new Promise((_, reject) => {
-    timer = setTimeout(() => reject(new Error(`${label} timed out after ${ms}ms`)), ms);
+    timer = setTimeout(
+      () => reject(new Error(`${label} timed out after ${ms}ms`)),
+      ms
+    );
   });
   return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
 }
@@ -53,6 +56,8 @@ export async function tick(deviceId, accountIds, { timeoutMs = DEFAULT_TIMEOUT_M
  * fleet = [{ id, accountIds }, ...]
  */
 export async function runFleet(fleet, opts = {}) {
+  if (!Array.isArray(fleet) || fleet.length === 0) return [];
+
   const concurrency = Math.max(1, opts.concurrency ?? DEFAULT_CONCURRENCY);
   const results = new Array(fleet.length);
   let nextIndex = 0;
@@ -61,12 +66,12 @@ export async function runFleet(fleet, opts = {}) {
     while (nextIndex < fleet.length) {
       const idx = nextIndex++;
       const device = fleet[idx];
-      try {
-        const result = await tick(device.id, device.accountIds, opts);
-        results[idx] = { deviceId: device.id, ...result };
-      } catch (err) {
-        results[idx] = { deviceId: device.id, ok: false, error: err.message };
+      if (!device?.id || !Array.isArray(device.accountIds)) {
+        results[idx] = { deviceId: device?.id, ok: false, error: "invalid device entry" };
+        continue;
       }
+      const result = await tick(device.id, device.accountIds, opts);
+      results[idx] = { deviceId: device.id, ...result };
     }
   }
 
@@ -78,12 +83,12 @@ export async function runFleet(fleet, opts = {}) {
   return results;
 }
 
-// Optional direct run for quick testing
-if (import.meta.url === `file://${process.argv[1]}`) {
+// Direct run for quick testing
+const isMain = process.argv[1] && import.meta.url.endsWith(process.argv[1].replace(/\\/g, "/"));
+if (isMain) {
   const fleet = [
-    { id: "device-01", accountIds: ["acc123"] },
-    { id: "device-02", accountIds: ["acc456"] },
-    // add more…
+    { id: "emulator-5554", accountIds: ["acc123"] },
+    { id: "127.0.0.1:5555", accountIds: ["acc456"] },
   ];
 
   runFleet(fleet, { concurrency: 5 })

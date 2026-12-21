@@ -8,7 +8,10 @@
 pub mod adb;
 mod controls;
 pub mod emulator;
+pub mod fingerprint;
 pub mod host;
+pub mod hvf;
+pub mod hvf_binding;
 mod ios;
 #[cfg(unix)]
 mod vphone;
@@ -20,9 +23,6 @@ pub mod simulator;
 mod slim;
 mod stats;
 pub mod throwaway;
-pub mod fingerprint;
-pub mod hvf;
-pub mod hvf_binding;
 pub mod samsung;
 
 use std::collections::{BTreeMap, VecDeque};
@@ -1930,10 +1930,8 @@ impl Phones {
                 format!("{serial}: {err}")
             })?;
 
-            eprintln!("FINGERPRINT serial={} emulator={:?}", phone.serial, phone.emulator.is_some());
             if phone.emulator.is_some() {
-                let result = fingerprint::Fingerprint::new(true).apply(&phone.adb, &phone.serial);
-                eprintln!("FINGERPRINT apply result: {:?}", result);
+                let _ = fingerprint::Fingerprint::new(true).apply(&phone.adb, &phone.serial);
             }
 
             if !phone.is_dm2q() {
@@ -1964,6 +1962,7 @@ impl Phones {
             }
             Ok(())
         };
+
         // All at once, so a frozen phone does not hide the others.
         thread::scope(|scope| {
             for serial in &waiting {
