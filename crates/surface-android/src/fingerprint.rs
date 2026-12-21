@@ -26,9 +26,7 @@ impl Fingerprint {
         const CNTFRQ_EL0: u32 = 0xE000;
 
         match reg {
-            MIDR_EL1 if self.target_qualcomm => {
-                Some((0x51u64 << 24) | (0xF << 16) | (0x001 << 4))
-            }
+            MIDR_EL1 if self.target_qualcomm => Some((0x51u64 << 24) | (0xF << 16) | (0x001 << 4)),
             CNTFRQ_EL0 if self.target_qualcomm => Some(19_200_000),
             _ => None,
         }
@@ -53,7 +51,11 @@ impl Fingerprint {
         ];
 
         for (key, value) in props {
-            let _ = adb.shell(serial, &format!("setprop {key} {value}"), Duration::from_secs(5));
+            let _ = adb.shell(
+                serial,
+                &format!("setprop {key} {value}"),
+                Duration::from_secs(5),
+            );
         }
 
         let _ = adb.shell(

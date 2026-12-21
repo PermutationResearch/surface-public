@@ -8,7 +8,11 @@
 pub mod adb;
 mod controls;
 pub mod emulator;
+pub mod fingerprint;
 pub mod host;
+pub mod hvf;
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+pub mod hvf_binding;
 pub mod layers;
 pub mod record;
 pub mod sdk;
@@ -17,9 +21,6 @@ pub mod simulator;
 mod slim;
 mod stats;
 pub mod throwaway;
-pub mod fingerprint;
-pub mod hvf;
-pub mod hvf_binding;
 
 use std::collections::{BTreeMap, VecDeque};
 use std::path::PathBuf;
@@ -1836,7 +1837,11 @@ impl Phones {
                 format!("{serial}: {err}")
             })?;
 
-            eprintln!("FINGERPRINT serial={} emulator={:?}", phone.serial, phone.emulator.is_some());
+            eprintln!(
+                "FINGERPRINT serial={} emulator={:?}",
+                phone.serial,
+                phone.emulator.is_some()
+            );
             if phone.emulator.is_some() {
                 let result = fingerprint::Fingerprint::new(true).apply(&phone.adb, &phone.serial);
                 eprintln!("FINGERPRINT apply result: {:?}", result);

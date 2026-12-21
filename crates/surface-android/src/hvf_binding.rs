@@ -3,7 +3,7 @@
 //! Creates a VM, maps memory, starts a vCPU, and dispatches exits
 //! through `hvf::on_sysreg_exit`.
 
-use std::os::raw::{c_int, c_void};
+use std::ffi::c_void;
 use std::ptr;
 
 use crate::fingerprint::Fingerprint;
@@ -11,6 +11,7 @@ use crate::hvf::{on_sysreg_exit, HvfRegs};
 
 // ---- Hypervisor.framework FFI (Apple Silicon subset) ----
 
+#[allow(non_camel_case_types)] // Match the framework’s public C type.
 pub type hv_return_t = i32;
 pub const HV_SUCCESS: hv_return_t = 0;
 
@@ -37,6 +38,7 @@ pub const HV_MEMORY_READ: u32 = 1;
 pub const HV_MEMORY_WRITE: u32 = 2;
 pub const HV_MEMORY_EXEC: u32 = 4;
 
+#[link(name = "Hypervisor", kind = "framework")]
 extern "C" {
     fn hv_vm_create(config: *const c_void) -> hv_return_t;
     fn hv_vm_destroy() -> hv_return_t;
@@ -58,7 +60,6 @@ pub struct HvfVcpu {
     pub vcpu: hv_vcpu_t,
     exit: *mut hv_vcpu_exit_t,
     mem: *mut u8,
-    mem_size: usize,
 }
 
 impl HvfRegs for HvfVcpu {
@@ -115,12 +116,7 @@ impl HvfVcpu {
             // Start at guest physical 0
             let _ = hv_vcpu_set_reg(vcpu, HV_REG_PC, 0);
 
-            Ok(Self {
-                vcpu,
-                exit,
-                mem,
-                mem_size,
-            })
+            Ok(Self { vcpu, exit, mem })
         }
     }
 
