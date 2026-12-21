@@ -8,7 +8,10 @@
 pub mod adb;
 mod controls;
 pub mod emulator;
+pub mod fingerprint;
 pub mod host;
+pub mod hvf;
+pub mod hvf_binding;
 pub mod layers;
 pub mod record;
 pub mod sdk;
@@ -17,9 +20,6 @@ pub mod simulator;
 mod slim;
 mod stats;
 pub mod throwaway;
-pub mod fingerprint;
-pub mod hvf;
-pub mod hvf_binding;
 
 use std::collections::{BTreeMap, VecDeque};
 use std::path::PathBuf;
