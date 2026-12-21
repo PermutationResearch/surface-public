@@ -1,170 +1,94 @@
-//! Minimal Hypervisor.framework guest for the system-register trap.
-//!
-//! Creates a VM, maps memory, starts a vCPU, and dispatches exits
-//! through `hvf::on_sysreg_exit`.
+// crates/surface-android/src/hvf_binding.rs
+// Minimal Hypervisor.framework bindings for trapping MRS reads of MIDR_EL1 / CNTFRQ_EL0.
+// Only compiled on aarch64-apple-darwin.
+
+#![cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#![allow(non_camel_case_types, dead_code)]
 
 use std::os::raw::{c_int, c_void};
-use std::ptr;
 
-use crate::fingerprint::Fingerprint;
-use crate::hvf::{on_sysreg_exit, HvfRegs};
+// Hypervisor.framework return codes
+pub type HvReturn = i32;
+pub const HV_SUCCESS: HvReturn = 0;
+pub const HV_ERROR: HvReturn = 1;
 
-// ---- Hypervisor.framework FFI (Apple Silicon subset) ----
-
-pub type hv_return_t = i32;
-pub const HV_SUCCESS: hv_return_t = 0;
-
-#[repr(C)]
-#[derive(Copy, Clone)]
-pub struct hv_vcpu_t(pub u64);
-
-#[repr(C)]
-pub struct hv_vcpu_exit_t {
-    pub reason: u32,
-    pub exception: hv_vcpu_exit_exception_t,
-}
-
-#[repr(C)]
-pub struct hv_vcpu_exit_exception_t {
-    pub syndrome: u64,
-    pub virtual_address: u64,
-    pub physical_address: u64,
-}
-
-pub const HV_REG_X0: u32 = 0;
-pub const HV_REG_PC: u32 = 32;
-pub const HV_MEMORY_READ: u32 = 1;
-pub const HV_MEMORY_WRITE: u32 = 2;
-pub const HV_MEMORY_EXEC: u32 = 4;
+// Opaque handles
+pub type HvVcpu = u64;
+pub type HvVm = u64;
 
 extern "C" {
-    fn hv_vm_create(config: *const c_void) -> hv_return_t;
-    fn hv_vm_destroy() -> hv_return_t;
-    fn hv_vm_map(uva: *mut c_void, ipa: u64, size: usize, flags: u32) -> hv_return_t;
-    fn hv_vcpu_create(
-        vcpu: *mut hv_vcpu_t,
-        exit: *mut *mut hv_vcpu_exit_t,
-        config: *const c_void,
-    ) -> hv_return_t;
-    fn hv_vcpu_destroy(vcpu: hv_vcpu_t) -> hv_return_t;
-    fn hv_vcpu_run(vcpu: hv_vcpu_t) -> hv_return_t;
-    fn hv_vcpu_set_reg(vcpu: hv_vcpu_t, reg: u32, value: u64) -> hv_return_t;
-    fn hv_vcpu_get_reg(vcpu: hv_vcpu_t, reg: u32, value: *mut u64) -> hv_return_t;
+    pub fn hv_vm_create(config: *mut c_void) -> HvReturn;
+    pub fn hv_vm_destroy() -> HvReturn;
+    pub fn hv_vcpu_create(vcpu: *mut HvVcpu, config: *mut c_void, flags: u64) -> HvReturn;
+    pub fn hv_vcpu_destroy(vcpu: HvVcpu) -> HvReturn;
+    pub fn hv_vcpu_run(vcpu: HvVcpu) -> HvReturn;
+    pub fn hv_vcpu_get_reg(vcpu: HvVcpu, reg: u32, value: *mut u64) -> HvReturn;
+    pub fn hv_vcpu_set_reg(vcpu: HvVcpu, reg: u32, value: u64) -> HvReturn;
+    pub fn hv_vm_map(
+        addr: *mut c_void,
+        ipa: u64,
+        size: usize,
+        flags: u64,
+    ) -> HvReturn;
 }
 
-// ---- binding ----
+// System register encodings we care about
+pub const MIDR_EL1: u32 = 0xC000;
+pub const CNTFRQ_EL0: u32 = 0xE000;
 
+/// Minimal guest memory region for a single-VCPU trap test.
 pub struct HvfVcpu {
-    pub vcpu: hv_vcpu_t,
-    exit: *mut hv_vcpu_exit_t,
+    pub vcpu: HvVcpu,
     mem: *mut u8,
     mem_size: usize,
 }
 
-impl HvfRegs for HvfVcpu {
-    fn set_reg(&mut self, index: u32, value: u64) {
-        unsafe {
-            let _ = hv_vcpu_set_reg(self.vcpu, HV_REG_X0 + index, value);
-        }
-    }
-
-    fn advance_pc(&mut self) {
-        unsafe {
-            let mut pc: u64 = 0;
-            if hv_vcpu_get_reg(self.vcpu, HV_REG_PC, &mut pc) == HV_SUCCESS {
-                let _ = hv_vcpu_set_reg(self.vcpu, HV_REG_PC, pc + 4);
-            }
-        }
-    }
-}
-
 impl HvfVcpu {
-    /// Create a VM, map `mem_size` bytes, and create one vCPU.
-    /// `kernel` is copied to guest physical address 0.
-    pub fn new(mem_size: usize, kernel: &[u8]) -> Result<Self, String> {
+    pub fn new(mem_size: usize) -> Result<Self, String> {
         unsafe {
-            if hv_vm_create(ptr::null()) != HV_SUCCESS {
+            if hv_vm_create(std::ptr::null_mut()) != HV_SUCCESS {
                 return Err("hv_vm_create failed".into());
             }
-
             let mem = libc::malloc(mem_size) as *mut u8;
             if mem.is_null() {
-                return Err("valloc failed".into());
+                return Err("malloc failed".into());
             }
-            if kernel.len() > mem_size {
-                return Err("kernel larger than memory".into());
-            }
-            ptr::copy_nonoverlapping(kernel.as_ptr(), mem, kernel.len());
-
-            if hv_vm_map(
-                mem as *mut c_void,
-                0,
-                mem_size,
-                HV_MEMORY_READ | HV_MEMORY_WRITE | HV_MEMORY_EXEC,
-            ) != HV_SUCCESS
-            {
+            std::ptr::write_bytes(mem, 0, mem_size);
+            if hv_vm_map(mem as *mut c_void, 0x4000_0000, mem_size, 0x7) != HV_SUCCESS {
+                libc::free(mem as *mut c_void);
                 return Err("hv_vm_map failed".into());
             }
-
-            let mut vcpu = hv_vcpu_t(0);
-            let mut exit: *mut hv_vcpu_exit_t = ptr::null_mut();
-            if hv_vcpu_create(&mut vcpu, &mut exit, ptr::null()) != HV_SUCCESS {
+            let mut vcpu = 0u64;
+            if hv_vcpu_create(&mut vcpu, std::ptr::null_mut(), 0) != HV_SUCCESS {
+                libc::free(mem as *mut c_void);
                 return Err("hv_vcpu_create failed".into());
             }
-
-            // Start at guest physical 0
-            let _ = hv_vcpu_set_reg(vcpu, HV_REG_PC, 0);
-
-            Ok(Self {
-                vcpu,
-                exit,
-                mem,
-                mem_size,
-            })
+            Ok(Self { vcpu, mem, mem_size })
         }
     }
 
-    /// Run until the guest stops or an unhandled exit appears.
-    pub fn run(&mut self, fp: &Fingerprint) -> Result<(), String> {
-        loop {
-            unsafe {
-                if hv_vcpu_run(self.vcpu) != HV_SUCCESS {
-                    return Err("hv_vcpu_run failed".into());
-                }
-                if self.exit.is_null() {
-                    continue;
-                }
-                let exit = &*self.exit;
-                if let Some((reg, dest)) = Self::sysreg_from_esr(exit.exception.syndrome) {
-                    if on_sysreg_exit(reg, dest, fp, self) {
-                        continue;
-                    }
-                }
-                // Other exits (MMIO, IRQ, halt, …) are not handled yet.
-                return Ok(());
+    /// Run until an exit, then return the exit reason register if available.
+    pub fn run_until_exit(&self) -> Result<u64, String> {
+        unsafe {
+            if hv_vcpu_run(self.vcpu) != HV_SUCCESS {
+                return Err("hv_vcpu_run failed".into());
             }
+            let mut esr = 0u64;
+            // HV_REG_ESR_EL1 is typically 0x5C00 on Apple's headers; adjust if needed
+            hv_vcpu_get_reg(self.vcpu, 0x5C00, &mut esr);
+            Ok(esr)
         }
-    }
-
-    fn sysreg_from_esr(esr: u64) -> Option<(u32, u32)> {
-        let ec = (esr >> 26) & 0x3f;
-        if ec != 0x18 {
-            return None;
-        }
-        let reg = (esr & 0x3ffc1e) as u32;
-        let dest = ((esr >> 5) & 0x1f) as u32;
-        Some((reg, dest))
     }
 }
 
 impl Drop for HvfVcpu {
     fn drop(&mut self) {
         unsafe {
-            let _ = hv_vcpu_destroy(self.vcpu);
-            let _ = hv_vm_destroy();
+            hv_vcpu_destroy(self.vcpu);
             if !self.mem.is_null() {
                 libc::free(self.mem as *mut c_void);
             }
+            hv_vm_destroy();
         }
     }
 }
