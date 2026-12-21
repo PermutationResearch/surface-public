@@ -24,12 +24,7 @@ extern "C" {
     pub fn hv_vcpu_run(vcpu: HvVcpu) -> HvReturn;
     pub fn hv_vcpu_get_reg(vcpu: HvVcpu, reg: u32, value: *mut u64) -> HvReturn;
     pub fn hv_vcpu_set_reg(vcpu: HvVcpu, reg: u32, value: u64) -> HvReturn;
-    pub fn hv_vm_map(
-        addr: *mut c_void,
-        ipa: u64,
-        size: usize,
-        flags: u64,
-    ) -> HvReturn;
+    pub fn hv_vm_map(addr: *mut c_void, ipa: u64, size: usize, flags: u64) -> HvReturn;
 }
 
 // System register encodings we care about
@@ -63,7 +58,11 @@ impl HvfVcpu {
                 libc::free(mem as *mut c_void);
                 return Err("hv_vcpu_create failed".into());
             }
-            Ok(Self { vcpu, mem, mem_size })
+            Ok(Self {
+                vcpu,
+                mem,
+                mem_size,
+            })
         }
     }
 
