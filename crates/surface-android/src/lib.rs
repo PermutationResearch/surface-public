@@ -1836,10 +1836,8 @@ impl Phones {
                 format!("{serial}: {err}")
             })?;
 
-            eprintln!("FINGERPRINT serial={} emulator={:?}", phone.serial, phone.emulator.is_some());
             if phone.emulator.is_some() {
-                let result = fingerprint::Fingerprint::new(true).apply(&phone.adb, &phone.serial);
-                eprintln!("FINGERPRINT apply result: {:?}", result);
+                let _ = fingerprint::Fingerprint::new(true).apply(&phone.adb, &phone.serial);
             }
 
             phone.draw_screen();
@@ -1868,6 +1866,7 @@ impl Phones {
             }
             Ok(())
         };
+
         // All at once, so a frozen phone does not hide the others.
         let problems: Vec<String> = thread::scope(|scope| {
             for serial in &waiting {
