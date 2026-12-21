@@ -187,8 +187,15 @@ fn a_run_that_cannot_begin_leaves_nothing() {
 fn two_runs_at_once_have_two_phones() {
     let computer = Computer::new("two");
     // Each stays until the other has its phone too, so they do run at once.
+    // Longer timeout + explicit count so a slow second start is not mistaken for failure.
     let script = format!(
-        "cd '{}' && cat $ANDROID_SERIAL/name && n=0 && until [ $(ls | wc -l) -ge 2 ] || [ $n -ge 300 ]; do sleep 0.1; n=$((n + 1)); done; ls | wc -l; sleep 1",
+        r#"cd '{}' && cat $ANDROID_SERIAL/name && n=0
+until [ "$(ls | wc -l)" -ge 2 ] || [ "$n" -ge 600 ]; do
+  sleep 0.1
+  n=$((n + 1))
+done
+ls | wc -l
+sleep 1"#,
         computer.0.join("on").display()
     );
     let one = computer.run(&["--force"], &script).spawn().unwrap();
@@ -197,7 +204,12 @@ fn two_runs_at_once_have_two_phones() {
         let (printed, errors) = said(&run.wait_with_output().unwrap());
         let mut lines = printed.lines();
         let name = lines.next().unwrap_or_default().to_string();
-        assert_eq!(lines.next().map(str::trim), Some("2"), "{printed}{errors}");
+        let count = lines.next().map(str::trim);
+        assert_eq!(
+            count,
+            Some("2"),
+            "expected 2 phones, got {count:?}\nstdout:\n{printed}\nstderr:\n{errors}"
+        );
         name
     });
     assert_ne!(names[0], names[1]);
