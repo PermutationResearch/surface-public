@@ -1,25 +1,52 @@
+```javascript
 // device-agent.mjs
-// Runs on (or next to) each device. Collects metadata and posts it to the existing endpoint.
+// Collects real device metadata (via adb when a serial is present) and posts it.
 
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 
 const execFileAsync = promisify(execFile);
 
+async function adbProp(serial, prop) {
+  try {
+    const { stdout } = await execFileAsync("adb", [
+      "-s", serial, "shell", "getprop", prop,
+    ]);
+    return stdout.trim() || null;
+  } catch {
+    return null;
+  }
+}
+
 async function collectContext(deviceId) {
-  // Replace these stubs with whatever your fleet actually exposes
-  // (ADB props, cloud-device API, local proxy sidecar, etc.)
+  const isEmulator = deviceId.startsWith("emulator-");
+
+  const [model, brand, device, androidVersion, hardware, qemu] = await Promise.all([
+    adbProp(deviceId, "ro.product.model"),
+    adbProp(deviceId, "ro.product.brand"),
+    adbProp(deviceId, "ro.product.device"),
+    adbProp(deviceId, "ro.build.version.release"),
+    adbProp(deviceId, "ro.hardware"),
+    adbProp(deviceId, "ro.kernel.qemu"),
+  ]);
+
   const ip = process.env.DEVICE_IP || "127.0.0.1";
-  const fingerprint = process.env.DEVICE_FP || `fp_${deviceId}`;
-  const tls_ja3 = process.env.TLS_JA3 || null;
-  const user_agent = process.env.USER_AGENT || null;
+  const fingerprint =
+    process.env.DEVICE_FP ||
+    [brand, device, model, androidVersion].filter(Boolean).join("/") ||
+    `fp_${deviceId}`;
 
   return {
     ip,
     fingerprint,
-    tls_ja3,
-    user_agent,
-    // add is_proxy, ip_risk_score, action_count_1h, etc. when available
+    model,
+    brand,
+    device,
+    android_version: androidVersion,
+    hardware,
+    is_emulator: isEmulator || qemu === "1",
+    tls_ja3: process.env.TLS_JA3 || null,
+    user_agent: process.env.USER_AGENT || null,
   };
 }
 
@@ -33,5 +60,6 @@ export async function report(deviceId, accountIds, extra = {}) {
     body: JSON.stringify(body),
   });
   if (!res.ok) throw new Error(await res.text());
-  return res.json(); // { status, score, results, adjustments? }
+  return res.json();
 }
+```
