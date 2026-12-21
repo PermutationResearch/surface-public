@@ -104,7 +104,8 @@ impl HvfVcpu {
                 if ec == 0x18 {
                     let reg = (esr & 0x1fffe0) as u32; // ISS sysreg field, rough mask
                     let rt = (esr & 0x1f) as u32; // destination register
-                    if on_sysreg_exit(reg, rt, &self.fp, self) {
+                    let fp = self.fp.clone(); // clone so the mutable borrow of self is free
+                    if on_sysreg_exit(reg, rt, &fp, self) {
                         continue; // handled, run again
                     }
                 }
