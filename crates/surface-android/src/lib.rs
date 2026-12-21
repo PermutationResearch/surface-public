@@ -9,6 +9,9 @@ pub mod adb;
 mod controls;
 pub mod emulator;
 pub mod host;
+mod ios;
+#[cfg(unix)]
+mod vphone;
 pub mod layers;
 pub mod record;
 pub mod sdk;
@@ -20,6 +23,7 @@ pub mod throwaway;
 pub mod fingerprint;
 pub mod hvf;
 pub mod hvf_binding;
+pub mod samsung;
 
 use std::collections::{BTreeMap, VecDeque};
 use std::path::PathBuf;
@@ -158,8 +162,8 @@ pub struct Phone {
     hands: Mutex<Shell>,
     eyes: Mutex<Shell>,
     reader: Mutex<Reader>,
-    /// An iOS Simulator rather than an Android phone: see `simulator`.
-    sim: Option<simulator::Simulator>,
+    /// iOS uses the same claims, notes and action log as Android.
+    sim: Option<Box<dyn ios::IosDevice>>,
 }
 
 fn late(limit: Duration) -> String {
@@ -217,7 +221,12 @@ impl Phone {
         let output = store.map(|dir| dir.join(format!("{key}.start.log")));
         Ok(Self {
             serial: serial.into(),
-            emulator: Emulator::find(adb, serial, &text(1), output),
+            // A stock dm2q has an emulator serial but no SDK console or AVD.
+            emulator: if text(1).is_empty() && text(2) == samsung::MODEL {
+                None
+            } else {
+                Emulator::find(adb, serial, &text(1), output)
+            },
             power: Mutex::default(),
             adb: adb.clone(),
             info: Info {
@@ -242,21 +251,23 @@ impl Phone {
         })
     }
 
-    fn simulator(
+    fn ios(
         adb: &Adb,
-        sim: simulator::Simulator,
+        serial: String,
+        name: String,
+        sim: Box<dyn ios::IosDevice>,
         store: Option<&PathBuf>,
     ) -> Result<Self, String> {
         let (width, height, scale) = sim.size()?;
-        let notes = Notes::open(store.map(|dir| dir.join(format!("ios-{}.json", sim.udid))))?;
+        let notes = Notes::open(store.map(|dir| dir.join(format!("ios-{serial}.json"))))?;
         Ok(Self {
-            serial: sim.udid.clone(),
+            serial,
             emulator: None,
             power: Mutex::default(),
             adb: adb.clone(),
             info: Info {
-                name: sim.name.clone(),
-                model: "iOS Simulator".into(),
+                name,
+                model: sim.model().into(),
                 android: String::new(),
                 width,
                 height,
@@ -329,6 +340,12 @@ impl Phone {
         }
     }
 
+    fn is_dm2q(&self) -> bool {
+        self.info.model == samsung::MODEL
+            && self.serial.starts_with("emulator-")
+            && self.emulator.is_none()
+    }
+
     /// See which app is in front. True while the phone is still switching to it.
     fn see_app(&self) -> bool {
         if let Some(sim) = &self.sim {
@@ -345,7 +362,10 @@ impl Phone {
             return false;
         }
         let ask = "head -3 /proc/meminfo; cat /proc/loadavg; dumpsys window displays | grep -E 'mCurrentFocus|mFocusedApp'";
-        let seen = self.quick(&self.eyes, ask, PROBE, true);
+        // dm2q parks its CPUs during slow external disk I/O. Give the
+        // foreground query the same allowance as other ADB commands.
+        let limit = if self.is_dm2q() { QUICK } else { PROBE };
+        let seen = self.quick(&self.eyes, ask, limit, true);
         let Ok(out) = seen else {
             lock(&self.state).miss();
             return false;
@@ -669,7 +689,7 @@ impl Phone {
             "emulated": self.emulator.is_some(), "claimed_by": state.claimed_by(),
             "id": self.serial, "name": self.info.name, "model": self.info.model, "android": self.info.android,
             "platform": if self.sim.is_some() { "ios" } else { "android" },
-            "ios": self.sim.as_ref().map(|sim| sim.ios.clone()),
+            "ios": self.sim.as_ref().map(|sim| sim.version()),
             "width": self.info.width, "height": self.info.height, "density": self.info.density,
             "app": state.app, "agent": activity.agent, "actor": activity.actor,
             "doing": activity.doing, "failed": activity.failed, "busy": state.busy, "answering": power == "on" && state.silent.is_none(),
@@ -704,9 +724,7 @@ impl Phone {
     pub fn video(&self) -> Result<Child, String> {
         self.check_ready()?;
         if self.sim.is_some() {
-            return Err(
-                "Surface has no live video of an iOS Simulator yet, use the screenshot".into(),
-            );
+            return Err("Use screenshot.png for iOS devices".into());
         }
         let scale = (720.0 / self.info.width.min(self.info.height)).min(1.0);
         let even = |value: f32| (value * scale / 8.0).round() as u32 * 8;
@@ -723,7 +741,7 @@ impl Phone {
         let began = Instant::now();
         if let Some(sim) = &self.sim {
             loop {
-                let layers = Layers::parse(&sim.tree()?)?;
+                let layers = sim.layers()?;
                 // An app shows an empty window before what is in it.
                 if !layers.is_empty() || began.elapsed() >= EMPTY_LIMIT {
                     lock(&self.stats).read(began.elapsed());
@@ -972,7 +990,7 @@ impl Phone {
     fn control(&self, action: &str, step: controls::Step) -> Result<String, String> {
         if self.sim.is_some() {
             return Err(format!(
-                "{action} is for Android phones, not an iOS Simulator"
+                "{action} requires an Android phone"
             ));
         }
         self.say(step.doing);
@@ -1127,9 +1145,15 @@ impl Phone {
             } else {
                 largest_scroll(&layers)
             };
-            let layer = found.ok_or("nothing here scrolls")?;
-            let (x, y) = layer.center();
-            (x, y, layer.h * 0.7)
+            if let Some(layer) = found {
+                let (x, y) = layer.center();
+                (x, y, layer.h * 0.7)
+            } else if self.sim.is_some() && !query.is_set() {
+                // The flat iOS accessibility tree can omit the scroll container.
+                (self.info.width * 0.5, self.info.height * 0.5, self.info.height * 0.5)
+            } else {
+                return Err("nothing here scrolls".into());
+            }
         };
         let move_by = dy.clamp(-room, room) * 0.5;
         let keep = |y: f32| y.clamp(1.0, self.info.height.max(self.info.width) - 1.0);
@@ -1139,7 +1163,7 @@ impl Phone {
 
     fn android_only(&self) -> Result<(), String> {
         match self.sim {
-            Some(_) => Err("this is for Android phones, not an iOS Simulator".into()),
+            Some(_) => Err("this requires an Android phone".into()),
             None => Ok(()),
         }
     }
@@ -1162,7 +1186,7 @@ impl Phone {
                 "HOME" => sim.home()?,
                 "ENTER" => sim.type_text("\n")?,
                 "DEL" => sim.delete(1)?,
-                _ => return Err("an iOS Simulator has no such key".into()),
+                _ => return Err("this key is unavailable on iOS".into()),
             }
             return Ok("pressed".into());
         }
@@ -1341,6 +1365,7 @@ fn app_name(package: &str) -> String {
 
 /// All phones `adb` can see.
 pub struct Phones {
+    samsung: bool,
     adb: Adb,
     store: Option<PathBuf>,
     list: Mutex<BTreeMap<String, Arc<Phone>>>,
@@ -1358,6 +1383,9 @@ pub struct Phones {
     memory: MemoryLeft,
     /// The iOS Simulators to use, from `SURFACE_IOS_SIMULATORS`: see `simulator`.
     simulators: String,
+    ios_setup: Arc<Mutex<Value>>,
+    #[cfg(unix)]
+    vm_socket: Option<PathBuf>,
 }
 
 type MemoryLeft = Box<dyn Fn(&Sdk) -> Option<Memory> + Send + Sync>;
@@ -1396,6 +1424,7 @@ impl Phones {
     /// `store` is the folder where notes are kept.
     pub fn new(adb: Adb, store: Option<PathBuf>) -> Self {
         Self {
+            samsung: false,
             adb,
             store,
             list: Mutex::new(BTreeMap::new()),
@@ -1406,8 +1435,30 @@ impl Phones {
             waiting: Mutex::default(),
             tried: Mutex::new(None),
             memory: Box::new(Sdk::memory),
+            ios_setup: ios::setup_progress(),
             simulators: std::env::var("SURFACE_IOS_SIMULATORS").unwrap_or_default(),
+            #[cfg(unix)]
+            vm_socket: std::env::var_os("SURFACE_IOS_VM_SOCKET")
+                .filter(|s| !s.is_empty())
+                .map(PathBuf::from),
         }
+    }
+
+    /// Only the local CLI and server opt in to the registered macOS job.
+    pub fn with_samsung(mut self) -> Self {
+        self.samsung = samsung::enabled(self.adb.program());
+        self
+    }
+
+    pub fn is_samsung(&self, name: &str) -> bool {
+        self.samsung && name == samsung::MODEL
+    }
+
+    pub fn start_samsung(&self) -> Result<(), String> {
+        if self.samsung {
+            samsung::start()?;
+        }
+        Ok(())
     }
 
     fn output(&self, name: &str) -> Option<PathBuf> {
@@ -1417,6 +1468,27 @@ impl Phones {
 
     /// The phones made on this computer, and the memory left for another.
     pub fn computer(&self) -> Result<Value, String> {
+        let mut computer = match self.sdk_computer() {
+            Ok(value) => value,
+            Err(reason) if self.samsung => json!({"phones": [], "sdk_problem": reason}),
+            Err(reason) => return Err(reason),
+        };
+        if self.samsung {
+            let state = if self.named(samsung::MODEL).is_some() {
+                "on"
+            } else if samsung::running() {
+                "starting"
+            } else {
+                "off"
+            };
+            let phones = computer["phones"].as_array_mut().unwrap();
+            phones.retain(|p| p["name"] != samsung::MODEL);
+            phones.insert(0, json!({"name": samsung::MODEL, "state": state, "lite": false}));
+        }
+        Ok(computer)
+    }
+
+    fn sdk_computer(&self) -> Result<Value, String> {
         let sdk = Sdk::find(self.adb.program())?;
         let is_lite = sdk.is_lite();
         let running: Vec<String> = lock(&self.list)
@@ -1468,6 +1540,13 @@ impl Phones {
     pub fn start(&self, value: &Value) -> Result<Start, String> {
         let name = word(value, "name");
         let is = |field: &str| value.get(field).and_then(Value::as_bool) == Some(true);
+        if self.is_samsung(name) {
+            if is("once") {
+                return Err("The saved Samsung phone cannot be used as a throwaway".into());
+            }
+            self.start_samsung()?;
+            return Ok(Start::Now);
+        }
         // One that was just closed must not count as on.
         self.look();
         let running = lock(&self.list).values().any(|phone| {
@@ -1792,7 +1871,7 @@ impl Phones {
         let within = |at: &Mutex<Option<Instant>>, seconds| {
             lock(at).is_some_and(|at| at.elapsed() < Duration::from_secs(seconds))
         };
-        let idle = lock(&self.list).is_empty() || within(&self.looked, 5);
+        let idle = (!self.samsung && lock(&self.list).is_empty()) || within(&self.looked, 5);
         if !within(&self.asked, 10) && idle {
             return Duration::from_millis(200);
         }
@@ -1802,14 +1881,29 @@ impl Phones {
 
     pub fn look(&self) {
         *lock(&self.looked) = Some(Instant::now());
+        let mut problems = if self.adb.program() == "off" {
+            Vec::new()
+        } else {
+            self.look_android()
+        };
+        #[cfg(unix)]
+        if let Some(socket) = &self.vm_socket {
+            if let Err(reason) = self.look_vm(socket) {
+                problems.push(reason);
+            }
+        }
+        problems.extend(self.look_simulators());
+        *lock(&self.problem) = problems.join(". ");
+    }
+
+    fn look_android(&self) -> Vec<String> {
         let (serials, waiting) = match self.adb.serials() {
             Ok(found) => found,
             Err(err) => {
-                *lock(&self.problem) = err;
-                for phone in lock(&self.list).values() {
+                for phone in lock(&self.list).values().filter(|p| p.sim.is_none()) {
                     lock(&phone.state).miss();
                 }
-                return;
+                return vec![err];
             }
         };
         let known: Vec<Arc<Phone>> = lock(&self.list).values().cloned().collect();
@@ -1842,7 +1936,9 @@ impl Phones {
                 eprintln!("FINGERPRINT apply result: {:?}", result);
             }
 
-            phone.draw_screen();
+            if !phone.is_dm2q() {
+                phone.draw_screen();
+            }
             phone.see_app();
             let _ = phone.slim_status();
             let start = phone
@@ -1869,7 +1965,7 @@ impl Phones {
             Ok(())
         };
         // All at once, so a frozen phone does not hide the others.
-        let problems: Vec<String> = thread::scope(|scope| {
+        thread::scope(|scope| {
             for serial in &waiting {
                 scope.spawn(|| self.check_start(serial, false));
             }
@@ -1881,10 +1977,40 @@ impl Phones {
                 .into_iter()
                 .filter_map(|visit| visit.join().ok()?.err())
                 .collect()
-        });
-        let mut problems = problems;
-        problems.extend(self.look_simulators());
-        *lock(&self.problem) = problems.join(". ");
+        })
+    }
+
+    #[cfg(unix)]
+    fn look_vm(&self, socket: &std::path::Path) -> Result<(), String> {
+        let name = socket
+            .parent()
+            .and_then(|p| p.file_name())
+            .and_then(|s| s.to_str())
+            .filter(|s| {
+                !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || b"_-.".contains(&b))
+            })
+            .ok_or("Use an iPhone machine folder with letters, numbers, dots, _ or -")?;
+        let id = format!("ios-vm-{name}");
+        if !socket.exists() {
+            lock(&self.list).remove(&id);
+            return Err(format!("Waiting for the {name} iPhone VM to start"));
+        }
+        let known = lock(&self.list).get(&id).cloned();
+        if let Some(phone) = known {
+            phone.see_app();
+            return Ok(());
+        }
+        let vm = vphone::VPhone::connect(socket)?;
+        let phone = Phone::ios(
+            &self.adb,
+            id.clone(),
+            name.into(),
+            Box::new(vm),
+            self.store.as_ref(),
+        )?;
+        phone.see_app();
+        lock(&self.list).insert(id, Arc::new(phone));
+        Ok(())
     }
 
     /// Add the simulators named in `SURFACE_IOS_SIMULATORS` that run, and drop
@@ -1896,7 +2022,7 @@ impl Phones {
         let booted = simulator::booted(&self.simulators);
         let known: Vec<Arc<Phone>> = lock(&self.list)
             .values()
-            .filter(|phone| phone.sim.is_some())
+            .filter(|phone| phone.sim.is_some() && !phone.serial.starts_with("ios-vm-"))
             .cloned()
             .collect();
         for phone in &known {
@@ -1910,9 +2036,11 @@ impl Phones {
                 phone.see_app();
                 continue;
             }
-            match Phone::simulator(
+            match Phone::ios(
                 &self.adb,
-                simulator::Simulator::new(udid.clone(), name, ios),
+                udid.clone(),
+                name.clone(),
+                Box::new(simulator::Simulator::new(udid.clone(), name, ios)),
                 self.store.as_ref(),
             ) {
                 Ok(phone) => {
@@ -1928,7 +2056,12 @@ impl Phones {
     pub fn summary(&self) -> Value {
         *lock(&self.asked) = Some(Instant::now());
         let phones: Vec<Arc<Phone>> = lock(&self.list).values().cloned().collect();
-        json!({"devices": phones.iter().map(|phone| phone.summary()).collect::<Vec<_>>(), "problem": lock(&self.problem).clone()})
+        json!({
+            "devices": phones.iter().map(|phone| phone.summary()).collect::<Vec<_>>(),
+            "problem": lock(&self.problem).clone(),
+            "android_enabled": self.adb.program() != "off",
+            "ios_setup": lock(&self.ios_setup).clone(),
+        })
     }
 
     /// The same numbers for a monitoring program, in Prometheus's text form.
@@ -2099,6 +2232,26 @@ printf '%s\n' "$0" /bin/sh 4 sh "$0/emulator" "$0" -no-window > avd/emu-launch-p
         let dir = std::env::temp_dir().join(format!("surface-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         dir
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn saved_samsung_answers_after_a_slow_window_query() {
+        let dir = pretend_dir("samsung");
+        let phones = pretend(&dir);
+        let adb = dir.join("adb");
+        let script = fs::read_to_string(&adb)
+            .unwrap()
+            .replace(r"Pixel_A\nSdk\n14", r"\nSM-S916B\n13")
+            .replace(r#""dumpsys window"*) echo"#, r#""dumpsys window"*) sleep 5; echo"#);
+        fs::write(adb, script).unwrap();
+        phones.look();
+        let summary = phones.named("SM-S916B").unwrap().summary();
+        assert_eq!(summary["emulated"], false, "no Android SDK console");
+        assert_eq!(summary["answering"], true, "{summary}");
+        assert_eq!(summary["app"], "org.chat");
+        drop(phones);
+        fs::remove_dir_all(dir).unwrap();
     }
 
     /// Look until the phone is in this state, without waiting for a real crash.

@@ -1,0 +1,114 @@
+{
+  "evaluator": {
+    "name": "Expression Evaluator",
+    "file": "dudeofx.eval_102.apk",
+    "sha256": "f6bb213002a5fa0d917fa4058f7ea9086399ac0ac2f5d91b2488294e7fbc8d73",
+    "source": "https://sourceforge.net/p/mathexpressionevaluator/code",
+    "license": "PublicDomain",
+    "url": "https://ftp.gwdg.de/pub/android/fdroid/repo/dudeofx.eval_102.apk"
+  },
+  "pixels": {
+    "name": "Bad Pixel Detector",
+    "file": "tk.al54.dev.badpixels_4.apk",
+    "sha256": "43842c079c9f8cde375dc4a25ad62f7cd39237b4dcbf5ddbbb45738a620dd82f",
+    "source": "https://github.com/SibDev/BadPixels",
+    "license": "GPL-3.0-only",
+    "url": "https://ftp.gwdg.de/pub/android/fdroid/repo/tk.al54.dev.badpixels_4.apk"
+  },
+  "red": {
+    "name": "Red Screen",
+    "file": "org.vi_server.red_screen_3.apk",
+    "sha256": "70e9b8490e5303210b93c7505e05f6b04724f20a426f5ac20c5d677b9147d085",
+    "source": "https://github.com/vi/redscreen.apk",
+    "license": "MIT",
+    "url": "https://f-droid.org/repo/org.vi_server.red_screen_3.apk"
+  },
+  "motion": {
+    "name": "Motion Test",
+    "file": "MotionTest-1.2.ipa",
+    "sha256": "3e9a8367ea4dbcf3eb3ee14488c7f921a6c5d3d36c0ab0a63fed2a72819c35a3",
+    "source": "https://github.com/xiongnemo/ios-motion-test",
+    "license": "MIT",
+    "url": "https://github.com/xiongnemo/ios-motion-test/releases/download/v1.2/MotionTest-1.2.ipa"
+  },
+  "system": {
+    "name": "System Check",
+    "file": "SystemCheck-1.5.ipa",
+    "sha256": "5ebc522be837207864627b841cfb33f6c262ec62d7fbdd45e1c19189663ff41c",
+    "source": "https://github.com/xiongnemo/ios-system-check",
+    "license": "MIT",
+    "url": "https://github.com/xiongnemo/ios-system-check/releases/download/v1.5/SystemCheck-1.5.ipa"
+  },
+  "counter": {
+    "name": "Click Counter",
+    "file": "Click-Counter-1.0.0.apk",
+    "sha256": "579e145e531d3bd7a829439a2ddb93402aff5aa6b46334a5ff0a9e446e52ee6e",
+    "source": "https://github.com/Renamekk/Click-Counter",
+    "license": "MIT",
+    "url": "https://github.com/Renamekk/Click-Counter/releases/download/v1.0.0/Click-Counter-1.0.0.apk"
+  },
+  "dice": {
+    "name": "DadosD",
+    "file": "com.tmendes.dadosd_4.apk",
+    "sha256": "fc5b2785dabae3b824bf309764d99441ea2365db00b664eed25d7eb9b51ad2f7",
+    "source": "https://gitlab.com/tmendes/DadosD",
+    "license": "GPL-3.0-only",
+    "url": "https://ftp.gwdg.de/pub/android/fdroid/repo/com.tmendes.dadosd_4.apk"
+  },
+  "signboard": {
+    "name": "Signboard",
+    "file": "com.veszelovszki.signboard_7.apk",
+    "sha256": "53e15288f9382ec0f6df7d1bc2c23e4234d038f4e9bc0ddb2f08551a503b7976",
+    "source": "https://github.com/vdavid/signboard",
+    "license": "MIT",
+    "url": "https://ftp.gwdg.de/pub/android/fdroid/repo/com.veszelovszki.signboard_7.apk"
+  },
+  "breathing": {
+    "name": "Box Breathing",
+    "file": "dev.cosmoslab.boxbreathing_10.apk",
+    "sha256": "e53f38c46e890ee877cb038d6afff16b3f8f99ada17d50042b8f3285a87bf50b",
+    "source": "https://github.com/cosmoslab58/box-breathing",
+    "license": "MIT",
+    "url": "https://ftp.gwdg.de/pub/android/fdroid/repo/dev.cosmoslab.boxbreathing_10.apk"
+  },
+  "heading": {
+    "name": "Heading Calculator",
+    "file": "org.debian.eugen.headingcalculator_4.apk",
+    "sha256": "dbcfc1903051b66e7f6d3bd65a49d79527d2c143dfd870e9384bb2c9c1b8b383",
+    "source": "https://github.com/eugmes/headingcalculator",
+    "license": "GPL-3.0-only",
+    "url": "https://ftp.gwdg.de/pub/android/fdroid/repo/org.debian.eugen.headingcalculator_4.apk"
+  },
+  "gpu": {
+    "name": "GPU Check",
+    "file": "GPUCheck-1.0.ipa",
+    "sha256": "362e1c52784c6cc5df4a45c71f36dd52a258d3730b4b3b70e219f7164df47c9c",
+    "source": "https://github.com/xiongnemo/ios-gpu-check",
+    "license": "MIT",
+    "url": "https://github.com/xiongnemo/ios-gpu-check/releases/download/v1.0/GPUCheck-1.0.ipa"
+  },
+  "sensor": {
+    "name": "Sensor Check",
+    "file": "SensorCheck-1.1.ipa",
+    "sha256": "6c698e36d1ee3a9180d855c9e80f5094b431f1011c9a32b51e85a4d55101e4b3",
+    "source": "https://github.com/xiongnemo/ios-sensor-check",
+    "license": "MIT",
+    "url": "https://github.com/xiongnemo/ios-sensor-check/releases/download/v1.1/SensorCheck-1.1.ipa"
+  },
+  "terminal": {
+    "name": "Term",
+    "file": "Term.ipa",
+    "sha256": "3d570a3bcb975035abefbfb3d3a64f652d99926c3b8bd49451323d08e88f880d",
+    "source": "https://github.com/xiongnemo/ios-terminal",
+    "license": "MIT",
+    "url": "https://github.com/xiongnemo/ios-terminal/releases/download/v0.1/Term.ipa"
+  },
+  "cpu": {
+    "name": "CPU Cores",
+    "file": "CpuCores-0.3.ipa",
+    "sha256": "3597e0d5498e940348e2b5fcfbe68e051e1dd540d28bbc95ea17ff9547a369f3",
+    "source": "https://github.com/Lampadina17/CpuCores",
+    "license": "NOASSERTION",
+    "url": "https://github.com/Lampadina17/CpuCores/releases/download/0.3/CpuCores-0.3.ipa"
+  }
+}

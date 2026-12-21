@@ -9,6 +9,7 @@ const host = "127.0.0.1:" + port;
 const files = new Map([
   ["/", "index.html"],
   ["/app.mjs", "app.mjs"],
+  ["/performance.mjs", "performance.mjs"],
   ["/art.mjs","art.mjs"],
   ["/board.mjs","board.mjs"],
   ["/frames.mjs", "frames.mjs"],

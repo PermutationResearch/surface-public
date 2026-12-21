@@ -2,7 +2,7 @@
 // two things: "tasks" gives and follows work, "approve" also answers for the
 // owner. A program that only gives work cannot agree to its own steps.
 import { createServer } from "node:http";
-import { Refused } from "./store.mjs";
+import { checkAccount, Refused } from "./store.mjs";
 
 const MOST = 64 * 1024;
 const STATUSES = ["queued", "running", "waiting", "needs_person", "paused", "done", "failed", "cancelled"];
@@ -42,10 +42,11 @@ function whole(value, name, low, high) {
 }
 
 export function checkTask(body) {
-  only(body, ["id", "goal", "phone", "max_steps", "max_minutes"]);
+  only(body, ["id", "goal", "phone", "account", "max_steps", "max_minutes"]);
   return {
     goal: text(body.goal, "goal", 4000),
     ref: body.id === undefined ? null : text(body.id, "id", 100),
+    account: body.account === undefined ? null : checkAccount(body.account),
     phone: body.phone === undefined ? null : text(body.phone, "phone", 64),
     max_steps: whole(body.max_steps ?? 200, "max_steps", 1, 5000),
     max_ms: whole(body.max_minutes ?? 60, "max_minutes", 1, 1440) * 60_000,
@@ -58,6 +59,7 @@ function showTask(store, task) {
   const asked = task.status === "waiting" ? store.proposal(task.id) : null;
   return {
     task: task.id, id: task.ref, goal: task.goal, status: task.status, reason: task.reason, result: task.result,
+    ...(task.account && { account: task.account }),
     phone: task.serial ?? task.phone, steps: task.steps, max_steps: task.max_steps,
     minutes: Math.round(task.spent_ms / 6000) / 10, max_minutes: task.max_ms / 60_000,
     tokens: { input: task.input_tokens, output: task.output_tokens },
@@ -91,8 +93,10 @@ export function makeServer({ store, runner, surface, log = console.error }) {
     if (at("GET", "v1", "phones")) {
       const on = new Map((await surface.phones()).map((phone) => [phone.id, phone]));
       const held = store.held();
+      const bindings = new Map(store.bindings(customer).map(({ serial, account }) => [serial, account]));
       return {
         phones: store.phonesOf(customer).map((id) => ({
+          ...(bindings.has(id) && { account: bindings.get(id) }),
           id, name: on.get(id)?.name ?? null, model: on.get(id)?.model ?? null, android: on.get(id)?.android ?? null,
           on: on.get(id)?.answering === true, busy: held.has(id),
         })),

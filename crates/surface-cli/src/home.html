@@ -71,6 +71,7 @@
   #stage.pan { cursor: grabbing; }
   #world { position: absolute; left: 0; top: 0; transform-origin: 0 0; }
   .phone { position: absolute; --round: 14px; }
+  .phone.ios { --round: 0px; }
   .phone.sim .screen { background: #fff; }
   .phone.sim .screen p { color: var(--soft); }
   .far .phone .cap, .far .cursor span { display: none; }
@@ -122,7 +123,16 @@
   #connect h2 { font-size: 18px; font-weight: 600; }
   #connect input { border: 1px solid var(--line); border-radius: 8px; padding: 9px 11px; background: #fff; }
   #empty { position: absolute; inset: 0; display: grid; place-content: center; padding: 24px; }
-  #empty div { max-width: 400px; display: grid; gap: 10px; }
+  #empty > div, #empty-phone { max-width: 400px; display: grid; gap: 10px; }
+  #setup { width: min(380px, calc(100vw - 56px)); max-width: 100%; font-variant-numeric: tabular-nums; }
+  #setup .measure { display: flex; align-items: baseline; justify-content: space-between; gap: 5px 12px; flex-wrap: wrap; }
+  #setup-percent { font-size: 24px; font-weight: 600; color: var(--accent); letter-spacing: -0.6px; }
+  #setup progress { appearance: none; display: block; width: 100%; height: 7px; margin: 10px 0 12px; border: 0; border-radius: 5px; overflow: hidden; background: #dce1ea; }
+  #setup progress::-webkit-progress-bar { background: #dce1ea; }
+  #setup progress::-webkit-progress-value { background: var(--accent); border-radius: 5px; }
+  #setup progress::-moz-progress-bar { background: var(--accent); }
+  #setup-eta { font-weight: 600; }
+  #setup-note { margin-top: 14px; font-size: 12px; line-height: 1.5; }
   #empty h2 { font-size: 18px; font-weight: 600; }
   code { font: 12px/1.5 ui-monospace, Consolas, monospace; background: #ebecef; padding: 2px 5px; border-radius: 4px; overflow-wrap: anywhere; }
   #toast { position: absolute; left: 50%; top: 14px; transform: translateX(-50%); max-width: 80%; background: var(--ink); color: #fff; padding: 8px 13px; border-radius: 8px; }
@@ -199,6 +209,12 @@
   <div id="empty" hidden><div>
     <h2 id="empty-title"></h2>
     <p class="soft" id="empty-text"></p>
+    <section id="setup" hidden aria-labelledby="empty-title">
+      <div class="measure"><span id="setup-percent"></span><span id="setup-bytes" class="soft"></span></div>
+      <progress id="setup-progress" aria-label="Firmware extraction"></progress>
+      <div class="measure"><span id="setup-eta"></span><span id="setup-speed" class="soft"></span></div>
+      <p id="setup-note" class="soft"></p>
+    </section>
     <div id="empty-phone"><button class="button main" id="empty-start" type="button">Start a phone</button></div>
   </div></div>
   <div id="connect" hidden><form>
@@ -221,6 +237,7 @@
     <button class="icon" id="out" type="button" aria-label="Zoom out"><svg viewBox="0 0 18 18"><path d="M4 9h10"/></svg></button>
     <span id="percent"></span>
     <button class="icon" id="in" type="button" aria-label="Zoom in"><svg viewBox="0 0 18 18"><path d="M4 9h10M9 4v10"/></svg></button>
+    <button class="text" id="native" type="button" title="One iPhone pixel per display pixel" hidden>1:1</button>
     <button class="text" id="fit" type="button">Fit</button>
   </div>
   <div id="toast" role="status" hidden></div>
@@ -292,6 +309,9 @@ const initials = (name) => (name.match(/[\p{L}\p{N}]+/gu) ?? ["?"]).slice(0, 2).
 const COMMON = new Set(["com", "org", "net", "io", "android", "google", "apps"]);
 function appName(id) {
   if (!id) return "";
+  if (id === "com.apple.Preferences") return "Settings";
+  if (id === "com.apple.springboard") return "Home screen";
+  if (id.startsWith("com.apple.")) return id.slice(10);
   if (/launcher/i.test(id)) return "Home screen";
   if (/permissioncontroller/i.test(id)) return "Permission pop-up";
   const name = id.split(".").find((part) => !COMMON.has(part)) ?? id;
@@ -305,11 +325,17 @@ function toast(text) {
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => ($("toast").hidden = true), 4000);
 }
-let token = sessionStorage.getItem("surface-token") || "";
+const dashboardKey = "__SURFACE_DASHBOARD_KEY__";
+let token = dashboardKey || sessionStorage.getItem("surface-token") || "";
 async function ask(path, { headers, ...options } = {}) {
   const used = token;
   const reply = await fetch("/v1" + path, { ...options, headers: { ...headers, Authorization: "Bearer " + used } });
   if (reply.status === 401 && used === token) {
+    if (dashboardKey) {
+      // The local server was restarted. Get the new key from a fresh navigation.
+      location.reload();
+      return reply;
+    }
     if (token) $("refused").textContent = "That token was not accepted.";
     token = "";
     sessionStorage.removeItem("surface-token");
@@ -340,6 +366,7 @@ const phones = new Map(); // id -> { data, el, live, ... }
 let chosen = null; // its id
 let apps = []; // what a simulator can open
 let show = location.pathname === "/canvas" ? "sims" : "home";
+const isIOS = (d) => d?.platform === "ios";
 const isSim = (d) => d.kind === "sim";
 const isShown = (d) => show === "home" || (show === "sims") === isSim(d);
 const at = (d) => (isSim(d) ? "/sessions/" : "/devices/") + d.id;
@@ -367,8 +394,10 @@ const status = (d) => (!d.answering ? "dot warn" : isLive(d) ? (d.failed && !d.b
 // Shows a phone's H.264 stream. Where the browser cannot decode it, shows
 // screenshots instead.
 class Live {
-  constructor(id, canvas, message) {
+  constructor(device, canvas, message) {
+    const id = device.id;
     Object.assign(this, { id, canvas, message, stopped: false, abort: null, shown: false });
+    if (isIOS(device)) { this.iosFrames(); return; }
     this.still().catch((error) => (message.textContent = error.message));
     this.run();
   }
@@ -400,7 +429,22 @@ class Live {
     const reply = await ask(`/devices/${this.id}/screenshot.png`);
     if (!reply.ok) throw new Error((await reply.json()).detail);
     const bitmap = await createImageBitmap(await reply.blob());
-    if (!this.moving) this.paint(bitmap, bitmap.width, bitmap.height);
+    if (!this.stopped && !this.moving) this.paint(bitmap, bitmap.width, bitmap.height);
+    bitmap.close();
+  }
+  // iOS supplies lossless PNG frames. Keep only one capture in flight.
+  async iosFrames() {
+    while (!this.stopped) {
+      if (!document.hidden && token) {
+        try {
+          await this.still();
+        } catch (error) {
+          this.message.textContent = error.message;
+          this.message.hidden = false;
+        }
+      }
+      await new Promise((r) => setTimeout(r, 500));
+    }
   }
   async run() {
     let failures = "VideoDecoder" in window ? 0 : 3;
@@ -680,8 +724,8 @@ function makePhone(data) {
   const tag = h("span"), pulse = h("em");
   const cursor = h("div", { className: "cursor", hidden: true }, pointer, tag, pulse);
   const dot = h("i", { className: "dot" }), title = h("span", { className: "cut" }), number = h("span", { textContent: data.number ?? "" });
-  const el = h("div", { className: isSim(data) ? "phone sim" : "phone" }, h("div", { className: "cap" }, dot, h("span", { className: "name" }, title, number)), screen, ring, over, cursor);
-  const phone = { data, el, canvas, message, sharp: 0, screen, off, over, cursor, pointer, tag, pulse, dot, title, x: 0, y: 0, queue: Promise.resolve(), live: null, watch: () => new Live(data.id, canvas, message) };
+  const el = h("div", { className: isSim(data) ? "phone sim" : isIOS(data) ? "phone ios" : "phone" }, h("div", { className: "cap" }, dot, h("span", { className: "name" }, title, number)), screen, ring, over, cursor);
+  const phone = { data, el, canvas, message, sharp: 0, screen, off, over, cursor, pointer, tag, pulse, dot, title, x: 0, y: 0, queue: Promise.resolve(), live: null, watch: () => new Live(data, canvas, message) };
   attachTouch(phone);
   world.append(el);
   return phone;
@@ -752,7 +796,10 @@ function choose(id, focus) {
     if (!id) setMode("select");
   }
   for (const phone of phones.values()) drawPhone(phone);
-  for (const button of document.querySelectorAll("[data-act=home], [data-act=recents]")) button.hidden = !!id && isSim(phones.get(id).data);
+  const session = !!id && isSim(current());
+  document.querySelector("[data-act=home]").hidden = session;
+  document.querySelector("[data-act=recents]").hidden = session || isIOS(current());
+  $("native").hidden = !isIOS(current());
   if (focus && id) fit([id]);
   if (changed && id) loadLayers();
   drawAll();
@@ -1053,7 +1100,7 @@ function agentRow(d, plain) {
   return h("button", { className: "row", type: "button", "data-key": "a" + d.id, onclick: () => choose(d.id, true) }, ...inner);
 }
 function phoneRow(d) {
-  const about = !d.answering ? doingText(d) : d.agent ? `${d.agent}, ${doingText(d)}` : isSim(d) ? `${d.model}, ${d.screen}` : [appName(d.app), "Android " + d.android].filter(Boolean).join(", ");
+  const about = !d.answering ? doingText(d) : d.agent ? `${d.agent}, ${doingText(d)}` : isSim(d) ? `${d.model}, ${d.screen}` : [appName(d.app), isIOS(d) ? "iOS " + d.ios : "Android " + d.android].filter(Boolean).join(", ");
   const picture = d.agent
     ? h("span", { className: "face", "aria-hidden": "true", style: { background: colorOf(d.agent) }, textContent: initials(d.agent) })
     : h("span", { className: "glyph" }, Object.assign(icon("M4.5 1.5h7v13h-7zM7 12.5h2"), { style: "width:17px;fill:none;stroke:currentColor;stroke-width:1.3" }));
@@ -1090,16 +1137,27 @@ function drawRight(force) {
     if (focused) { area.focus(); area.setSelectionRange(area.value.length, area.value.length); }
   }
 }
+async function savePNG(d) {
+  const reply = await ask(at(d) + "/screenshot.png");
+  if (!reply.ok) throw new Error((await reply.json()).detail);
+  const url = URL.createObjectURL(await reply.blob());
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = d.name + ".png";
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
 function designPart(d) {
   const px = (n) => Math.round(n / d.density);
   const agent = h("div", { className: "part" }, h("h3", { textContent: "Agent" }),
     h("div", { className: "who" }, h("i", { className: "dot", style: d.agent ? { background: colorOf(d.agent) } : {} }), h("span", { className: d.agent ? "cut" : "soft", textContent: d.agent || "None yet" })), d.claimed_by && h("span", { className: "soft", textContent: `Claimed by ${d.claimed_by}` }));
   const facts = isSim(d)
     ? [fact("App", d.app), fact("Showing", d.screen), fact("Device", d.model), fact("Screen", `${d.width} × ${d.height}`), fact("Mode", "Simulated")]
+    : isIOS(d) ? [fact("App", d.app), fact("Device", d.model), fact("iOS", d.ios), fact("Screen", `${px(d.width)} × ${px(d.height)} pt`), fact("Pixels", `${d.width} × ${d.height} @${d.density}×`)]
     : [fact("App", d.app), fact("Device", d.model), fact("Android", d.android), fact("Screen", `${px(d.width)} × ${px(d.height)}`), fact("Mode", "Live phone")];
   const example = isSim(d) && apps.find((a) => a.name === d.app)?.example;
   const off = d.emulated && h("button", { className: "button", type: "button", textContent: "Shut down", disabled: !isOn(d), onclick: () => api(at(d) + "/stop", {}).then(refresh, (error) => toast(error.message)) });
-  const buttons = !isSim(d) ? off : h("div", { className: "pair" },
+  const buttons = isIOS(d) ? h("button", { className: "button", type: "button", textContent: "Save PNG", onclick: () => savePNG(d).catch(error => toast(error.message)) }) : !isSim(d) ? off : h("div", { className: "pair" },
     example && h("button", { className: "button main", type: "button", textContent: playing.has(d.id) ? "Running" : "Run example", disabled: playing.has(d.id), onclick: () => playExample(d.id) }),
     h("button", { className: "button", type: "button", textContent: "Close", onclick: () => api(at(d), undefined, "DELETE").then(refresh, (error) => toast(error.message)) }));
   const phone = [h("div", { className: "part" }, h("h3", { textContent: isSim(d) ? titleOf(d) : appName(d.app) || d.name }), buttons), agent, h("div", { className: "part" }, ...facts), ...healthPart(d)];
@@ -1137,10 +1195,12 @@ async function setSlim(d, body) {
 }
 function healthPart(d) {
   if (!d.health) return [];
+  const health = h("div", { className: "part" }, h("h3", { textContent: "Health" }), ...healthFacts(d).map(([name, value]) => fact(name, value)));
+  if (isIOS(d)) return [health];
   const busy = slimming.has(d.id) || !isOn(d), { on, off, back_on, groups } = d.slim;
   const what = groups.filter((group) => group.off).map((group) => group.name).join(", ");
   return [
-    h("div", { className: "part" }, h("h3", { textContent: "Health" }), ...healthFacts(d).map(([name, value]) => fact(name, value))),
+    health,
     h("div", { className: "part" }, h("h3", { textContent: "Slim mode" }),
       h("span", { className: "soft", textContent: slimming.has(d.id) ? "Switching apps, this takes up to a minute" : on ? `${off.length - back_on.length} apps are off: ${what}` : "Switches off Google apps this phone does not need, which leaves more memory for yours. You can undo it." }),
       back_on.length > 0 && h("span", { className: "soft", textContent: `${back_on.length} came back on by themselves` }),
@@ -1230,7 +1290,7 @@ function drawAll() {
 
 // ---- keeping up with the phones --------------------------------------------------
 
-let listKey = "", quietSince = 0;
+let listKey = "", quietSince = 0, setup = null;
 async function refresh() {
   let real, sims;
   try {
@@ -1242,7 +1302,9 @@ async function refresh() {
     reached = false;
     return;
   }
+  $("add-phone").hidden = real.android_enabled === false;
   problem = real.problem;
+  setup = real.ios_setup;
   const list = [...real.devices, ...sims.sessions.map(simulated).sort((a, b) => a.number - b.number)];
   const seen = new Set(list.map((d) => d.id));
   let changed = false;
@@ -1286,13 +1348,62 @@ function settle() {
   arrange();
   if (!moved) fit();
 }
+function duration(seconds) {
+  if (seconds < 60) return "under 1 min";
+  const mins = Math.ceil(seconds / 60);
+  if (mins < 60) return mins + " min";
+  return Math.floor(mins / 60) + " hr" + (mins % 60 ? " " + mins % 60 + " min" : "");
+}
+
+function drawSetup(data) {
+  const { written, total, updated, speed, eta } = data;
+  const age = Math.max(0, Date.now() / 1000 - updated);
+  const paused = age > 120;
+  const gb = n => (n / 1e9).toFixed(2) + " GB";
+  const bar = $("setup-progress");
+  $("empty-title").textContent = "Extracting iOS " + data.version;
+  if (total) {
+    bar.max = 100;
+    bar.value = Math.floor(10000 * written / total) / 100;
+    $("setup-percent").textContent = bar.value.toFixed(2) + "%";
+    $("setup-bytes").textContent = gb(written) + " of " + gb(total);
+  } else {
+    bar.removeAttribute("value");
+    $("setup-percent").textContent = gb(written);
+    $("setup-bytes").textContent = "extracted";
+  }
+  $("setup-eta").textContent = written === total && total ? "Finishing extraction"
+    : eta != null ? (paused ? "Last estimate · " : "About ") + duration(eta) + " left"
+    : total ? "Estimating time left…" : "Time estimate unavailable";
+  $("setup-speed").textContent = speed ? (speed / 1e6).toFixed(2) + " MB/s avg" : "";
+  const last = age < 60 ? "just now" : Math.floor(age / 60) + " min ago";
+  $("setup-note").textContent = (paused ? "Estimate paused. Last write " + last + ". " : "Last write " + last + ". ")
+    + "The estimate covers iOS and cloudOS extraction only. Restore and first boot follow.";
+}
+
 function drawEmpty() {
   const any = [...phones.values()].some((p) => isShown(p.data));
   $("empty").hidden = any;
   $("tools").hidden = !any;
   if (any) return;
   const missing = problem.startsWith("could not run"), sims = show === "sims";
-  $("empty-phone").hidden = sims;
+  const iosOnly = $("add-phone").hidden && !sims;
+  $("empty-phone").hidden = sims || iosOnly;
+  const extracting = iosOnly && setup?.stage === "extract";
+  $("setup").hidden = !extracting;
+  $("empty-text").hidden = extracting;
+  if (extracting) return drawSetup(setup);
+  if (iosOnly) {
+    const title = {cloud:"Restoring cloudOS for the GPU driver", patch:"Preparing iPhone firmware", restore:"Restoring iOS", install:"Installing iOS", boot:"Starting iPhone", failed:"iPhone setup stopped"}[setup?.stage];
+    if (title) {
+      $("empty-title").textContent = title;
+      $("empty-text").textContent = setup.stage === "failed" ? "Check the machine’s setup log for details." : "Surface will connect when the iPhone starts.";
+      return;
+    }
+    $("empty-title").textContent = "Waiting for iPhone";
+    $("empty-text").textContent = problem || "Start the iPhone VM and keep its window open. Surface connects when the guest is ready.";
+    return;
+  }
   $("empty-title").textContent = sims ? "No simulators open" : missing ? "Surface cannot find adb" : problem ? "A phone is starting" : "No phones connected";
   $("empty-text").textContent = sims ? "Open one with New simulator. Agents that use Surface's API show up here by themselves."
     : missing ? "Install Android Studio, or start Surface with --adb and the path to Android's adb program." : problem || "Start an Android emulator, or plug in a phone with USB debugging on. It appears here by itself.";
@@ -1321,6 +1432,17 @@ function setShow(next) {
 const middle = () => [stage.clientWidth / 2, stage.clientHeight / 2];
 $("in").onclick = () => zoomAt(...middle(), 1.25);
 $("out").onclick = () => zoomAt(...middle(), 0.8);
+$("native").onclick = () => {
+  const p = phones.get(chosen);
+  if (!isIOS(p?.data)) return;
+  moved = true;
+  const ratio = devicePixelRatio, rect = stage.getBoundingClientRect();
+  view.z = p.data.density / ratio;
+  // Align the top left of the centered capture with the display pixel grid.
+  view.x = Math.round((rect.left + rect.width / 2) * ratio - p.data.width / 2) / ratio - rect.left - p.x * view.z;
+  view.y = Math.round((rect.top + rect.height / 2) * ratio - p.data.height / 2) / ratio - rect.top - p.y * view.z;
+  applyView();
+};
 $("fit").onclick = () => { moved = !!chosen; fit(chosen ? [chosen] : undefined); };
 $("mode-select").onclick = () => setMode("select");
 $("mode-control").onclick = () => {

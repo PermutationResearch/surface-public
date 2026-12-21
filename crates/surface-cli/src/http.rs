@@ -73,7 +73,13 @@ fn read_chunk(stream: &mut TcpStream, start: Instant, buf: &mut [u8]) -> Result<
     }
 }
 
-fn authorize(req: &Request, addr: SocketAddr, token: &str) -> Result<usize> {
+struct Access {
+    token: String,
+    // Opt-in for trusted local machines. Never put the permanent token in a page.
+    dashboard_key: Option<String>,
+}
+
+fn authorize(req: &Request, addr: SocketAddr, access: &Access) -> Result<usize> {
     let h = req.headers();
     let host = h.get("host").and_then(|v| v.to_str().ok()).unwrap_or("");
     if host != addr.to_string() && host != format!("localhost:{}", addr.port()) {
@@ -96,13 +102,19 @@ fn authorize(req: &Request, addr: SocketAddr, token: &str) -> Result<usize> {
                 | "/inter-regular.otf"
                 | "/inter-semibold.otf"
         );
-    if !public
-        && h.get("authorization")
+    if !public {
+        let bearer = h
+            .get("authorization")
             .and_then(|v| v.to_str().ok())
-            .and_then(|s| s.strip_prefix("Bearer "))
-            != Some(token)
-    {
-        return Err(ApiError(401, "local access token required".into()));
+            .and_then(|s| s.strip_prefix("Bearer "));
+        let dashboard = access.dashboard_key.as_deref().is_some_and(|key| {
+            bearer == Some(key)
+                && h.get("sec-fetch-site").is_some_and(|v| v == "same-origin")
+                && !h.contains_key("upgrade")
+        });
+        if bearer != Some(access.token.as_str()) && !dashboard {
+            return Err(ApiError(401, "local access token required".into()));
+        }
     }
     if h.contains_key("transfer-encoding") {
         return Err(ApiError::bad("only Content-Length is supported"));
@@ -148,14 +160,14 @@ fn serve_request(
     stream: &mut TcpStream,
     world: &World,
     phones: &Phones,
-    token: &str,
+    access: &Access,
 ) -> Result<Option<Response>> {
     let start = Instant::now();
     let (req, mut body) = read_head(stream, start)?;
     let len = authorize(
         &req,
         stream.local_addr().map_err(ApiError::internal)?,
-        token,
+        access,
     )?;
     if body.len() > len {
         return Err(ApiError::bad("unexpected trailing data"));
@@ -179,6 +191,21 @@ fn serve_request(
         .path_and_query()
         .ok_or_else(ApiError::missing)?
         .as_str();
+    if req.method() == "GET"
+        && matches!(req.uri().path(), "/" | "/canvas")
+        && req
+            .headers()
+            .get("sec-fetch-dest")
+            .is_some_and(|v| v == "document")
+        && req
+            .headers()
+            .get("sec-fetch-mode")
+            .is_some_and(|v| v == "navigate")
+    {
+        if let Some(key) = &access.dashboard_key {
+            return Ok(Some(server::dashboard(key)));
+        }
+    }
     if path == "/v1/phones" {
         return phones::computer(phones, req.method().as_str(), &body).map(Some);
     }
@@ -263,7 +290,13 @@ fn respond(mut stream: TcpStream, (status, content, data): Response) -> io::Resu
     }
     Ok(())
 }
-pub fn serve(world: World, phones: Phones, listener: TcpListener, token: String) -> io::Result<()> {
+pub fn serve(
+    world: World,
+    phones: Phones,
+    listener: TcpListener,
+    token: String,
+    dashboard_key: Option<String>,
+) -> io::Result<()> {
     let world = Arc::new(world);
     let ticking = Arc::downgrade(&world);
     thread::Builder::new()
@@ -283,7 +316,10 @@ pub fn serve(world: World, phones: Phones, listener: TcpListener, token: String)
                 thread::sleep(phones.watch());
             }
         })?;
-    let token = Arc::new(token);
+    let access = Arc::new(Access {
+        token,
+        dashboard_key,
+    });
     // Only the accept loop creates leases. Each worker drops its lease on exit.
     let leases = Arc::new(());
     for connection in listener.incoming() {
@@ -301,10 +337,10 @@ pub fn serve(world: World, phones: Phones, listener: TcpListener, token: String)
         let lease = Arc::clone(&leases);
         let world = Arc::clone(&world);
         let phones = Arc::clone(&phones);
-        let token = Arc::clone(&token);
+        let access = Arc::clone(&access);
         if let Err(err) = thread::Builder::new().spawn(move || {
             let _lease = lease;
-            let response = serve_request(&mut stream, &world, &phones, &token)
+            let response = serve_request(&mut stream, &world, &phones, &access)
                 .unwrap_or_else(|e| Some(e.response()));
             if let Some(response) = response {
                 let _ = respond(stream, response);

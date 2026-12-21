@@ -15,7 +15,7 @@ use std::time::Instant;
 
 use serde_json::Value;
 use surface_android::{adb::Adb, sdk::Sdk, throwaway, Phones};
-use surface_runtime::{condo_app, condo_script, report_json, Session};
+use surface_runtime::{condo_app, condo_script, load_app_json, report_json, Session};
 
 use crate::world::World;
 
@@ -29,6 +29,7 @@ fn main() {
     match command.as_str() {
         "serve" => cmd_serve(&args).unwrap_or_else(fatal),
         "run" => cmd_run(&args),
+        "render" => cmd_render(&args),
         "chat" => cmd_chat(&args),
         "bench" => cmd_bench(&args),
         "phone" => {
@@ -50,7 +51,7 @@ fn main() {
                         .unwrap_or_else(fatal);
                 }
                 _ => {
-                    let phones = Phones::new(adb, Some(data_folder().join("phones")));
+                    let phones = Phones::new(adb, Some(data_folder().join("phones"))).with_samsung();
                     println!(
                         "{}",
                         phone_command::run(&phones, &args).unwrap_or_else(fatal)
@@ -59,9 +60,10 @@ fn main() {
             }
         }
         _ => {
-            eprintln!("usage: surface serve [--bind 127.0.0.1:8787] [--apps examples] [--adb path/to/adb]");
+            eprintln!("usage: surface serve [--bind 127.0.0.1:8787] [--apps examples] [--adb path/to/adb|off] [--local-dashboard]");
             eprintln!("       surface phone list | start | run | stop | slim | unslim");
             eprintln!("       surface run [--script examples/condo/check-ticket.json]");
+            eprintln!("       surface render --spec app.json [--device phone] [--png screen.png]");
             eprintln!("       surface chat [--task \"check the lobby ticket\"]");
             eprintln!("       surface bench [--sessions 1..100000]");
             exit(2);
@@ -134,8 +136,17 @@ fn cmd_serve(args: &[String]) -> Result<(), String> {
     if let Ok(sdk) = Sdk::find(adb.program()) {
         std::thread::spawn(move || phone_command::clean_up(&sdk));
     }
-    let phones = Phones::new(adb, Some(world.root.join("phones")));
-    http::serve(world, phones, listener, token).map_err(|e| e.to_string())
+    let phones = Phones::new(adb, Some(world.root.join("phones"))).with_samsung();
+    if let Err(reason) = phones.start_samsung() {
+        eprintln!("{reason}");
+    }
+    let dashboard_key = args
+        .iter()
+        .any(|arg| arg == "--local-dashboard")
+        .then(world::random_id)
+        .transpose()
+        .map_err(|e| e.1)?;
+    http::serve(world, phones, listener, token, dashboard_key).map_err(|e| e.to_string())
 }
 
 fn data_folder() -> PathBuf {
@@ -172,6 +183,22 @@ fn cmd_run(args: &[String]) {
     if !report.ok {
         exit(1);
     }
+}
+
+/// Lays out and paints one screen description, as `surface serve` would, and
+/// prints what an agent observes. Used by `surface source` for its pixels.
+fn cmd_render(args: &[String]) {
+    let path = flag(args, "--spec").unwrap_or_else(|| fatal("render needs --spec app.json"));
+    let text = fs::read_to_string(&path).unwrap_or_else(|err| fatal(format!("{path}: {err}")));
+    let app = load_app_json(&text).unwrap_or_else(|err| fatal(format!("{path}: {err}")));
+    let device = flag(args, "--device").unwrap_or_else(|| "phone".into());
+    let mut session = Session::open(app, &device).unwrap_or_else(fatal);
+    session.settle();
+    if let Some(out) = flag(args, "--png") {
+        let png = surface_core::encode_png(&session.screenshot());
+        fs::write(&out, png).unwrap_or_else(|err| fatal(format!("{out}: {err}")));
+    }
+    println!("{}", session.observation());
 }
 
 fn cmd_chat(args: &[String]) {

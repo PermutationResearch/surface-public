@@ -1,0 +1,8 @@
+{
+  "actions": [
+    {"type":"type","query":{"role":"TextInput","label":"Bill in whole dollars"},"text":"125"},
+    {"type":"type","query":{"role":"TextInput","label":"Number of people"},"text":"4"},
+    {"type":"tap","query":{"label":"Split with 18% tip"}},
+    {"type":"assert","contains":"$36.88 per person"}
+  ]
+}

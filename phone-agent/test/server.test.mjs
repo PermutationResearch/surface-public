@@ -101,3 +101,39 @@ test("cancelling ends a task while the model is still thinking", async (t) => {
   await until(() => phones.phones.get("P1").claim === null, "the release");
   assert.equal((await ana.tasks("POST", `/v1/tasks/${task}/resume`)).status, 409);
 });
+
+test("account routing fences unscoped tasks and exposes bindings only to the owner", async (t) => {
+  const { ana, ben, store, phones } = await setUp(t, scriptedModel(plan("done")));
+  store.bindAccount(ana.customer, "fixture", "P1");
+  const list = async (client) => (await client("GET", "/v1/phones")).body.phones;
+  assert.equal((await list(ana.tasks))[0].account, "fixture");
+  assert.equal((await list(ben.tasks))[0].account, undefined);
+  assert.equal((await ben.tasks("POST", "/v1/tasks", { goal: "test", account: "fixture" })).status, 404);
+  assert.equal((await ana.tasks("POST", "/v1/tasks", { goal: "test", phone: "P1" })).status, 409);
+  const general = await ana.tasks("POST", "/v1/tasks", { goal: "check the default test view" });
+  await until(() => store.get(general.body.task).reason === "waiting for a matching phone", "no unbound phone");
+  assert.equal(phones.phones.get("P1").look, 0);
+  const scoped = await ana.tasks("POST", "/v1/tasks", { goal: "check a fixture", account: "fixture" });
+  assert.equal(scoped.body.account, "fixture");
+  assert.equal(scoped.body.phone, "P1");
+  await until(() => store.get(scoped.body.task).status === "done", "the bound job");
+  assert.equal(store.get(general.body.task).status, "queued");
+  store.unbindAccount(ana.customer, "fixture");
+  await until(() => store.get(general.body.task).status === "done", "the general job");
+});
+
+test("an offline account phone never falls back to an online sibling", async (t) => {
+  const { ana, store, phones } = await setUp(t, scriptedModel(plan("done")));
+  store.takePhone("P2");
+  store.givePhone(ana.customer, "P2");
+  store.bindAccount(ana.customer, "fixture", "P1");
+  phones.phones.get("P1").on = false;
+  const scoped = await ana.tasks("POST", "/v1/tasks", { goal: "read the fixture title", account: "fixture" });
+  const general = await ana.tasks("POST", "/v1/tasks", { goal: "read a test title" });
+  await until(() => store.get(general.body.task).status === "done", "the general job on P2");
+  assert.equal(store.get(general.body.task).serial, "P2");
+  assert.equal(store.get(scoped.body.task).status, "queued");
+  phones.phones.get("P1").on = true;
+  await until(() => store.get(scoped.body.task).status === "done", "P1 back online");
+  assert.equal(store.get(scoped.body.task).serial, "P1");
+});

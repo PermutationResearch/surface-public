@@ -1,0 +1,143 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="access" content="__LOCAL_KEY__">
+  <title>Surface · Workspace</title>
+  <link rel="stylesheet" href="/style.css">
+  <script src="/surface.js" defer></script>
+  <script src="/workspace.js" defer></script>
+</head>
+<body>
+  <header>
+    <span class="mark" aria-hidden="true"></span><span class="slash">/</span>
+    <strong class="brand">Personal</strong>
+    <nav aria-label="Workspace">
+      <button data-view="home" data-icon="home" aria-pressed="true">Home</button>
+      <button data-view="builds" data-icon="box">Builds</button>
+      <button data-view="recordings" data-icon="video">Recordings</button>
+      <button data-view="simulators" data-icon="phone">Simulators</button>
+      <button id="settings" data-icon="settings">Settings</button>
+    </nav>
+    <div class="right">
+      <button id="filter" data-icon="filter" title="Filter sessions" aria-label="Filter sessions"></button>
+      <button id="sidebar" data-icon="left" title="Toggle sidebar" aria-label="Toggle sidebar"></button>
+      <button id="panel" data-icon="right" title="Toggle inspector" aria-label="Toggle inspector"></button>
+    </div>
+  </header>
+  <aside>
+    <label class="search" data-icon="search"><input id="search" type="search" placeholder="Search" aria-label="Search sessions and agents"></label>
+    <button id="overview" data-icon="grid">Overview <span id="count"></span></button>
+    <div id="left"></div>
+    <section id="setup" hidden><h3 id="headline"></h3><p id="hint"></p><div id="progress" aria-live="polite"></div></section>
+    <footer><i></i><span id="state">Connecting</span><button id="new" title="New simulator" aria-label="New simulator">+</button></footer>
+  </aside>
+  <main>
+    <section id="board" tabindex="0" aria-label="Frame canvas">
+      <div id="world"></div>
+    </section>
+    <div id="zoom">
+      <button id="minus" aria-label="Zoom out">−</button><button id="scale" title="Reset to 100%">100%</button>
+      <button id="plus" aria-label="Zoom in">+</button><button id="all">Fit all</button>
+    </div>
+    <section id="viewer" hidden>
+      <div class="bar">
+        <button id="return" aria-label="Back to overview">‹ Overview</button>
+        <strong id="title"></strong><small id="resolution"></small>
+        <div id="tools">
+          <button id="fit">Fit</button><button id="pixels">1:1</button>
+          <button id="save">Save PNG</button><button id="mode-control">Controls</button>
+        </div>
+      </div>
+      <form id="intent" hidden><label>Intent extra <input id="extra-name" value="color" maxlength="64" required></label>
+        <label>Value <input id="extra-value" value="red" maxlength="96" required></label>
+        <button type="submit">Relaunch</button></form>
+      <div id="app-tabs" role="group" aria-label="App screens" hidden></div>
+      <div id="guest-tools" hidden>
+        <button id="guest-back">‹ Back</button>
+        <button id="advance">Advance 1 s</button>
+        <button id="advance5">Advance 5 s</button>
+        <span id="guest-note"></span>
+      </div>
+      <label id="motion" hidden>Simulated roll <input type="range" id="roll" min="-180" max="180" value="0" step="5"><output id="degrees" for="roll">0°</output></label>
+      <div id="stage"><div class="phone"><canvas tabindex="0" aria-label="Device screen"></canvas><video id="guest-video" aria-label="Guest video" hidden muted controls playsinline></video></div></div>
+    </section>
+    <div id="empty" hidden>
+      <span data-icon="grid"></span><h1>No sessions open</h1><p></p>
+      <button id="create" class="main">New simulator</button>
+    </div>
+    <section id="builds" hidden>
+      <h1>Builds</h1>
+      <h2>Run an APK or IPA</h2>
+      <p>Open a trusted APK or IPA. Surface interprets a subset of Android DEX and iOS ARM64 code. Bundled web apps use offline Chrome.</p>
+      <label class="check"><input id="native-only" type="checkbox">Native only · Never open Chrome</label>
+      <label id="entry-select" hidden>iOS controller <input type="text" id="controller" placeholder="Automatic" maxlength="120"></label>
+      <label class="choose">App package<input type="file" id="binary" accept=".apk,.dex,.ipa,.macho"></label>
+      <p id="launch-status" role="status"></p>
+      <p>Native builds up to 8 MiB · Web bundles up to 128 MiB</p>
+      <label class="check"><input id="live-gpu" type="checkbox">Live Metal frames · GPU Check or trusted iOS builds</label>
+      <p id="account-health" hidden></p>
+      <details id="lab" hidden>
+        <summary id="lab-summary"></summary>
+        <p id="lab-stats"></p>
+        <p id="lab-change" hidden></p>
+        <details id="lab-delta" hidden>
+          <summary>Changed results</summary>
+          <ul id="lab-files"></ul>
+        </details>
+        <h3>Most common blockers</h3>
+        <ol id="lab-blockers"></ol>
+        <a id="lab-download" download="compatibility.json">Download full report</a>
+      </details>
+      <section id="ios-host" hidden>
+        <h2>iPhone VM</h2>
+        <p id="ios-summary" role="status"></p>
+        <button type="button" id="ios-start">Start iPhone</button>
+      </section>
+      <section id="release-list" hidden>
+        <h2>Local native releases</h2>
+        <div id="releases"></div>
+      </section>
+      <h2>Bundled apps</h2>
+      <div id="examples"></div>
+      <h2>Compare displays</h2>
+      <p>Run the CondoDesk ticket flow on a phone, compact phone and tablet.</p>
+      <button id="compare" class="main">Run on 3 displays</button>
+      <h2>Screen specification</h2>
+      <label>Import a local spec<input type="file" id="import" accept=".json,application/json"></label>
+    </section>
+    <div id="toast" role="status" hidden></div>
+  </main>
+  <section id="inspector">
+    <div id="tabs"><button data-tab="design" aria-pressed="true">Design</button><button data-tab="notes">Comments</button></div>
+    <div id="detail"></div>
+  </section>
+  <dialog id="prefs"><form method="dialog">
+    <h2>Workspace settings</h2>
+    <label class="check"><input id="previews" type="checkbox" checked>Refresh live phone previews</label>
+    <label class="check"><input id="captions" type="checkbox" checked>Show frame labels</label>
+    <div class="buttons"><button class="main">Done</button></div>
+  </form></dialog>
+  <dialog id="filters"><form method="dialog">
+    <h2>Show sessions</h2>
+    <select id="kind" aria-label="Filter sessions by type">
+      <option value="all">All sessions</option><option value="sim">Simulators</option>
+      <option value="phone">Connected phones</option><option value="agents">With agents</option>
+      <option value="comments">With open comments</option><option value="failed">Failed runs</option>
+    </select>
+    <div class="buttons"><button class="main">Apply</button></div>
+  </form></dialog>
+  <dialog id="connect"><form>
+    <h2>Connect to Surface</h2>
+    <label>Access token<input type="password" id="token" required autocomplete="off"></label>
+    <button class="main">Connect</button><p role="alert"></p>
+  </form></dialog>
+  <dialog id="make"><form>
+    <h2>New simulator</h2><label>Session name<input id="label" placeholder="Optional" maxlength="80"></label><label>Display<select id="profile"><option value="phone">Phone · 60 Hz</option>
+      <option value="phone120">Phone · 120 Hz</option><option value="small">Compact phone</option>
+      <option value="tablet">Tablet</option></select></label>
+    <label class="check"><input type="checkbox" id="make-example">Run the CondoDesk example</label>
+    <div class="buttons"><button type="button" id="cancel">Cancel</button><button class="main">Create</button></div>
+  </form></dialog>
+</body></html>

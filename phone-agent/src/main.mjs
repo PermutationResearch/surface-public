@@ -14,6 +14,9 @@ phone-agent customers
 phone-agent customer add <name> [model as JSON]
 phone-agent phone give <customer> <phone id>
 phone-agent phone take <phone id>
+phone-agent account bind <customer> <alias> <phone id>
+phone-agent account list <customer>
+phone-agent account unbind <customer> <alias>
 phone-agent key add <customer> tasks|approve
 phone-agent key drop <customer> tasks|approve
 
@@ -103,6 +106,17 @@ function manage([what, verb, ...rest]) {
     if (what === "phone" && verb === "take" && rest.length === 1) {
       store.takePhone(rest[0]);
       return `${rest[0]} is nobody's. It still holds the last customer's accounts and files: wipe it before you give it away.`;
+    }
+    if (what === "account" && verb === "bind" && rest.length === 3) {
+      store.bindAccount(store.customer(rest[0]), rest[1], rest[2]);
+      return `Bound ${rest[1]} to ${rest[2]} for ${rest[0]}.`;
+    }
+    if (what === "account" && verb === "list" && rest.length === 1) {
+      return store.bindings(store.customer(rest[0]).id).map(({ account, serial }) => `${account}  ${serial}`).join("\n") || "No bindings.";
+    }
+    if (what === "account" && verb === "unbind" && rest.length === 2) {
+      store.unbindAccount(store.customer(rest[0]), rest[1]);
+      return `Unbound ${rest[1]} for ${rest[0]}. The device still holds its local data.`;
     }
     if (what === "key" && verb === "add" && rest.length === 2) return `${store.addKey(store.customer(rest[0]), rest[1])}\nThis is shown once.`;
     if (what === "key" && verb === "drop" && rest.length === 2) return `${store.dropKeys(store.customer(rest[0]), rest[1])} dropped.`;

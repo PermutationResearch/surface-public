@@ -57,6 +57,13 @@ export class Refused extends Error {
   }
 }
 
+export function checkAccount(alias) {
+  if (typeof alias !== "string" || !/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$/.test(alias)) {
+    throw new Refused(400, "use a local account alias of 1 to 64 letters, digits, dots, underscores or dashes, starting with a letter or digit");
+  }
+  return alias;
+}
+
 export function openStore(folder, clock = Date.now) {
   mkdirSync(folder, { recursive: true, mode: 0o700 });
   const db = new DatabaseSync(join(folder, "tasks.db"));
@@ -79,6 +86,31 @@ export function openStore(folder, clock = Date.now) {
       db.exec("ROLLBACK");
       throw error;
     }
+  }
+  // Existing phones and queued tasks start unbound. SQLite permits multiple
+  // NULLs in a unique index, retaining the shared pool for each customer.
+  together(() => {
+    for (const table of ["phones", "tasks"]) {
+      if (!one("SELECT 1 FROM pragma_table_info(?) WHERE name = 'account'", table)) {
+        db.exec(`ALTER TABLE ${table} ADD COLUMN account TEXT`);
+      }
+    }
+    db.exec("CREATE UNIQUE INDEX IF NOT EXISTS phones_by_account ON phones (customer, account)");
+  });
+  function requireIdle(serial) {
+    const busy = one(
+      `SELECT id FROM tasks WHERE customer = (SELECT customer FROM phones WHERE serial = ?)
+         AND (serial = ? OR phone = ?) AND status NOT IN ('done', 'failed', 'cancelled')`,
+      serial, serial, serial,
+    );
+    if (busy) throw Error(`${serial} still has the task ${busy.id}. Cancel it first.`);
+  }
+  function eligible(task) {
+    const wanted = task.serial ?? task.phone;
+    return all(
+      "SELECT serial FROM phones WHERE customer = ? AND account IS ? AND (? IS NULL OR serial = ?) ORDER BY serial",
+      task.customer, task.account, wanted, wanted,
+    ).map((row) => row.serial);
   }
   const say = (task, kind, text, outcome = null) =>
     sql("INSERT INTO events (task, at, kind, text, outcome) VALUES (?, ?, ?, ?, ?)").run(task, clock(), kind, text, outcome).lastInsertRowid;
@@ -124,10 +156,35 @@ export function openStore(folder, clock = Date.now) {
       run("INSERT INTO phones (serial, customer) VALUES (?, ?)", serial, customer.id);
     },
     takePhone(serial) {
-      const busy = one("SELECT id FROM tasks WHERE serial = ? AND status NOT IN ('done', 'failed', 'cancelled')", serial ?? "");
-      if (busy) throw Error(`${serial} still has the task ${busy.id}. Cancel it first.`);
-      if (!run("DELETE FROM phones WHERE serial = ?", serial ?? "")) throw Error(`${serial} belongs to nobody.`);
+      return together(() => {
+        requireIdle(serial);
+        if (one("SELECT 1 FROM phones WHERE serial = ? AND account IS NOT NULL", serial)) throw Error("Unbind the account first.");
+        if (!run("DELETE FROM phones WHERE serial = ?", serial)) throw Error(`${serial} belongs to nobody.`);
+      });
     },
+    bindAccount(customer, alias, serial) {
+      checkAccount(alias);
+      return together(() => {
+        const phone = one("SELECT account FROM phones WHERE serial = ? AND customer = ?", serial, customer.id);
+        if (!phone) throw new Refused(404, "you have no such phone");
+        if (phone.account || one("SELECT 1 FROM phones WHERE customer = ? AND account = ?", customer.id, alias)) {
+          throw new Refused(409, "phone or account already bound");
+        }
+        requireIdle(serial);
+        run("UPDATE phones SET account = ? WHERE serial = ? AND customer = ?", alias, serial, customer.id);
+      });
+    },
+    unbindAccount(customer, alias) {
+      checkAccount(alias);
+      return together(() => {
+        const phone = one("SELECT serial FROM phones WHERE customer = ? AND account = ?", customer.id, alias);
+        if (!phone) throw new Refused(404, "you have no such account");
+        requireIdle(phone.serial);
+        run("UPDATE phones SET account = NULL WHERE customer = ? AND account = ?", customer.id, alias);
+      });
+    },
+    bindings: (customer) => all("SELECT account, serial FROM phones WHERE customer = ? AND account IS NOT NULL ORDER BY account", customer),
+    eligible,
     phonesOf: (customer) => all("SELECT serial FROM phones WHERE customer = ? ORDER BY serial", customer).map((row) => row.serial),
 
     // Only the hash is kept, so the key is seen once.
@@ -140,20 +197,34 @@ export function openStore(folder, clock = Date.now) {
     dropKeys: (customer, role) => run("DELETE FROM keys WHERE customer = ? AND role = ?", customer.id, role),
     whose: (key) => one("SELECT customer, role FROM keys WHERE hash = ?", hash(key)),
 
-    addTask(customer, { goal, phone = null, ref = null, max_steps, max_ms }) {
+    addTask(customer, { goal, phone = null, account = null, ref = null, max_steps, max_ms }) {
       return together(() => {
+        if (account !== null) checkAccount(account);
         const known = ref && one("SELECT * FROM tasks WHERE customer = ? AND ref = ?", customer, ref);
         if (known) {
-          if (known.goal !== goal || known.phone !== phone) throw new Refused(409, "another task already has this id");
+          // Account-only requests acquire a phone at enqueue time. Retrying the
+          // same request must return its original task even after completion.
+          const samePhone = known.phone === phone || (account !== null && phone === null);
+          if (known.goal !== goal || known.account !== account || !samePhone) {
+            throw new Refused(409, "another task already has this id");
+          }
           return known;
         }
-        if (phone && !one("SELECT 1 FROM phones WHERE serial = ? AND customer = ?", phone, customer)) throw new Refused(404, "you have no such phone");
+        if (phone !== null) {
+          const requested = one("SELECT account FROM phones WHERE serial = ? AND customer = ?", phone, customer);
+          if (!requested) throw new Refused(404, "you have no such phone");
+          if (requested.account !== account) throw new Refused(409, "the phone and account do not match");
+        } else if (account !== null) {
+          const bound = one("SELECT serial FROM phones WHERE customer = ? AND account = ?", customer, account);
+          if (!bound) throw new Refused(404, "you have no such account");
+          phone = bound.serial;
+        }
         const { open } = one("SELECT count(*) AS open FROM tasks WHERE customer = ? AND status NOT IN ('done', 'failed', 'cancelled')", customer);
         if (open >= 1000) throw new Refused(429, "1000 tasks are open already");
         const id = randomUUID();
         run(
-          "INSERT INTO tasks (id, customer, ref, goal, phone, status, max_steps, max_ms, created, updated) VALUES (?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?)",
-          id, customer, ref, goal, phone, max_steps, max_ms, clock(), clock(),
+          "INSERT INTO tasks (id, customer, ref, goal, phone, account, status, max_steps, max_ms, created, updated) VALUES (?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?)",
+          id, customer, ref, goal, phone, account, max_steps, max_ms, clock(), clock(),
         );
         say(id, "status", "queued");
         return one("SELECT * FROM tasks WHERE id = ?", id);
@@ -189,6 +260,9 @@ export function openStore(folder, clock = Date.now) {
     letGo: (id) => run("UPDATE tasks SET hold_until = 0 WHERE id = ?", id),
     start: (id, serial) =>
       together(() => {
+        // A CLI binding can change while the asynchronous Surface claim is pending.
+        const task = one("SELECT * FROM tasks WHERE id = ? AND status = 'queued'", id);
+        if (!task || !eligible(task).includes(serial)) return false;
         run("UPDATE tasks SET serial = ? WHERE id = ?", serial, id);
         return move(id, ["queued"], "running");
       }),

@@ -147,14 +147,14 @@ The rules know English and French button names. A button with no name, or in ano
 
 | Request | What it does |
 | --- | --- |
-| `POST /v1/tasks` | `goal`, and if you like `phone`, `max_steps` (200, up to 5000), `max_minutes` of work (60, up to 1440) and your own `id`. The same `id` again gives the same task. |
+| `POST /v1/tasks` | `goal`, and if you like `account`, `phone`, `max_steps` (200, up to 5000), `max_minutes` of work (60, up to 1440) and your own `id`. The same `id` again gives the same task. |
 | `GET /v1/tasks`, `GET /v1/tasks/{task}` | The tasks, newest first, with `status`, `limit` and `before`; or one of them. |
 | `GET /v1/tasks/{task}/events?after={n}` | Every step and what came of it. |
 | `POST /v1/tasks/{task}/pause`, `resume`, `cancel` | Takes effect before the next touch. |
 | `POST /v1/tasks/{task}/approvals/{id}` | `{"approve": true}` or `false`, with a `note` for the model. Needs the `approve` key. |
 | `GET /v1/phones` | Your phones, and whether they are on and busy. |
 
-A task is `queued`, `running`, `waiting` for a yes or no, `needs_person`, `paused`, `done`, `failed` or `cancelled`. `reason` says why. A phone is kept on its screen for 15 minutes while a person is needed (`PHONE_AGENT_HOLD_MINUTES`). Then it is freed, and a question nobody answered is withdrawn and the task paused.
+A task is `queued`, `running`, `waiting` for a yes or no, `needs_person`, `paused`, `done`, `failed` or `cancelled`. `reason` says why. A phone is kept on its screen for 15 minutes while a person is needed there (`PHONE_AGENT_HOLD_MINUTES`). When the program itself failed, such as a model that cannot be reached, the task waits for the operator but its phone goes back at once. Then it is freed, and a question nobody answered is withdrawn and the task paused.
 
 A task stays on the phone it began on. After a restart it goes on from its last step. If the program stopped in the middle of one, the model is told that the step may or may not have happened.
 
@@ -163,6 +163,24 @@ A task stays on the phone it began on. After a restart it goes on from its last 
 A phone belongs to one customer, and a key reaches only that customer's tasks and phones. Another's are answered as if they did not exist. Before a phone goes to someone else, wipe it: it holds the last customer's accounts.
 
 They still share this computer, its Surface service and one database file, which keeps goals, typed text and the pictures of approvals in plain form. The service listens on this computer only. Put a server with HTTPS in front of it before others use it.
+
+### Reserve a phone for a local account alias
+
+An operator can restrict a customer’s phone to one alias. For a phone already assigned to `ana`, run the following from `phone-agent`.
+
+```sh
+node src/main.mjs account bind ana qa-1 emulator-5554
+node src/main.mjs account list ana
+```
+
+Send `{"goal":"Read the local fixture title","account":"qa-1"}` to `POST /v1/tasks`. Surface resolves the alias to its phone when it queues the task and checks the pairing again when the task starts. If you also supply `phone`, it must match. The customer’s `GET /v1/phones` and task responses include `account` when assigned.
+
+- An alias is unique within a customer. Use 1–64 case-sensitive ASCII letters, digits, dots, underscores or dashes, starting with a letter or digit. Only use opaque local names. Keep credentials and personal information out of aliases.
+- Omitting `account` limits the scheduler to unbound phones. A general job waits if none are available. Specifying a bound phone without its matching alias returns 409. A phone or alias outside the customer’s inventory returns 404.
+- Existing stores upgrade on first open. Existing phones and jobs begin unbound. Stop the previous server before upgrading so all schedulers enforce these rules. Restarting keeps the mappings and the task’s original phone.
+- Finish or cancel all jobs pinned to the phone before changing its binding or taking the phone back. Use `node src/main.mjs account unbind ana qa-1` to return the phone to the customer’s general pool. Review the device’s data first because queued general tasks can start immediately.
+
+The alias controls scheduling only. The service cannot verify who is signed into an app, prevent account changes on the device, clear app data or enforce this mapping for tools that access Surface directly. Each customer’s task keys can request any of that customer’s aliases.
 
 ## Settings
 

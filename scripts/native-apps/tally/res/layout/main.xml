@@ -1,0 +1,12 @@
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent" android:layout_height="match_parent"
+    android:padding="24dp" android:orientation="vertical">
+    <TextView android:id="@+id/count" android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:text="@string/empty" android:textSize="22sp"/>
+    <Button android:id="@+id/add" android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:text="@string/add"/>
+    <Button android:id="@+id/remove" android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:text="Check out"/>
+    <Button android:id="@+id/reset" android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:text="Reset"/>
+</LinearLayout>

@@ -117,6 +117,9 @@ impl Sdk {
     /// Looks where Android Studio and the command-line tools put it. `adb` is the
     /// program Surface was told to use, which lies in the SDK too.
     pub fn find(adb: &str) -> Result<Self, String> {
+        if adb == "off" {
+            return Err("Android discovery is disabled with --adb off".into());
+        }
         let mut places: Vec<PathBuf> = Vec::new();
         if let Some(root) = Path::new(adb).parent().and_then(Path::parent) {
             places.push(root.into());

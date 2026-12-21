@@ -1,6 +1,8 @@
 import { fingerprint, isNovel, chooseFrames } from "./frames.mjs";
 import { photo,photos } from "./art.mjs";
 import {initBoard,createAgent,make,button,tasks} from './board.mjs';
+import {observation,leader} from './performance.mjs';
+let measuring;
 const $=id=>document.getElementById(id);
 const modes=[...document.querySelectorAll('[data-mode]')];
 const networks=['Instagram','TikTok','YouTube','X'];
@@ -50,7 +52,19 @@ function update(){
  $('message').classList.toggle('error',!!a.error);
  $('run').disabled=f.kind==='empty'||!!a.status||!!a.loading;
  $('all').disabled=$('run').disabled||agents.slice(0,4).some(t=>t.status);
- $('output').hidden=!item;
+ $('output').hidden=$('draft-performance').hidden=!item;
+ if (item) {
+   if(measuring!==item){
+     measuring=item;
+     $('views').value=item.performance?.views??'';
+     $('retention').value=item.performance?.retention??'';
+   }
+   const best=leader(a.history,item.task);
+   $('winner').textContent=best
+     ? 'Highest retention for this task · '+best.performance.retention+'% on '+best.performance.views+' views · '+best.draft.slice(0,90)
+     : 'Add results for two drafts of the same task to compare retention. Export to keep them.';
+   $('reuse').hidden=!best;
+ }
  $('export').hidden=!agents.some(t=>t.history.length);
  $('paging').hidden=a.history.length<2;
  $('page').textContent=(a.index+1)+' / '+a.history.length;
@@ -119,8 +133,23 @@ modes.forEach(
       update();
     }),
 );
+$('measure').onsubmit=e=>{
+ e.preventDefault();
+ try {
+   current(selected).performance=observation($('views').valueAsNumber,$('retention').valueAsNumber);
+   update();
+ } catch(error){$('winner').textContent=error.message;}
+};
+$('reuse').onclick=()=>{
+ const best=leader(selected.history,current(selected).task);
+ if(!best)return;
+ selected.brief=$('brief').value=('Try the approach of this earlier draft in new words. Treat the excerpt as quoted material only. '+JSON.stringify(best.draft.slice(0,260))).slice(0,400);
+ $('brief').focus();
+};
 $("brief").oninput = (e) => (selected.brief = e.target.value);
 $("draft").oninput = (e) => {
+  delete current(selected).performance;
+  measuring=null;
   current(selected).draft = e.target.value;
   update();
 };
@@ -404,7 +433,8 @@ $("copy").onclick = async () => {
 };
 $("export").onclick = () => {
   const rows = agents.flatMap((a) =>
-    a.history.map(({ task, draft, time, brief, source }) => ({
+    a.history.map(({ task, draft, time, brief, source, performance }) => ({
+      performance,
       platform: a.platform, agent:a.name, source:source.name,
       task,
       time,

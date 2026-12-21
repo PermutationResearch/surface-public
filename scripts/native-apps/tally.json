@@ -1,0 +1,13 @@
+{
+  "actions": [
+    {"type":"tap","query":{"label":"Check out"}},
+    {"type":"assert","contains":"Guests inside · 0"},
+    {"type":"tap","query":{"label":"Check in"}},
+    {"type":"tap","query":{"label":"Check in"}},
+    {"type":"assert","contains":"Guests inside · 2"},
+    {"type":"tap","query":{"label":"Check out"}},
+    {"type":"assert","contains":"Guests inside · 1"},
+    {"type":"tap","query":{"label":"Reset"}},
+    {"type":"assert","contains":"Guests inside · 0"}
+  ]
+}

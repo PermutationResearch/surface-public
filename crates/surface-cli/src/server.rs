@@ -39,6 +39,12 @@ fn object(body: &[u8]) -> Result<Value> {
     }
     Ok(value)
 }
+pub fn dashboard(key: &str) -> Response {
+    // The only nonempty value is a fresh hexadecimal ID for this server process.
+    let html = include_str!("home.html").replacen("__SURFACE_DASHBOARD_KEY__", key, 1);
+    (200, "text/html; charset=utf-8", html.into_bytes())
+}
+
 pub fn dispatch(
     world: &World,
     method: &str,
@@ -50,11 +56,7 @@ pub fn dispatch(
     let parts = path.trim_start_matches('/').split('/').collect::<Vec<_>>();
     match (method, parts.as_slice()) {
         ("GET", ["health"]) => Ok(ok(json!({"ok":true}))),
-        ("GET", ["" | "canvas"]) => Ok((
-            200,
-            "text/html; charset=utf-8",
-            include_bytes!("home.html").to_vec(),
-        )),
+        ("GET", ["" | "canvas"]) => Ok(dashboard("")),
         ("GET", ["inter-regular.otf"]) => Ok((200, "font/otf", font::REGULAR.to_vec())),
         ("GET", ["inter-semibold.otf"]) => Ok((200, "font/otf", font::SEMIBOLD.to_vec())),
         ("GET", ["favicon.ico"]) => Ok((204, "image/x-icon", vec![])),

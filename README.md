@@ -1,12 +1,26 @@
 # Surface
 
+Run the standalone app with Python 3.10 or later and a browser. No Cargo, pip, Node, package install or JavaScript build step is required for this path.
+
+```sh
+./surface serve --local-dashboard --bind 127.0.0.1:8790
+```
+
+Open [Surface](http://127.0.0.1:8790/canvas). The local dashboard uses a temporary key. Use it on a trusted Mac. Omit `--local-dashboard` to require a bearer token. The server accepts only loopback connections. Use `--adb off` or `--no-ios` to disable individual device transports.
+
+Open **Builds** to run [native development APKs and IPAs](STANDALONE.md#native-development-builds). Select **Native only** to require Surface’s experimental DEX or ARM64 interpreter. The [packaged web runtime](STANDALONE.md#run-a-packaged-app) uses local Chrome or Chromium for bundled Capacitor and WebView apps.
+
+[Standalone implementation and limits](STANDALONE.md) covers the new server, dashboard, simulator, phone transports and persistence. The iPhone launcher defaults to this implementation. Existing installs and the original Rust workspace remain available for rollback.
+
+## Original Rust workspace
+
 Surface runs mobile UI simulations in one local Rust process. Supply a JSON element tree or a supported JSX or SwiftUI fragment, drive the session with actions, then check its accessibility tree, assertions or pixels. OptChat adds a persistent chat and a scripted ticket demo.
 
 Three more programs are in this repository, each with its own README:
 
 - [`rn-host`](rn-host/README.md) runs a real React Native screen, with React itself, and turns it into an app that Surface can open. It has a simulated Bluetooth radio with fake devices, and a tool that grades Surface's drawing against the same screen on a real phone. It needs Node.js 22.15 or later.
 - [`social-vision`](social-vision/README.md) is a separate Mac dashboard that reads shared tabs, clips and screenshots, and drafts posts with a local model. It runs on its own port and posts nothing.
-- [`phone-agent`](phone-agent/README.md) gives goals to a vision model that works on real phones through Surface. It has a saved queue of tasks, an HTTP API for customers, and asks before it sends, buys or deletes. [`scripts/cloud-phones`](scripts/cloud-phones/README.md) has an untried plan and scripts to run its phones in containers on a rented server.
+- [`phone-agent`](phone-agent/README.md) gives goals to a vision model that works on real phones through Surface. It has a saved queue of tasks, an HTTP API for customers, and asks before it sends, buys or deletes. See [the local Android test loop](STANDALONE.md#local-android-test-loop) for boot, interaction and restart checks. [`scripts/cloud-phones`](scripts/cloud-phones/README.md) has an untried plan and scripts to run its phones in containers on a rented server.
 
 ## Start a server
 
@@ -22,6 +36,71 @@ On macOS, `bash scripts/install-macos.sh` builds the CLI, installs it in `~/.loc
 Open [the simulators](http://127.0.0.1:8787/canvas). Copy the token from the checkout, paste it into **Local access token** and click **Connect**. On macOS `pbcopy < var/optchat/access-token` copies it, in PowerShell `Get-Content var\optchat\access-token | Set-Clipboard`, and on Linux `cat var/optchat/access-token` shows it. The token stays in the tab's session storage. Reload old tabs after an upgrade. **New simulator** opens one or many screens of an app, and can let an agent run the app's example on each. Select a screen to see its layers, leave comments for the next agent, and read under **Activity** what was done and what the agent remembers. **Control** lets you tap, scroll and type on it. Screens that agents open through the API appear by themselves.
 
 Set `SURFACE_ASSETS` to the one folder `Image` nodes may load PNG and JPEG files from. Without it, or for a file outside it, an image paints as a labeled box.
+
+## Local iPhone VM on Apple silicon
+
+[Surface's launcher](scripts/ios-vm.sh) uses an iPhone 16 guest from an Apple iOS 26.6.2 IPSW with guest modifications. It connects directly to the local VM socket. The dashboard and controls run in Surface. They require no vphone account, Launchpad subscription, Xcode Simulator, ADB or separate automation HTTP server.
+
+For an already provisioned machine, run `scripts/ios-vm.sh up` from this checkout. Open [Surface on port 8788](http://127.0.0.1:8788/) and choose **Surface16**. The launcher enables `--local-dashboard` so the browser connects automatically with a temporary key. Use this mode only on a trusted Mac. Other local programs can also request dashboard access. The saved API token stays out of the page. Normal `surface serve` still asks for it. Keep the VM upright and use the full display. **1:1** maps a guest pixel to a display pixel at the current browser zoom. **Fit** shows the whole phone. **Save PNG** returns the original full-size lossless frame. Surface rejects a compressed fallback. The canvas polls for PNGs with a half-second delay between frames. Use the VM window for fluid motion.
+
+**Control** supports taps, long presses, swipes, text entry and Home. Back looks for an explicit Back button. Other navigation controls can be tapped directly. The REST device ID is `ios-vm-Surface16`. Coordinates in actions and trees are display pixels. Only elements exposed by the guest accessibility tree appear as layers.
+
+During setup, open `scripts/ios-vm.sh serve` in a second terminal. The dashboard samples the extracted files every 10 seconds with Python 3 and reads the uncompressed sizes from the ZIP directory of each IPSW. It uses the average write speed since extraction started on macOS. After two minutes without a write it marks the previous estimate as paused. The time excludes restore and first boot. Keep `SURFACE_IOS_IPSWS` the same for creation and the dashboard. If the archive pair cannot be identified, only the extracted byte count is available.
+
+Stop the server with Ctrl-C. The VM runs independently until `scripts/ios-vm.sh stop`. Use `scripts/ios-vm.sh status` to list machines, `start` to boot just the VM, or `serve` to start just the dashboard. To include the VM in a normal Surface server alongside Android, set `SURFACE_IOS_VM_SOCKET` to the absolute path of its `vphone.sock` and omit `--adb off`.
+
+### Reproduce the host and provision a new VM
+
+Use a macOS Apple silicon host that passes the runtime preflight, Git and Python 3.10 or later. Allow space for both firmware archives, temporary restore files and a growing 32 GB virtual disk. The launcher prefers the dedicated `/Volumes/SurfaceIOS/surface-vphone` when mounted, then `/Volumes/SurfaceAndroid/surface-vphone`. To remount a dedicated workspace after reboot, run `hdiutil attach -nobrowse /Volumes/LaCie/SurfaceIOS.sparsebundle`. Set `SURFACE_IOS_HOME` to another absolute APFS directory if needed and keep it set for later commands. `SURFACE_IOS_IPSWS` can point to a separate firmware cache. Use `SURFACE_IOS_MACHINE` and `SURFACE_IOS_PORT` to override the machine name and port.
+
+```bash
+scripts/ios-vm.sh fork       # create or check the local source branch
+scripts/ios-vm.sh runtime    # verify the matching release bundle and check the Mac
+scripts/ios-vm.sh build      # check the standalone launcher or build the optional Rust server
+scripts/ios-vm.sh create     # first time only, requires network and Apple restore signing
+scripts/ios-vm.sh up
+```
+
+For an existing firmware cache, use `scripts/ios-vm.sh create-cached` in place of `create`. This checks the local IPSW manifests for the iPhone 16 and cloudOS builds, then passes both local paths explicitly. Missing or ambiguous firmware stops setup. Restore still contacts Apple for signing. The standard creation path first exercises DFU in a disposable VM. A cold launch may miss the pinned host’s 30-second ECID deadline, so the check allows a warm-up and measures a second launch when needed. Run `scripts/ios-vm.sh dfu-check` to test this independently.
+
+On an external volume with the matching cloudOS 26.4 driver in `gpu-drivers/26.4_23E5207q/AppleParavirtGPUMetalIOGPUFamily.bundle`, `create-cached` uses a separate restore step. It uses the pinned fork’s standalone hypervisor, built locally with Make and the Apple command-line tools if needed. The two-CPU guest uses 2 GB during setup. Its disk stays on the external volume. The host keeps the small NVRAM and SEP storage files in a private directory on the startup disk during restore, then copies them back after shutdown. This keeps a slow disk from timing out the guest’s `commit_sep_os` step. Keep the driver with its matching firmware cache. A new machine without this driver uses the host’s normal cloudOS provisioning.
+
+`scripts/ios-vm.sh restore-prepared` is for a stopped, newly prepared and patched VM with an empty disk. It refuses an allocated disk. Check `<machine>.restore.log` and `<machine>.install.log` in the VM home for the individual stages. The installer needs more than 50 GiB free on the VM volume and sufficient backing storage. If restore completed and installation stopped, run `scripts/ios-vm.sh install` to retry only installation with the saved disk and firmware. This checks the restore log, receipt and saved state first. The external path ends after installation. Use `start` followed by `check` for first boot verification. Keep VM logs private because they can contain device identifiers.
+
+On the two default external volumes, the launcher keeps the pinned release bundle in `~/Library/Application Support/Surface/vphone-3.1.1/` and verifies its signature before launch. Loading the host from a busy external disk can exceed the temporary VM’s ECID timeout. If the installed bundle is missing, the launcher can restore it from the external `runtime/VPhone.bundle`.
+
+The source fork lives in `source/` under the VM home. A dedicated iOS volume can reuse the original SurfaceAndroid fork and release archive when mounted. Its base is [vphone-cli 3.1.1](https://github.com/Lakr233/vphone-cli/tree/ca6644837e20ada2c931de0c5a9ed4bafee5ae6e), commit `ca6644837e20ada2c931de0c5a9ed4bafee5ae6e`. The launcher keeps local commits, checks ancestry and never pulls on startup. Preserve [the MIT notice](https://github.com/Lakr233/vphone-cli/blob/3.1.1/LICENSE) and third-party notices when redistributing. Apple firmware is separate and stays outside this checkout.
+
+By default the launcher uses the pinned release bundle after SHA-256 and code signature checks during setup. To compile the local fork, use `scripts/ios-vm.sh build-host` with Xcode installed, then `export SURFACE_IOS_HOST=source` before creating or starting a VM. A missing source build fails explicitly. You can run the prebuilt host without compiling it. The standard creation path checks first boot and then stops the VM. A failed create leaves its files intact for diagnosis. Check [the pinned VM guide](https://github.com/Lakr233/vphone-cli/blob/3.1.1/Documents/en/machines/create-and-run.md) before retrying a stage.
+
+With a running VM, run `scripts/ios-vm.sh check` for a read-only check of discovery, pixels and accessibility through the standalone device routes. The optional Rust check uses Node 22.15+. It prints the version, dimensions and layer count.
+
+Run the isolated protocol test with Node 22.15+ using `node scripts/test-ios-vm.cjs /path/to/surface`. Add `--browser` with Playwright installed to test the canvas and PNG download. This test uses a socket fixture and requires no firmware.
+
+## Saved Samsung on Apple silicon
+
+For a configured SM-S916B, run `/usr/bin/python3 scripts/samsung-phone.py --install` once
+before starting Surface. This registers the local `com.surface.samsung` launch agent.
+Keep this checkout in place. The Mac login service installed by
+`bash scripts/install-macos.sh` and ordinary `surface serve` launches request the same
+phone. Servers started with `--adb off` skip it.
+
+Surface uses `~/Samsung-Phone-Emulator/tools/macos/run-stock.sh` with 4 GiB RAM,
+`DM2Q_SLOW_DISK=1`, and `boot-inputs/S23`. It waits for LaCie and mounts
+`/Volumes/LaCie/surface-android.sparseimage` at `/Volumes/SurfaceAndroid` if needed.
+Keep `run-macos/S23-disk.img` and its adjacent EFS and hardware vault files
+together. If any are missing the launcher stops before first-run setup.
+The firmware inputs stay separate from the writable disk.
+
+To reopen a closed phone, choose **+ Phone → SM-S916B** or use
+`surface phone start SM-S916B`. The guest registers its own ADB serial.
+Use `adb devices -l` to find it. A second `adb connect` to the same port
+can interrupt the connection. On a new Mac, approve its key on the phone.
+The saved authorization belongs to the same Mac user and ADB key.
+
+The phone can take several minutes to appear on slow storage.
+Check `~/Library/Logs/surface-samsung.log` for boot progress and
+`~/Library/Logs/surface.log` for discovery errors.
 
 ## Real Android phones
 

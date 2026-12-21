@@ -24,9 +24,9 @@ export function makeRunner({
   const free = (task) => surface.release(task.serial, agentOf(task.id)).catch(() => {});
 
   // Stop, unless the owner has stopped it first. The phone is kept for a while
-  // when a person has to do something on this very screen.
-  async function settle(task, status, { reason, result } = {}) {
-    const keep = status === "needs_person";
+  // when a person has to do something on this very screen. A program that
+  // failed is not on the screen, so its phone goes back at once.
+  async function settle(task, status, { reason, result, keep = status === "needs_person" } = {}) {
     const moved = store.move(task.id, ["running"], status, { reason, result, hold: keep ? clock() + holdMs : 0 });
     if (!moved || !keep) await free(task);
   }
@@ -77,7 +77,7 @@ export function makeRunner({
         if (event !== null) store.outcome(event, "unknown, the phone did not answer");
         else store.say(id, "problem", shown);
         log(`task ${id}:`, error.fatal === undefined ? error : error.message);
-        if (error.fatal !== false || failures >= 6) return settle(task, "needs_person", { reason: shown });
+        if (error.fatal !== false || failures >= 6) return settle(task, "needs_person", { reason: shown, keep: false });
         await sleep(Math.min(retryMs * 2 ** failures, 60_000), undefined, { signal }).catch(() => {});
       }
     }
@@ -104,11 +104,10 @@ export function makeRunner({
     for (const task of queued) {
       if (closing || working.size >= parallel) return;
       if (working.has(task.id)) continue;
-      const own = store.phonesOf(task.customer);
-      // Once begun, a task stays on its phone: its apps and drafts are there.
-      const wanted = task.serial ?? task.phone;
-      const fits = (wanted ? own.filter((serial) => serial === wanted) : own).filter((serial) => phones.has(serial));
-      const why = fits.length ? "waiting for a phone to be free" : own.length ? "waiting for a phone that is on" : "you have no phone yet";
+      const eligible = store.eligible(task);
+      const fits = eligible.filter((serial) => phones.has(serial));
+      const why = fits.length ? "waiting for a phone to be free" : eligible.length ? "waiting for a phone that is on"
+        : store.phonesOf(task.customer).length ? "waiting for a matching phone" : "you have no phone yet";
       let serial = null;
       for (const one of fits.filter((one) => !held.has(one)))
         try {
@@ -129,9 +128,10 @@ export function makeRunner({
       held.add(serial);
       const stop = new AbortController();
       const done = work(task.id, stop.signal)
-        .catch((error) => {
+        .catch(async (error) => {
           log(error);
           store.move(task.id, ["running"], "needs_person", { reason: "The program failed at this step." });
+          await free({ ...task, serial });
         })
         .finally(() => {
           working.delete(task.id);

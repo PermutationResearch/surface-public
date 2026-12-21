@@ -140,6 +140,7 @@ test("a password or a robot check stops the task before the model is asked", asy
     const id = add("Get in");
     runner.start();
     assert.match((await reach(id, "needs_person")).reason, why);
+    assert.ok(phones.phones.get("P1").claim && store.held().has("P1"), "the phone is kept for the person on this screen");
     assert.equal(model.asked.length, 1);
     assert.equal(phones.phones.get("P1").acts.length, 1);
     // Going on changes nothing while the check is still there.
@@ -248,6 +249,25 @@ test("a broken phone or model is tried again, then left to a person", async (t) 
   const other = dead.add("b");
   dead.runner.start();
   assert.match((await dead.reach(other, "needs_person")).reason, /operator/);
+});
+
+test("a program that failed frees its phone at once; nobody on the screen can mend it", async (t) => {
+  const { phones, store, add, reach, runner } = await setUp(t, { model: scriptedModel(() => { throw new Failure("no program", true); }) });
+  const id = add("a");
+  runner.start();
+  await reach(id, "needs_person");
+  await until(() => phones.phones.get("P1").claim === null, "the release");
+  assert.equal(store.held().size, 0);
+  assert.equal(store.holding().length, 0);
+});
+
+test("a task whose run broke frees its phone", async (t) => {
+  const { phones, store, add, reach, runner } = await setUp(t, { model: scriptedModel(plan("done")) });
+  store.approved = () => { throw Error("the database broke"); };
+  const id = add("a");
+  runner.start();
+  assert.match((await reach(id, "needs_person")).reason, /program failed/);
+  await until(() => phones.phones.get("P1").claim === null, "the release");
 });
 
 test("the same useless step is not repeated for ever", async (t) => {

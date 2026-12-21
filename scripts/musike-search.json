@@ -1,0 +1,1 @@
+{"actions":[{"type":"tap","query":{"label":"Search music"}},{"type":"type","query":{"role":"TextInput"},"text":"surface test"},{"type":"wait","query":{"label":"surface test"}}]}

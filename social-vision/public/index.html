@@ -76,6 +76,15 @@
 <textarea id="draft" rows="5" aria-label="Edit draft" disabled></textarea>
 <div class="line"><span id="chars"></span><button id="copy">Copy draft</button></div>
 </div>
+<details id="draft-performance" hidden><summary>Draft performance</summary>
+<form id="measure">
+<label>Views<input id="views" type="number" min="1" step="1" required></label>
+<label>Average retention (%)<input id="retention" type="number" min="0" max="100" step="any" required></label>
+<button type="submit">Save results</button>
+</form>
+<p id="winner" role="status"></p>
+<button id="reuse" hidden>Use leading draft in brief</button>
+</details>
 <details id="evidencePanel" hidden><summary id="evidenceTitle">Visual evidence</summary><div id="evidence"></div></details>
 <button id="export" hidden>Export drafts ↓</button>
 </div></div>

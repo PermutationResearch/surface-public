@@ -69,9 +69,16 @@ fn start(phones: &Phones, name: &str, args: &[String], once: bool) -> Result<Str
         }
     }
     eprintln!("starting {name}");
-    let limit = if once { FIRST_START_LIMIT } else { BOOT_LIMIT };
+    let samsung = phones.is_samsung(name);
+    let limit = if samsung {
+        Duration::from_secs(3 * 3600)
+    } else if once {
+        FIRST_START_LIMIT
+    } else {
+        BOOT_LIMIT
+    };
     let phone = wait_for(phones, name, limit)?;
-    if is("--slim") {
+    if is("--slim") && !samsung {
         phone.slim(&Value::Null)?;
     }
     Ok(phone.summary()["id"].as_str().unwrap_or("").into())
