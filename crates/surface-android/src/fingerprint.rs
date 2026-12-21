@@ -53,7 +53,11 @@ impl Fingerprint {
         ];
 
         for (key, value) in props {
-            let _ = adb.shell(serial, &format!("setprop {key} {value}"), Duration::from_secs(5));
+            let _ = adb.shell(
+                serial,
+                &format!("setprop {key} {value}"),
+                Duration::from_secs(5),
+            );
         }
 
         let _ = adb.shell(
