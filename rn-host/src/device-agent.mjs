@@ -1,4 +1,4 @@
-```javascript
+
 // device-agent.mjs
 // Collects real device metadata (via adb when a serial is present) and posts it.
 
