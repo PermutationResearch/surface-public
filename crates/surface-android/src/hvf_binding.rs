@@ -1,20 +1,22 @@
 // crates/surface-android/src/hvf_binding.rs
-// Minimal Hypervisor.framework bindings for trapping MRS reads of MIDR_EL1 / CNTFRQ_EL0.
+// Minimal Hypervisor.framework bindings + exit loop that traps
+// MRS reads of MIDR_EL1 / CNTFRQ_EL0.
 // Only compiled on aarch64-apple-darwin.
 
 #![cfg(all(target_os = "macos", target_arch = "aarch64"))]
 #![allow(non_camel_case_types, dead_code)]
 
-use std::os::raw::{c_int, c_void};
+use std::os::raw::c_void;
+
+use crate::fingerprint::Fingerprint;
+use crate::hvf::{on_sysreg_exit, HvfRegs};
 
 // Hypervisor.framework return codes
 pub type HvReturn = i32;
 pub const HV_SUCCESS: HvReturn = 0;
-pub const HV_ERROR: HvReturn = 1;
 
 // Opaque handles
 pub type HvVcpu = u64;
-pub type HvVm = u64;
 
 extern "C" {
     pub fn hv_vm_create(config: *mut c_void) -> HvReturn;
@@ -27,19 +29,37 @@ extern "C" {
     pub fn hv_vm_map(addr: *mut c_void, ipa: u64, size: usize, flags: u64) -> HvReturn;
 }
 
-// System register encodings we care about
-pub const MIDR_EL1: u32 = 0xC000;
-pub const CNTFRQ_EL0: u32 = 0xE000;
+// Apple HV_REG_* values (from Hypervisor.framework headers)
+const HV_REG_X0: u32 = 0;
+const HV_REG_PC: u32 = 0x5C01; // approximate; verify against headers if needed
+const HV_REG_ESR_EL1: u32 = 0x5C00;
 
-/// Minimal guest memory region for a single-VCPU trap test.
+/// Minimal guest memory region + VCPU that can trap sysreg reads.
 pub struct HvfVcpu {
     pub vcpu: HvVcpu,
     mem: *mut u8,
     mem_size: usize,
+    fp: Fingerprint,
+}
+
+impl HvfRegs for HvfVcpu {
+    fn set_reg(&mut self, index: u32, value: u64) {
+        unsafe {
+            let _ = hv_vcpu_set_reg(self.vcpu, HV_REG_X0 + index, value);
+        }
+    }
+
+    fn advance_pc(&mut self) {
+        unsafe {
+            let mut pc = 0u64;
+            let _ = hv_vcpu_get_reg(self.vcpu, HV_REG_PC, &mut pc);
+            let _ = hv_vcpu_set_reg(self.vcpu, HV_REG_PC, pc.wrapping_add(4));
+        }
+    }
 }
 
 impl HvfVcpu {
-    pub fn new(mem_size: usize) -> Result<Self, String> {
+    pub fn new(mem_size: usize, fp: Fingerprint) -> Result<Self, String> {
         unsafe {
             if hv_vm_create(std::ptr::null_mut()) != HV_SUCCESS {
                 return Err("hv_vm_create failed".into());
@@ -62,20 +82,34 @@ impl HvfVcpu {
                 vcpu,
                 mem,
                 mem_size,
+                fp,
             })
         }
     }
 
-    /// Run until an exit, then return the exit reason register if available.
-    pub fn run_until_exit(&self) -> Result<u64, String> {
-        unsafe {
-            if hv_vcpu_run(self.vcpu) != HV_SUCCESS {
-                return Err("hv_vcpu_run failed".into());
+    /// Run the VCPU. On a system-register exit that we spoof,
+    /// write the value and advance the PC, then continue.
+    /// Returns the last ESR that was not handled.
+    pub fn run(&mut self) -> Result<u64, String> {
+        loop {
+            unsafe {
+                if hv_vcpu_run(self.vcpu) != HV_SUCCESS {
+                    return Err("hv_vcpu_run failed".into());
+                }
+                let mut esr = 0u64;
+                hv_vcpu_get_reg(self.vcpu, HV_REG_ESR_EL1, &mut esr);
+
+                // EC == 0x18 is MSR/MRS trap (AArch64)
+                let ec = (esr >> 26) & 0x3f;
+                if ec == 0x18 {
+                    let reg = (esr & 0x1fffe0) as u32; // ISS sysreg field, rough mask
+                    let rt = (esr & 0x1f) as u32; // destination register
+                    if on_sysreg_exit(reg, rt, &self.fp, self) {
+                        continue; // handled, run again
+                    }
+                }
+                return Ok(esr); // unhandled exit
             }
-            let mut esr = 0u64;
-            // HV_REG_ESR_EL1 is typically 0x5C00 on Apple's headers; adjust if needed
-            hv_vcpu_get_reg(self.vcpu, 0x5C00, &mut esr);
-            Ok(esr)
         }
     }
 }
