@@ -6,7 +6,6 @@ members = ["crates/surface-core", "crates/surface-runtime", "crates/surface-optc
 version = "0.1.0"
 edition = "2021"
 license = "MIT"
-description = "Agent-native mobile UI simulator"
 
 [workspace.dependencies]
 serde = { version = "1", features = ["derive"] }
