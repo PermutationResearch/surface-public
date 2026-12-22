@@ -2296,6 +2296,25 @@ printf '%s\n' "$0" /bin/sh 4 sh "$0/emulator" "$0" -no-window > avd/emu-launch-p
         )
     }
 
+    /// Change the stand-in `adb`. A shell writes this too: while this program has
+    /// it open, a command that another test starts at that moment holds it open
+    /// as well, and Linux then refuses to run it.
+    #[cfg(unix)]
+    fn change_adb(dir: &std::path::Path, changes: &[(&str, &str)]) {
+        let mut script = fs::read_to_string(dir.join("adb")).unwrap();
+        for (from, to) in changes {
+            assert!(script.contains(from), "nothing to change: {from}");
+            script = script.replace(from, to);
+        }
+        fs::write(dir.join("adb.new"), script).unwrap();
+        let made = std::process::Command::new("sh")
+            .args(["-c", r#"cat "$0/adb.new" > "$0/adb""#])
+            .arg(dir)
+            .status()
+            .unwrap();
+        assert!(made.success());
+    }
+
     #[cfg(unix)]
     fn pretend_dir(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("surface-{name}-{}", std::process::id()));
@@ -2308,15 +2327,16 @@ printf '%s\n' "$0" /bin/sh 4 sh "$0/emulator" "$0" -no-window > avd/emu-launch-p
     fn saved_samsung_answers_after_a_slow_window_query() {
         let dir = pretend_dir("samsung");
         let phones = pretend(&dir);
-        let adb = dir.join("adb");
-        let script = fs::read_to_string(&adb)
-            .unwrap()
-            .replace(r"Pixel_A\nSdk\n14", r"\nSM-S916B\n13")
-            .replace(
-                r#""dumpsys window"*) echo"#,
-                r#""dumpsys window"*) sleep 5; echo"#,
-            );
-        fs::write(adb, script).unwrap();
+        change_adb(
+            &dir,
+            &[
+                (r"Pixel_A\nSdk\n14", r"\nSM-S916B\n13"),
+                (
+                    r#""dumpsys window"*) echo"#,
+                    r#""dumpsys window"*) sleep 5; echo"#,
+                ),
+            ],
+        );
         phones.look();
         let summary = phones.named("SM-S916B").unwrap().summary();
         assert_eq!(summary["emulated"], false, "no Android SDK console");
@@ -2519,9 +2539,7 @@ printf '%s\n' "$0" /bin/sh 4 sh "$0/emulator" "$0" -no-window > avd/emu-launch-p
             let dir = pretend_dir(&format!("lost-{real}"));
             let phones = pretend(&dir);
             if real {
-                let adb = dir.join("adb");
-                let script = fs::read_to_string(&adb).unwrap();
-                fs::write(adb, script.replace(r"Pixel_A\nSdk\n14", r"\nSM-S916B\n13")).unwrap();
+                change_adb(&dir, &[(r"Pixel_A\nSdk\n14", r"\nSM-S916B\n13")]);
             }
             let (on, running) = (dir.join("on"), dir.join("avd/hardware-qemu.ini.lock"));
             let lose = || {
@@ -2774,14 +2792,15 @@ printf '%s\n' "$0" /bin/sh 4 sh "$0/emulator" "$0" -no-window > avd/emu-launch-p
     fn a_replaced_password_is_emptied_first() {
         let dir = pretend_dir("password");
         let phones = pretend(&dir);
-        let adb = dir.join("adb");
-        let script = fs::read_to_string(&adb).unwrap().replace(
-            r#"  *"dumpsys window"*)"#,
-            r#"  *uiautomator*) cat screen;;
+        change_adb(
+            &dir,
+            &[(
+                r#"  *"dumpsys window"*)"#,
+                r#"  *uiautomator*) cat screen;;
   *"input "*) echo "$*" >> inputs;;
   *"dumpsys window"*)"#,
+            )],
         );
-        fs::write(adb, script).unwrap();
         let phone = phones.get("emulator-5554").unwrap();
         for (held, deletes) in [("•••", 3), ("", 0)] {
             let field = format!(
