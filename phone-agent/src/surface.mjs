@@ -2,8 +2,47 @@
 import { readFile } from "node:fs/promises";
 import { Failure } from "./http.mjs";
 
+// Surface turns away the 65th request it is asked at once. The rest are for
+// whoever else uses it, such as its own page.
+const AT_ONCE = 48;
+
+// Lets so many go on together, and the others in the order they came.
+export function turns(most) {
+  let free = most;
+  const line = [];
+  const leave = () => {
+    const next = line.shift();
+    if (next) next();
+    else free += 1;
+  };
+  return async (work, signal) => {
+    if (free > 0) free -= 1;
+    else
+      await new Promise((go, fail) => {
+        const mine = () => {
+          signal?.removeEventListener("abort", stop);
+          go();
+        };
+        const stop = () => {
+          line.splice(line.indexOf(mine), 1);
+          fail(signal.reason);
+        };
+        signal?.throwIfAborted();
+        signal?.addEventListener("abort", stop, { once: true });
+        line.push(mine);
+      });
+    try {
+      return await work();
+    } finally {
+      leave();
+    }
+  };
+}
+
 export function connect({ url = "http://127.0.0.1:8787", token, tokenFile }) {
-  async function call(method, path, body, { signal, timeout = 60_000, raw = false } = {}) {
+  const turn = turns(AT_ONCE);
+  const call = (method, path, body, how = {}) => turn(() => send(method, path, body, how), how.signal);
+  async function send(method, path, body, { signal, timeout = 60_000, raw = false }) {
     const key = token ?? (await readFile(tokenFile, "utf8").catch(() => {
       throw new Failure(`Surface's token is not in ${tokenFile}`);
     })).trim();

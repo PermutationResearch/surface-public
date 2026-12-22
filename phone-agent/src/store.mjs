@@ -39,7 +39,19 @@ const TABLES = `
     answer TEXT, note TEXT, created INTEGER NOT NULL, answered INTEGER
   ) STRICT;
   CREATE INDEX IF NOT EXISTS approvals_by_task ON approvals (task, created);
+  CREATE TABLE IF NOT EXISTS orders (
+    id TEXT PRIMARY KEY, customer INTEGER NOT NULL REFERENCES customers, ref TEXT,
+    goal TEXT NOT NULL, created INTEGER NOT NULL, UNIQUE (customer, ref)
+  ) STRICT;
+  CREATE TABLE IF NOT EXISTS app_notes (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, customer INTEGER NOT NULL REFERENCES customers, app TEXT NOT NULL,
+    device TEXT, goal TEXT, text TEXT NOT NULL, created INTEGER NOT NULL, UNIQUE (customer, app, device, goal)
+  ) STRICT;
 `;
+// How many ways that worked are kept for an app on one kind of phone, and how
+// many notes the owner can write for one.
+const MOST_WAYS = 5;
+const MOST_NOTES = 20;
 
 const hash = (key) => createHash("sha256").update(key).digest("hex");
 // Where a task can go from, for each thing that may be asked of it.
@@ -48,6 +60,7 @@ const FROM = {
   resume: ["paused", "needs_person"],
   cancel: ["queued", "running", "waiting", "paused", "needs_person"],
 };
+const can = (task, what) => FROM[what].includes(task.status);
 const TO = { pause: "paused", resume: "queued", cancel: "cancelled" };
 
 export class Refused extends Error {
@@ -96,6 +109,8 @@ export function openStore(folder, clock = Date.now) {
       }
     }
     db.exec("CREATE UNIQUE INDEX IF NOT EXISTS phones_by_account ON phones (customer, account)");
+    if (!one("SELECT 1 FROM pragma_table_info('tasks') WHERE name = 'part_of'")) db.exec("ALTER TABLE tasks ADD COLUMN part_of TEXT");
+    db.exec("CREATE INDEX IF NOT EXISTS tasks_by_order ON tasks (part_of)");
   });
   function requireIdle(serial) {
     const busy = one(
@@ -124,6 +139,18 @@ export function openStore(folder, clock = Date.now) {
     );
     if (moved) say(id, "status", to + (reason ? ": " + reason : ""));
     return moved > 0;
+  }
+
+  function enqueue(customer, { goal, phone, account, ref = null, max_steps, max_ms, order = null }) {
+    const { open } = one("SELECT count(*) AS open FROM tasks WHERE customer = ? AND status NOT IN ('done', 'failed', 'cancelled')", customer);
+    if (open >= 1000) throw new Refused(429, "1000 tasks are open already");
+    const id = randomUUID();
+    run(
+      "INSERT INTO tasks (id, customer, ref, goal, phone, account, status, max_steps, max_ms, part_of, created, updated) VALUES (?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?)",
+      id, customer, ref, goal, phone, account, max_steps, max_ms, order, clock(), clock(),
+    );
+    say(id, "status", "queued");
+    return one("SELECT * FROM tasks WHERE id = ?", id);
   }
 
   return {
@@ -219,17 +246,32 @@ export function openStore(folder, clock = Date.now) {
           if (!bound) throw new Refused(404, "you have no such account");
           phone = bound.serial;
         }
-        const { open } = one("SELECT count(*) AS open FROM tasks WHERE customer = ? AND status NOT IN ('done', 'failed', 'cancelled')", customer);
-        if (open >= 1000) throw new Refused(429, "1000 tasks are open already");
-        const id = randomUUID();
-        run(
-          "INSERT INTO tasks (id, customer, ref, goal, phone, account, status, max_steps, max_ms, created, updated) VALUES (?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?)",
-          id, customer, ref, goal, phone, account, max_steps, max_ms, clock(), clock(),
-        );
-        say(id, "status", "queued");
-        return one("SELECT * FROM tasks WHERE id = ?", id);
+        return enqueue(customer, { goal, phone, account, ref, max_steps, max_ms });
       });
     },
+    // One goal for many phones: a task of its own for each, all or none.
+    addOrder(customer, { goal, ref = null, phones, max_steps, max_ms }) {
+      return together(() => {
+        const known = ref && one("SELECT * FROM orders WHERE customer = ? AND ref = ?", customer, ref);
+        if (known) {
+          if (known.goal !== goal) throw new Refused(409, "another order already has this id");
+          return known;
+        }
+        const id = randomUUID();
+        run("INSERT INTO orders (id, customer, ref, goal, created) VALUES (?, ?, ?, ?, ?)", id, customer, ref, goal, clock());
+        for (const phone of phones) {
+          const mine = one("SELECT account FROM phones WHERE serial = ? AND customer = ?", phone, customer);
+          if (!mine) throw new Refused(404, `you have no phone ${phone}`);
+          enqueue(customer, { goal, phone, account: mine.account, max_steps, max_ms, order: id });
+        }
+        return this.order(customer, id);
+      });
+    },
+    order: (customer, id) => one("SELECT * FROM orders WHERE id = ? AND customer = ?", id, customer),
+    orders: (customer, limit = 20) => all("SELECT * FROM orders WHERE customer = ? ORDER BY rowid DESC LIMIT ?", customer, limit),
+    // With the last step of each, for whoever watches them all.
+    tasksOf: (order) =>
+      all("SELECT *, (SELECT text FROM events WHERE task = tasks.id AND kind = 'step' ORDER BY n DESC LIMIT 1) AS doing FROM tasks WHERE part_of = ? ORDER BY phone", order),
     task: (customer, id) => one("SELECT * FROM tasks WHERE id = ? AND customer = ?", id, customer),
     tasks: (customer, { status = null, before = null, limit = 50 }) =>
       all(
@@ -238,6 +280,7 @@ export function openStore(folder, clock = Date.now) {
       ),
     events: (task, after = 0, limit = 200) =>
       all("SELECT n, at, kind, text, outcome FROM events WHERE task = ? AND n > ? ORDER BY n LIMIT ?", task, after, limit),
+    can,
     ask(customer, id, what) {
       return together(() => {
         const task = this.task(customer, id);
@@ -246,6 +289,36 @@ export function openStore(folder, clock = Date.now) {
         // What was proposed has to be looked at afresh.
         run("UPDATE approvals SET answer = 'withdrawn', answered = ? WHERE task = ? AND (answer IS NULL OR answer = 'yes')", clock(), id);
         return this.task(customer, id);
+      });
+    },
+
+    // What the model is told while an app is in front. The owner writes a note,
+    // for every phone. A way that worked is kept by the runner, for the kind of
+    // phone it worked on, as the same app has other menus on another.
+    addNote(customer, app, text) {
+      if (typeof app !== "string" || !/^[A-Za-z][\w-]*(\.[\w-]+)+$/.test(app) || app.length > 200) throw new Refused(400, "app is a package name, such as com.whatsapp");
+      return together(() => {
+        const { count } = one("SELECT count(*) AS count FROM app_notes WHERE customer = ? AND app = ? AND goal IS NULL", customer, app);
+        if (count >= MOST_NOTES) throw new Refused(409, `${app} has ${MOST_NOTES} notes already, delete one first`);
+        run("INSERT INTO app_notes (customer, app, text, created) VALUES (?, ?, ?, ?)", customer, app, text, clock());
+        return one("SELECT * FROM app_notes WHERE id = last_insert_rowid()");
+      });
+    },
+    notes: (customer) => all("SELECT * FROM app_notes WHERE customer = ? ORDER BY app, id", customer),
+    notesFor: (customer, app, device) =>
+      all("SELECT goal, text FROM app_notes WHERE customer = ? AND app = ? AND (goal IS NULL OR device = ?) ORDER BY id", customer, app, device),
+    dropNote: (customer, id) => run("DELETE FROM app_notes WHERE id = ? AND customer = ?", id, customer) > 0,
+    learn(customer, device, goal, ways) {
+      together(() => {
+        for (const [app, text] of ways) {
+          run("DELETE FROM app_notes WHERE customer = ? AND app = ? AND device = ? AND goal = ?", customer, app, device, goal);
+          run("INSERT INTO app_notes (customer, app, device, goal, text, created) VALUES (?, ?, ?, ?, ?, ?)", customer, app, device, goal, text, clock());
+          run(
+            `DELETE FROM app_notes WHERE customer = ?1 AND app = ?2 AND device = ?3 AND goal IS NOT NULL AND id NOT IN
+               (SELECT id FROM app_notes WHERE customer = ?1 AND app = ?2 AND device = ?3 AND goal IS NOT NULL ORDER BY id DESC LIMIT ?4)`,
+            customer, app, device, MOST_WAYS,
+          );
+        }
       });
     },
 

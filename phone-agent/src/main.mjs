@@ -8,17 +8,19 @@ import { makeRunner } from "./runner.mjs";
 import { makeServer } from "./server.mjs";
 import { lockFolder, openStore } from "./store.mjs";
 import { connect } from "./surface.mjs";
+import { getLanguage, makeVoice } from "./voice.mjs";
 
 const USE = `phone-agent serve
 phone-agent customers
 phone-agent customer add <name> [model as JSON]
-phone-agent phone give <customer> <phone id>
+phone-agent phone give <customer> <phone id> [more phone ids]
 phone-agent phone take <phone id>
 phone-agent account bind <customer> <alias> <phone id>
 phone-agent account list <customer>
 phone-agent account unbind <customer> <alias>
 phone-agent key add <customer> tasks|approve
 phone-agent key drop <customer> tasks|approve
+phone-agent language get <language, such as fr-CA>
 
 A model is {"kind": "ollama"|"openai"|"anthropic", "model": "...", "url": "...",
 "keyEnv": "NAME_OF_VARIABLE", "vision": true, "points": "pixels"|1000, "effort": "medium"}.
@@ -68,7 +70,8 @@ function serve() {
   const unlock = lockFolder(folder);
   const store = openStore(folder);
   const runner = makeRunner({ store, surface, ocr: reader && makeReader(reader), eyes, fast, defaultModel: model, parallel, holdMs });
-  const server = makeServer({ store, runner, surface });
+  const voice = process.platform === "darwin" ? makeVoice(folder, env.PHONE_AGENT_LANGUAGE || "en-US") : null;
+  const server = makeServer({ store, runner, surface, voice });
   server.on("error", (error) => {
     console.error(error.message);
     process.exit(1);
@@ -99,9 +102,11 @@ function manage([what, verb, ...rest]) {
       const { name } = store.addCustomer(rest[0], rest[1] ? checkModel(JSON.parse(rest[1])) : null);
       return `${name} is added. Give them a phone and a key.`;
     }
-    if (what === "phone" && verb === "give" && rest.length === 2) {
-      store.givePhone(store.customer(rest[0]), rest[1]);
-      return `${rest[1]} is ${rest[0]}'s.`;
+    if (what === "phone" && verb === "give" && rest.length >= 2) {
+      const [name, ...serials] = rest;
+      const customer = store.customer(name);
+      for (const serial of serials) store.givePhone(customer, serial);
+      return `${serials.join(", ")} ${serials.length > 1 ? "are" : "is"} ${name}'s.`;
     }
     if (what === "phone" && verb === "take" && rest.length === 1) {
       store.takePhone(rest[0]);
@@ -127,7 +132,12 @@ function manage([what, verb, ...rest]) {
 }
 
 try {
-  if (process.argv[2] === "serve") serve();
+  const [what, verb, language] = process.argv.slice(2);
+  if (what === "serve") serve();
+  else if (what === "language" && verb === "get" && language) {
+    await getLanguage(folder, language);
+    console.log(`${language} is ready. Start with PHONE_AGENT_LANGUAGE=${language} to use it.`);
+  }
   else console.log(manage(process.argv.slice(2)));
 } catch (error) {
   console.error(error.message);

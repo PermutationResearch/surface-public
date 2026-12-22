@@ -313,6 +313,25 @@ test("pause and cancel hold before the next touch", async (t) => {
   assert.throws(() => store.ask(ana.id, id, "resume"), /cannot resume/);
 });
 
+test("a phone locked with a PIN is left to a person at once", async (t) => {
+  const model = scriptedModel(plan("done", { text: "Four" }));
+  const { phones, store, ana, runner, add, reach } = await setUp(t, { model });
+  const phone = phones.phones.get("P1");
+  phone.locked = true;
+  // A plain command would not notice by itself: it asks no model.
+  for (const goal of ["When does Priya come?", "Go home"]) {
+    const id = add(goal);
+    runner.start();
+    assert.match((await reach(id, "needs_person")).reason, /locked/);
+    assert.equal(phone.acts.length, 0);
+    assert.equal(model.asked.length, 0);
+    store.ask(ana.id, id, "cancel");
+    await runner.freeTask(store.get(id));
+  }
+  phone.locked = false;
+  await reach(add("When does Priya come?"), "done");
+});
+
 test("tasks share out the phones, one at a time on each", async (t) => {
   const open = [];
   const model = scriptedModel(() => new Promise((go) => open.push(go)));

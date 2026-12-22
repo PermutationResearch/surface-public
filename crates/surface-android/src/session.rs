@@ -25,6 +25,8 @@ pub enum Fail {
     Late,
     /// It ended before it answered. What was asked may have been done.
     Closed,
+    /// No window is in front, as for a moment after a phone wakes.
+    Nothing,
 }
 
 struct Session {
@@ -178,6 +180,21 @@ impl Reader {
 
     /// The screen as `uiautomator dump` writes it.
     pub fn tree(&mut self, adb: &Adb, serial: &str, limit: Duration) -> Result<String, Fail> {
+        self.ask("tree\n", adb, serial, limit)
+    }
+
+    /// The apps on the home screen: see `apps::parse`.
+    pub fn apps(&mut self, adb: &Adb, serial: &str, limit: Duration) -> Result<String, Fail> {
+        self.ask("apps\n", adb, serial, limit)
+    }
+
+    fn ask(
+        &mut self,
+        line: &str,
+        adb: &Adb,
+        serial: &str,
+        limit: Duration,
+    ) -> Result<String, Fail> {
         if self.refused.is_some_and(|at| at.elapsed() < REFUSED) {
             return Err(Fail::Unopened);
         }
@@ -193,13 +210,14 @@ impl Reader {
                 }
             }
             let answer = self.session.as_mut().map_or(Err(Fail::Closed), |open| {
-                open.send("tree\n")?;
+                open.send(line)?;
                 reply(open, until)
             });
             match answer {
                 Ok(text) => {
                     return match text.split_once(' ') {
-                        Some(("ok", tree)) => Ok(tree.into()),
+                        Some(("ok", found)) => Ok(found.into()),
+                        None if text == "none" => Err(Fail::Nothing),
                         _ => Err(Fail::Unopened),
                     }
                 }
