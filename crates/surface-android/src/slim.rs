@@ -211,7 +211,7 @@ impl Phone {
         }
         {
             let _turn = lock(&self.turn);
-            self.check_on()?;
+            self.check_ready()?;
             self.android_only()?;
             let before = self.ask_slim()?;
             let enabled = self.shell("pm list packages -e --user 0")?;
@@ -279,7 +279,7 @@ impl Phone {
     /// Switch on again what slim mode switched off, and nothing else.
     pub fn unslim(&self) -> Result<Value, String> {
         let _turn = lock(&self.turn);
-        self.check_on()?;
+        self.check_ready()?;
         self.android_only()?;
         let before = self.ask_slim()?;
         if !before.off.is_empty() {

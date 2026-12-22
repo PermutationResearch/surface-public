@@ -37,7 +37,7 @@ use std::time::{Duration, Instant};
 use serde_json::{json, Value};
 
 use adb::{quote, Adb};
-use emulator::Emulator;
+use emulator::{Emulator, OnPort};
 use host::Memory;
 use layers::{Layer, Layers, Query};
 use record::{clip, word, Activity, Notes};
@@ -79,6 +79,9 @@ const FROZEN_START: Duration = Duration::from_secs(50);
 /// A phone that keeps crashing is left alone after this many starts.
 const STARTS: usize = 3;
 const STARTS_WITHIN: Duration = Duration::from_secs(600);
+/// An emulator that answered this recently still has its port.
+const HEARD: Duration = Duration::from_secs(1);
+const REPLACED: &str = "this phone is gone, and another one has taken its place";
 /// How often the phones that wait for memory are tried again. Memory comes
 /// free without telling anybody.
 const WAITING_RETRY: Duration = Duration::from_secs(3);
@@ -107,6 +110,10 @@ struct State {
     /// Since when the phone has not answered, as a frozen one still looks connected.
     silent: Option<Instant>,
     misses: u32,
+    /// When it last answered.
+    seen: Option<Instant>,
+    /// Another emulator has its port now, so nothing may be sent there.
+    replaced: bool,
     activity: Activity,
     notes: Notes,
     look: Look,
@@ -408,7 +415,7 @@ impl Phone {
             }
             return false;
         }
-        let ask = "head -3 /proc/meminfo; cat /proc/loadavg; dumpsys window displays | grep -E 'mCurrentFocus|mFocusedApp| cur='";
+        let ask = "head -3 /proc/meminfo; cat /proc/loadavg; dumpsys window displays | grep -E 'mCurrentFocus|mFocusedApp| cur='; echo \"avd=$(getprop ro.boot.qemu.avd_name)\"";
         // dm2q parks its CPUs during slow external disk I/O. Give the
         // foreground query the same allowance as other ADB commands.
         let limit = if self.is_dm2q() { QUICK } else { PROBE };
@@ -426,8 +433,17 @@ impl Phone {
                 .and_then(|line| line.split(' ').next()?.parse().ok());
         }
         let mut state = lock(&self.state);
+        if let Some(emulator) = &self.emulator {
+            let name = out.lines().find_map(|line| line.strip_prefix("avd="));
+            let name = name.unwrap_or("").trim();
+            if !name.is_empty() && name != emulator.name {
+                state.replaced = true;
+                return false;
+            }
+        }
         state.silent = None;
         state.misses = 0;
+        state.seen = Some(Instant::now());
         if let Some(app) = focused_app(&out) {
             state.app = app;
         }
@@ -461,6 +477,7 @@ impl Phone {
         if self.emulator.is_none() {
             return Err("Surface can only restart an emulated phone".into());
         }
+        self.check_port()?;
         {
             let mut power = lock(&self.power);
             if !matches!(power.stage, Stage::On) {
@@ -476,8 +493,27 @@ impl Phone {
             self.write_out(PROBE);
         }
         // An error here shows as the phone not closing in time.
-        let _ = self.adb.console(&self.serial, "kill", PROBE);
+        let _ = self.close(PROBE);
         Ok(())
+    }
+
+    /// An error when another emulator took the port of this one.
+    fn check_port(&self) -> Result<(), String> {
+        let another = self
+            .emulator
+            .as_ref()
+            .is_some_and(|emulator| emulator.on_port(&self.adb, &self.serial) == OnPort::Another);
+        if another {
+            lock(&self.state).replaced = true;
+            return Err(REPLACED.into());
+        }
+        Ok(())
+    }
+
+    /// Ask the emulator to close, and never the one that took its port.
+    fn close(&self, limit: Duration) -> Result<(), String> {
+        self.check_port()?;
+        self.adb.console(&self.serial, "kill", limit).map(drop)
     }
 
     /// The Android that lite phones are made from is built not to draw, which
@@ -498,9 +534,9 @@ impl Phone {
         if self.emulator.is_none() {
             return Err("Surface can only turn off an emulated phone".into());
         }
-        self.check_on()?;
+        self.check_ready()?;
         self.write_out(QUICK);
-        self.adb.console(&self.serial, "kill", QUICK).map(|_| ())
+        self.close(QUICK)
     }
 
     /// Start a phone that was asked to close, once it has.
@@ -527,6 +563,9 @@ impl Phone {
 
     /// An error while the phone is off says so at once, rather than waiting for it.
     fn check_on(&self) -> Result<(), String> {
+        if lock(&self.state).replaced {
+            return Err(REPLACED.into());
+        }
         match &lock(&self.power).stage {
             Stage::On => {}
             Stage::Starting(_) | Stage::Closing { .. } => {
@@ -544,11 +583,22 @@ impl Phone {
     }
 
     /// Like `check_on`, but asks again after a single missed check, which a busy
-    /// computer or another phone that starts can cause.
+    /// computer or another phone that starts can cause. An emulator that was not
+    /// heard for a moment is asked too, as another can be on its port by now.
     fn check_ready(&self) -> Result<(), String> {
-        let on = matches!(lock(&self.power).stage, Stage::On);
-        if on && lock(&self.state).misses == 1 {
-            self.see_app();
+        if matches!(lock(&self.power).stage, Stage::On) {
+            let unheard = {
+                let state = lock(&self.state);
+                let recent = state.seen.is_some_and(|at| at.elapsed() < HEARD);
+                self.emulator.is_some() && state.misses == 0 && !recent
+            };
+            if unheard {
+                self.see_app();
+            }
+            let missed = lock(&self.state).misses == 1;
+            if missed {
+                self.see_app();
+            }
         }
         self.check_on()
     }
@@ -567,10 +617,18 @@ impl Phone {
                 lock(&self.state).miss();
                 let since = *power.missing.get_or_insert_with(Instant::now);
                 if since.elapsed() >= REALLY_GONE {
-                    if emulator.runs(&self.adb, &self.serial) {
-                        drop(power);
-                        self.check_frozen();
-                        return true;
+                    match emulator.on_port(&self.adb, &self.serial) {
+                        OnPort::This => {
+                            drop(power);
+                            self.check_frozen();
+                            return true;
+                        }
+                        // It cannot start again on a port that is taken.
+                        OnPort::Another => {
+                            lock(&self.state).replaced = true;
+                            return false;
+                        }
+                        OnPort::Nobody => {}
                     }
                     lock(&self.stats).crashes += 1;
                     if emulator.is_throwaway() {
@@ -644,6 +702,7 @@ impl Phone {
             let mut state = lock(&self.state);
             state.silent = None;
             state.misses = 0;
+            state.replaced = false;
             state.look.holds = false;
             state.app.clone()
         };
@@ -687,7 +746,7 @@ impl Phone {
         // one that runs is somebody else's, and stays.
         if let Some(mut program) = power.program.take() {
             if matches!(program.try_wait(), Ok(None)) {
-                let _ = self.adb.console(&self.serial, "kill", QUICK);
+                let _ = self.close(QUICK);
                 let _ = program.kill();
                 let _ = program.wait();
             }
@@ -2122,8 +2181,11 @@ impl Phones {
                 Some((phone, Ok(true))) => {
                     phone.see_app();
                     phone.check_frozen();
-                    phone.wake_wanted();
-                    return Ok(());
+                    if !lock(&phone.state).replaced {
+                        phone.wake_wanted();
+                        return Ok(());
+                    }
+                    self.remove(serial);
                 }
                 Some((_, Ok(false))) => return Ok(()),
                 Some((_, Err(()))) => self.remove(serial),
@@ -2497,6 +2559,113 @@ printf '%s\n' "$0" /bin/sh 4 sh "$0/emulator" "$0" -no-window > avd/emu-launch-p
             sleep(Duration::from_millis(20));
         }
         panic!("never {power}: {}", phone.summary());
+    }
+
+    /// Like `pretend`, but the file `name` says which emulator has the port, and
+    /// `killed` which ones were told to close.
+    #[cfg(unix)]
+    fn pretend_port(dir: &std::path::Path) -> Phones {
+        let phones = pretend(dir);
+        fs::write(dir.join("name"), "Pixel_A").unwrap();
+        change_adb(
+            dir,
+            &[
+                (
+                    r#"printf '1\nPixel_A\nSdk"#,
+                    r#"printf "1\n$(cat name)\nSdk"#,
+                ),
+                (r#"Physical density: 420\n'"#, r#"Physical density: 420\n""#),
+                (
+                    r#"echo "mCurrentFocus=Window{1 u0 org.chat/org.chat.Main}""#,
+                    r#"echo "mCurrentFocus=Window{1 u0 org.chat/org.chat.Main}"; echo "avd=$(cat name)""#,
+                ),
+                (
+                    r#"  *"emu kill")"#,
+                    r#"  *"emu kill") cat name >> killed; echo >> killed;"#,
+                ),
+                (
+                    r#"*"emu avd name") [ -e on ]; exit;;"#,
+                    r#"*"emu avd name") [ -e on ] || exit 1; cat name; echo; echo OK; exit 0;;"#,
+                ),
+                (
+                    r#"  *monkey*)"#,
+                    r#"  *"input "*) echo "$(cat name) $*" >> touched;;
+  *monkey*)"#,
+                ),
+            ],
+        );
+        phones
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn another_emulator_on_the_same_port_is_another_phone() {
+        let dir = pretend_dir("port");
+        let phones = pretend_port(&dir);
+        let phone = phones.get("emulator-5554").expect("the phone");
+        phones
+            .claim(&json!({"id": "emulator-5554", "agent": "a"}))
+            .unwrap();
+        let tap = json!({"type": "tap", "x": 5, "y": 5, "agent": "a"});
+        assert_eq!(phone.act(&tap)["ok"], true, "{}", phone.act(&tap));
+        let before = fs::read_to_string(dir.join("touched")).unwrap();
+
+        // It crashed and another took its port between two looks.
+        fs::write(dir.join("name"), "Pixel_B").unwrap();
+        lock(&phone.state).seen = None;
+        let out = phone.act(&tap);
+        assert_eq!(out["ok"], false, "{out}");
+        assert!(phone.stop().is_err());
+        assert_eq!(fs::read_to_string(dir.join("touched")).unwrap(), before);
+        assert!(!dir.join("killed").exists());
+
+        phones.look();
+        let now = phones.get("emulator-5554").expect("the other phone");
+        assert_eq!(now.summary()["name"], "Pixel B");
+        assert_eq!(
+            now.summary()["claimed_by"],
+            Value::Null,
+            "{}",
+            now.summary()
+        );
+        assert_eq!(now.act(&json!({"type": "back"}))["ok"], true);
+        now.stop().unwrap();
+        assert_eq!(fs::read_to_string(dir.join("killed")).unwrap(), "Pixel_B\n");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_crashed_phone_does_not_close_the_one_on_its_port() {
+        let dir = pretend_dir("port-kill");
+        let phones = pretend_port(&dir);
+        let phone = phones.get("emulator-5554").expect("the phone");
+        // The other one runs, but adb does not list it yet.
+        fs::write(dir.join("name"), "Pixel_B").unwrap();
+        change_adb(
+            &dir,
+            &[(
+                r#"devices) echo List; [ -e on ]"#,
+                r#"devices) echo List; [ -e listed ]"#,
+            )],
+        );
+        for _ in 0..8 {
+            phones.look();
+            if let Some(at) = &mut lock(&phone.power).missing {
+                *at = at.checked_sub(REALLY_GONE).unwrap_or(*at);
+            }
+            if let Some(at) = &mut lock(&phone.state).silent {
+                *at = at.checked_sub(FROZEN).unwrap_or(*at);
+            }
+        }
+        assert!(!dir.join("killed").exists(), "the other phone was closed");
+        assert!(!dir.join("started").exists(), "its port is taken");
+        assert!(lock(&phones.list).is_empty(), "the crashed phone is gone");
+
+        fs::write(dir.join("listed"), "").unwrap();
+        let now = phones.get("emulator-5554").expect("the other phone");
+        assert_eq!(now.summary()["name"], "Pixel B");
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[cfg(unix)]

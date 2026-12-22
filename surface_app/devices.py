@@ -56,7 +56,7 @@ class Phone:
         self.attempts = self.failures = 0
         self.last = self.app = ''
         # The same phone after a lost connection still belongs to its agent.
-        same = before and before.io.model == backend.model
+        same = before and (before.io.model, before.io.avd) == (backend.model, backend.avd)
         self.claim = before.claim if same else Claim()
         self.look = 0
         self.seen = None
@@ -240,7 +240,7 @@ class Devices:
             for dev in candidates:
                 try:
                     phone = self.phones.get(dev.id)
-                    if not phone or (isinstance(dev,Android) and dev.target!=phone.io.target):
+                    if not phone or (isinstance(dev,Android) and (dev.target!=phone.io.target or phone.io.replaced())):
                         dev.identify()
                         phone = Phone(dev, self.folder, phone or self.away.get(dev.id))
                         phone.app = dev.foreground()
@@ -282,4 +282,8 @@ class Devices:
             return self.away[parts[0]].route(method, parts[1:], data)
         if not parts or parts[0] not in self.phones:
             raise Failure(404, 'No such phone')
-        return self.phones[parts[0]].route(method, parts[1:], data)
+        phone = self.phones[parts[0]]
+        if phone.io.replaced():
+            self.discover()
+            raise Failure(409, 'This phone is gone, and another one has taken its place')
+        return phone.route(method, parts[1:], data)
