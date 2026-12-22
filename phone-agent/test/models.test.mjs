@@ -137,3 +137,25 @@ process.stdin.on("data", (c) => (input += c)).on("end", () => {
   await assert.rejects(model.ask({ system: "S", prompt: "x", image: { png: Buffer.from("") }, schema }), /text only/);
   assert.throws(() => makeModel({ kind: "claude-code", vision: true }), /text only/);
 });
+
+test("Claude Code that ends badly fails the question, not the service", async (t) => {
+  const { mkdtempSync, writeFileSync, rmSync } = await import("node:fs");
+  const { join } = await import("node:path");
+  const { tmpdir } = await import("node:os");
+  const dir = mkdtempSync(join(tmpdir(), "claude-code-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const endings = {
+    "leaves before it has read the question": ["echo 'not signed in' >&2; exit 1", /stopped \(1\): not signed in/],
+    "answers in words": [`cat > /dev/null; echo '{"type":"result","result":"Sorry"}'`, /no usable answer/],
+    "writes a line that is no event": ["cat > /dev/null; echo null; exit 3", /stopped \(3\)/],
+  };
+  for (const [what, [script, reason]] of Object.entries(endings))
+    await t.test(what, async () => {
+      const program = join(dir, what.replaceAll(" ", "-"));
+      writeFileSync(program, `#!/bin/sh\n${script}\n`, { mode: 0o755 });
+      const model = makeModel({ kind: "claude-code", program }, { eyes: true });
+      // More than a pipe holds, so that some of it is still to be written.
+      const asked = model.ask({ system: "S", prompt: "x".repeat(300_000), schema: {}, signal: AbortSignal.timeout(5000) });
+      await assert.rejects(asked, (error) => error.fatal === false && reason.test(error.message));
+    });
+});

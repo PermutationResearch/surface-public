@@ -167,8 +167,8 @@ function claudeCode({ program = "claude", model = DEFAULT_CLAUDE, effort = "medi
         } catch {
           return;
         }
-        if (event.type === "result") reply = event;
-        const part = event.event?.delta?.partial_json ?? event.event?.delta?.text;
+        if (event?.type === "result") reply = event;
+        const part = event?.event?.delta?.partial_json ?? event?.event?.delta?.text;
         if (!part || !early || !end) return;
         written += part;
         // The key can also stand inside a string that is still being written.
@@ -184,18 +184,26 @@ function claudeCode({ program = "claude", model = DEFAULT_CLAUDE, effort = "medi
           return call(first);
         }
       };
-      child.stdout.on("data", (chunk) => {
+      // An error that is thrown in a listener would end the whole service.
+      const safely = (listener) => (value) => {
+        try {
+          listener(value);
+        } catch (error) {
+          reject(error);
+        }
+      };
+      child.stdout.on("data", safely((chunk) => {
         pending += chunk;
         let at;
         while ((at = pending.indexOf("\n")) >= 0) {
           line(pending.slice(0, at));
           pending = pending.slice(at + 1);
         }
-      });
+      }));
       child.stderr.on("data", (chunk) => (err += chunk));
       child.on("error", (error) =>
         reject(error.name === "AbortError" ? error : new Failure(`Claude Code did not start: ${error.code ?? error.message}`, error.code === "ENOENT")));
-      child.on("close", (code) => {
+      child.on("close", safely((code) => {
         if (signal?.aborted) return;
         if (pending) line(pending);
         if (!reply) return reject(new Failure(`Claude Code stopped (${code}): ${err.trim().slice(0, 300)}`));
@@ -212,7 +220,9 @@ function claudeCode({ program = "claude", model = DEFAULT_CLAUDE, effort = "medi
             output: usage.output_tokens ?? 0,
           },
         });
-      });
+      }));
+      // It can leave before it has read the question. "close" says why.
+      child.stdin.on("error", () => {});
       child.stdin.end(prompt);
     });
 }
