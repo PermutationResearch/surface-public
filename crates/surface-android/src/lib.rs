@@ -1020,8 +1020,21 @@ impl Phone {
                     .and_then(Value::as_u64)
                     .unwrap_or(300)
                     .clamp(50, 5000);
-                self.swipe(from, to, ms)?;
-                Ok("swiped".into())
+                if value.get("hold").and_then(Value::as_bool) != Some(true) {
+                    self.swipe(from, to, ms)?;
+                    return Ok("swiped".into());
+                }
+                // Held first, as an item of a list is before it is moved.
+                if self.sim.is_some() {
+                    return Err("only an Android phone can hold before it swipes".into());
+                }
+                self.point(from);
+                self.hand(&format!(
+                    "input draganddrop {:.0} {:.0} {:.0} {:.0} {ms}",
+                    from.0, from.1, to.0, to.1
+                ))?;
+                self.point(to);
+                Ok("dragged".into())
             }
             "scroll" => self.scroll(value, &query),
             "back" => self.key("Going back", "BACK"),
@@ -2497,6 +2510,32 @@ printf '%s\n' "$0" /bin/sh 4 sh "$0/emulator" "$0" -no-window > avd/emu-launch-p
             sleep(Duration::from_millis(20));
         }
         panic!("never {power}: {}", phone.summary());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_swipe_can_hold_first() {
+        let dir = pretend_dir("hold");
+        let phones = pretend(&dir);
+        change_adb(
+            &dir,
+            &[(
+                "  *\"dumpsys window\"*)",
+                "  *\"input swipe\"*|*\"input draganddrop\"*) echo \"${*#* shell }\" >> swiped;;\n  *\"dumpsys window\"*)",
+            )],
+        );
+        let phone = phones.get("emulator-5554").expect("the phone");
+        for hold in [true, false] {
+            let act =
+                json!({"type": "swipe", "from": [5, 90], "to": [5, 30], "ms": 800, "hold": hold});
+            assert_eq!(phone.act(&act)["ok"], true);
+        }
+        let swiped = fs::read_to_string(dir.join("swiped")).unwrap();
+        let sent: Vec<&str> = swiped.lines().collect();
+        assert_eq!(sent.len(), 2, "{swiped}");
+        assert!(sent[0].contains("input draganddrop 5 90 5 30 800;"));
+        assert!(sent[1].contains("input swipe 5 90 5 30 800;"));
+        let _ = fs::remove_dir_all(dir);
     }
 
     #[cfg(unix)]

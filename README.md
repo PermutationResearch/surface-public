@@ -151,7 +151,7 @@ curl -fsS -H "$auth" "$base/devices"
 curl -fsS -H "$auth" -H 'Content-Type: application/json' -d '{"agent":"reply-check","type":"tap","query":{"contains":"Start Messaging"}}' "$base/devices/emulator-5554/actions"
 ```
 
-Actions are `tap`, `long_press`, `type`, `swipe`, `scroll`, `back`, `home`, `key`, `open`, `wait` and `assert`. A `query` takes `testID`, `role`, `label` or `contains`, and reads the screen first. `x` and `y` in the phone's pixels act at once. The answer comes when the screen has come to rest, or after a few seconds if it keeps moving. A slow phone can still show the old screen then, so the next `look` waits up to 2 seconds after the action for another one.
+Actions are `tap`, `long_press`, `type`, `swipe`, `scroll`, `back`, `home`, `key`, `open`, `wait` and `assert`. A `query` takes `testID`, `role`, `label` or `contains`, and reads the screen first. A `swipe` goes from `from` to `to`, and with `"hold": true` it picks up what is there first, as to move an item of a list (Android only). `x` and `y` in the phone's pixels act at once. The answer comes when the screen has come to rest, or after a few seconds if it keeps moving. A slow phone can still show the old screen then, so the next `look` waits up to 2 seconds after the action for another one.
 
 While an agent has claimed an Android phone, Android's animations are off, so the next screen is there at once. They come back as they were when the claim is released or runs out. What the phone had is kept on the phone itself, in the setting `surface_still`, so if Surface is stopped in between, it puts them back the next time it starts.
 

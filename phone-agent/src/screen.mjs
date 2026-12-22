@@ -78,8 +78,25 @@ export function hitAt(layers, x, y) {
   return { name: hit?.name ?? "", role: hit?.role ?? "" };
 }
 
-// The same from the text read off the picture, for a screen that lists nothing:
-// the nearest text a finger there would be taken to mean.
+// The names of all that a finger passes over on its way.
+export function namesAlong(layers, [x, y], [u, v]) {
+  const names = new Set();
+  for (let i = 0; i <= 20; i++) {
+    const [a, b] = [x + ((u - x) * i) / 20, y + ((v - y) * i) / 20];
+    for (const { frame: f, name } of layers)
+      if (name && a >= f.x && b >= f.y && a < f.x + f.w && b < f.y + f.h) names.add(name);
+  }
+  return [...names];
+}
+
+// From where to where a line goes across the screen, or null.
+export function widthOf(layers, line) {
+  const same = layers.find(({ role, frame: f }) => role === line.role && Math.abs(f.x + f.w / 2 - line.x) <= 1 && Math.abs(f.y + f.h / 2 - line.y) <= 1);
+  return same ? [same.frame.x, same.frame.x + same.frame.w] : null;
+}
+
+// What is at a point by the text read off the picture, for a screen that lists
+// nothing: the nearest text a finger there would be taken to mean.
 export function textAt(read, x, y, { width, height }) {
   const near = read
     .filter((r) => r.x !== undefined && Math.abs(r.x - x) < width * 0.25 && Math.abs(r.y - y) < height * 0.03)

@@ -72,6 +72,21 @@ test("sending waits for the owner, then happens once", async (t) => {
   assert.throws(() => store.answer(ana.id, id, asked.id, true, null), /already/);
 });
 
+test("a drag onto a button that counts waits for the owner too", async (t) => {
+  const model = scriptedModel(tap(1), plan("drag", { line: 5, text: "line 4" }), plan("done", { text: "Sent" }));
+  const { phones, store, ana, runner, add, reach } = await setUp(t, { model });
+  const id = add("Send Priya the picture");
+  runner.start();
+  await reach(id, "waiting");
+  const phone = phones.phones.get("P1");
+  assert.equal(phone.acts.length, 1, "nothing was dragged");
+  const asked = store.proposal(id);
+  assert.equal(asked.proposal.name, 'drag "Attach" to "Send"');
+  store.answer(ana.id, id, asked.id, true, null);
+  await reach(id, "done");
+  assert.deepEqual(phone.acts.at(-1), { type: "swipe", from: [540, 450], to: [540, 350], ms: 800 });
+});
+
 test("a no is told to the model with the owner's words", async (t) => {
   const model = scriptedModel(tap(1), tap(4), plan("done", { text: "Left it" }));
   const { phones, store, ana, runner, add, reach } = await setUp(t, { model });

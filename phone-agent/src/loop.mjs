@@ -1,15 +1,15 @@
 // One step of a task: look at the phone, ask the model, check its answer
 // against the rules, act. Nothing is kept here. All a step needs is in `task`,
 // `state` and `past`, so any step can be the first one after a restart.
-import { forPerson, hitAt, isSearch, isVague, isWeighty, readLines, steady, textAt } from "./screen.mjs";
+import { forPerson, hitAt, isSearch, isVague, isWeighty, namesAlong, readLines, steady, textAt, widthOf } from "./screen.mjs";
 
 const ACTIONS = [
-  "tap", "long_press", "type", "retype", "enter", "scroll", "swipe", "back", "home", "open", "wait", "look_closer", "done", "ask_person",
+  "tap", "long_press", "type", "retype", "enter", "scroll", "swipe", "drag", "hold_drag", "back", "home", "open", "wait", "look_closer", "done", "ask_person",
 ];
 
 // Only these can commit to something. A model that is careful about waiting or
 // scrolling must not wake the owner for it.
-const COMMITS = new Set(["tap", "long_press", "enter", "swipe"]);
+const COMMITS = new Set(["tap", "long_press", "enter", "swipe", "drag", "hold_drag"]);
 
 // Moves the model can plan ahead. Each is made without asking it again, on the
 // screen that the move before leads to, only when that screen lists the line
@@ -18,7 +18,7 @@ const AHEAD = ["tap", "long_press", "type", "retype", "enter", "scroll", "back",
 const MOST_AHEAD = 5;
 
 // Moves that can be made before the model has finished its answer.
-const EARLY = new Set(["tap", "long_press", "type", "retype", "enter", "scroll", "swipe", "back", "home", "open", "wait"]);
+const EARLY = new Set(["tap", "long_press", "type", "retype", "enter", "scroll", "swipe", "drag", "hold_drag", "back", "home", "open", "wait"]);
 
 // The moves planned ahead, as far as they are usable.
 const ahead = (then) =>
@@ -75,8 +75,10 @@ Actions:
 - type: adds "text" to the focused field, or to the field in "line". retype replaces what the field holds.${ios ? "" : " Plain English letters, digits and signs only."} One line at a time, as a new line would press Enter.
 - enter: presses Enter.
 - scroll: "text" is down or up. down shows what is further down.
-- swipe: "text" is left or right, the way the finger moves.
-${ios ? `- back: touches the back button at the top left of the screen, when it has one. iPhones have no back key.
+- swipe: "text" is left or right, the way the finger moves across the middle of the screen.
+- drag: moves the finger from a line, or from x and y, to where "text" says: "line 7" for the middle of that line, "x,y" for a place on the picture, or, for a slider, how far along its line, such as "70%". Also for a row of cards that is not in the middle of the screen.
+${ios ? "" : `- hold_drag: the same, but holds first until the thing is picked up. For moving an item of a list or an icon.
+`}${ios ? `- back: touches the back button at the top left of the screen, when it has one. iPhones have no back key.
 - home: goes to the home screen.
 - open: "text" is an app's bundle id, such as com.apple.Preferences for Settings, or an https address.` : `- back, home: the phone's own buttons.
 - open: "text" is an app's name as the phone shows it, such as WhatsApp, its package name, such as com.android.settings, or an https address.`}
@@ -160,9 +162,30 @@ const MORE = /\b(and|then|to|with|in|on|from|for|about|et|puis|avec|dans|sur|pou
 const PACKAGE = /^[A-Za-z]\w*(\.\w+)+$/;
 const NAME = /^[\p{L}\p{N}][\p{L}\p{N}\p{M} .&+'’!()-]{0,59}$/u;
 
+// Where a drag ends, and the words for it.
+function dragEnd(text, line, { lines, layers, place }) {
+  const [, n] = /^line (\d+)$/i.exec(text) ?? [];
+  if (n) {
+    const onto = lines.find((line) => line.n === Number(n));
+    if (!onto) throw Error(`there is no line ${n} on the screen`);
+    return [[onto.x, onto.y], JSON.stringify(onto.name)];
+  }
+  const [, x, y] = /^(\d+) ?, ?(\d+)$/.exec(text) ?? [];
+  if (x) {
+    const to = place(Number(x), Number(y));
+    return [to, String(to)];
+  }
+  const [, part] = /^(\d+) ?%$/.exec(text) ?? [];
+  if (!part || part > 100) throw Error('a drag needs its end in text: "line 7", "x,y" or "70%"');
+  const across = line && widthOf(layers, line);
+  if (!across) throw Error("only a line whose width is known can be dragged by percent");
+  const [left, right] = across;
+  return [[Math.round(Math.min(right - 1, left + ((right - left) * part) / 100)), line.y], `${part}%`];
+}
+
 // The model's answer as actions for the phone, with a name for people to read.
 // Throws a plain sentence, which the model reads as the outcome of its step.
-export function resolve(plan, { lines, look, place, at }) {
+export function resolve(plan, { lines, look, place, at, layers }) {
   const line = plan.line > 0 ? lines.find((line) => line.n === plan.line) : null;
   if (plan.line > 0 && !line) throw Error(`there is no line ${plan.line} on the screen`);
   const on = line ? { n: line.n, look: look.look } : null;
@@ -199,6 +222,25 @@ export function resolve(plan, { lines, look, place, at }) {
       const ends = [0.85, 0.15].map((part) => [Math.round(look.width * part), Math.round(look.height * 0.5)]);
       const [from, to] = text === "left" ? ends : ends.reverse();
       return { act: { type: "swipe", from, to, ms: 250 }, name: "swipe " + text };
+    }
+    case "drag":
+    case "hold_drag": {
+      const hold = plan.action === "hold_drag";
+      if (hold && look.platform === "ios") throw Error("an iPhone cannot be held before a drag here");
+      if (!line && plan.x <= 0 && plan.y <= 0) throw Error("a drag needs a line, or x and y, to start from");
+      const from = line ? [line.x, line.y] : place(plan.x, plan.y);
+      const [to, where] = dragEnd(text, line, { lines, layers, place });
+      if (!to.every((at, i) => at >= 0 && at < [look.width, look.height][i])) throw Error("the drag ends outside the screen");
+      const start = line ?? at(...from), end = at(...to);
+      // The words of a "slide to pay" can be anywhere on its way. What is picked
+      // up passes over the rest of its list, so only its two ends count.
+      const names = [start.name, end.name, ...(hold ? [...namesAlong(layers, from, from), ...namesAlong(layers, to, to)] : namesAlong(layers, from, to))];
+      const weighty = names.find(isWeighty);
+      return {
+        act: { type: "swipe", from, to, ms: 800, ...(hold && { hold }) },
+        name: `${hold ? "hold and drag" : "drag"} ${start.name ? JSON.stringify(start.name) : `from ${from}`} to ${where}`,
+        weighty: weighty !== undefined, target: weighty === undefined ? start : { ...start, name: weighty },
+      };
     }
     case "back":
     case "home":
@@ -279,7 +321,7 @@ export function renew(approved, { look, read, layers }) {
   const same = (now, then = []) => JSON.stringify(now) === JSON.stringify(then);
   if (look.app !== app || !same(steady(read.map((r) => r.text)), steady(approved.read ?? [])) || !same(layers.map((layer) => layer.label), approved.labels)) return null;
   // A place on the picture is only the same place when nothing has moved.
-  if (act.x !== undefined) return look.screen === screen ? act : null;
+  if (act.x !== undefined || act.from) return look.screen === screen ? act : null;
   if (saying(look.screen) !== saying(screen)) return null;
   return act.n === undefined ? act : { ...act, look: look.look };
 }
@@ -432,7 +474,7 @@ export async function step(context) {
     if (early || !EARLY.has(part?.action) || (part.weighty && COMMITS.has(part.action))) return;
     let move;
     try {
-      move = resolve(part, { lines, look, place, at });
+      move = resolve(part, { lines, look, place, at, layers: seen.layers });
     } catch {
       return;
     }
@@ -510,7 +552,7 @@ export async function step(context) {
 
   let move;
   try {
-    move = resolve(plan, { lines, look, place, at });
+    move = resolve(plan, { lines, look, place, at, layers: seen.layers });
   } catch (error) {
     if (error.name !== "Error" || error.fatal !== undefined) throw error;
     return end({ text: plan.action, outcome: "refused, " + error.message });

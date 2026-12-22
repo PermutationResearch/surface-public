@@ -123,6 +123,11 @@ class Turning(unittest.TestCase):
         self.assertFalse(self.act(type='tap',x=1000,y=2300)['ok'])
         self.assertTrue(self.act(type='scroll',dy=400)['ok'])
         self.assertEqual(self.sent,['input tap 2300 1000','input swipe 1200 740 1200 340 350'])
+    def test_a_swipe_can_hold_first(self):
+        self.shown()
+        self.assertTrue(self.act(type='swipe',**{'from':[500,900],'to':[500,300],'ms':800,'hold':True})['ok'])
+        self.assertTrue(self.act(type='swipe',**{'from':[500,900],'to':[500,300],'ms':800})['ok'])
+        self.assertEqual(self.sent,['input draganddrop 500 900 500 300 800','input swipe 500 900 500 300 800'])
     def test_a_phone_that_turned_by_itself_is_noticed(self):
         self.shown()
         self.size='2400x1080'
