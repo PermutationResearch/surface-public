@@ -16,7 +16,8 @@ from typing import Optional, Dict, List, Any
 from dataclasses import dataclass, field
 from enum import Enum
 
-DB_PATH = Path(__file__).parent / "ban_signals.db"
+# It holds account ids and IP addresses, so it is kept where git does not look.
+DB_PATH = Path(__file__).parent.parent / "var" / "ban_signals.db"
 
 KNOWN_BAD_JA3 = {
     "e7d705a3286e19ea42f587b344ee6865",  # python-requests
@@ -77,6 +78,7 @@ class BanSignalOrchestrator:
         self._init_db()
 
     def _init_db(self):
+        Path(self.db_path).parent.mkdir(parents=True, exist_ok=True)
         with sqlite3.connect(self.db_path) as conn:
             conn.execute("""
                 CREATE TABLE IF NOT EXISTS accounts (
