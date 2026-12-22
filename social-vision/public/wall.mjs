@@ -179,6 +179,20 @@ $("name").onchange = () => {
   refresh();
 };
 
+// The agent waits here for a yes or a no. Stopping the run counts as neither.
+function decide(what, why, signal) {
+  $("askWhat").textContent = "Let the agent " + what + "?";
+  $("askWhy").textContent = why + " Check the phone's screen first.";
+  $("ask").hidden = false;
+  $("ask").scrollIntoView({ block: "nearest" });
+  $("no").focus({ preventScroll: true });
+  return new Promise((resolve, reject) => {
+    $("yes").onclick = () => resolve(true);
+    $("no").onclick = () => resolve(false);
+    signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+  }).finally(() => ($("ask").hidden = true));
+}
+
 $("go").onclick = async () => {
   if (running) return stopper.abort();
   const goal = $("goal").value.trim();
@@ -191,11 +205,16 @@ $("go").onclick = async () => {
   $("steps").replaceChildren();
   try {
     for (let n = 1; n <= maxSteps; n++) {
-      const result = await call("/phones/" + serial + "/step", { goal, history }, stopper.signal);
+      let result = await call("/phones/" + serial + "/step", { goal, history }, stopper.signal);
+      let yes = true;
+      if (result.ask) {
+        yes = await decide(result.note, result.ask.why, stopper.signal);
+        result = await call("/phones/" + serial + "/answer", { id: result.ask.id, yes }, stopper.signal);
+      }
       history.push(n + ". " + result.note);
       note(result.note);
       reload(live, serial);
-      if (result.done) break;
+      if (result.done || !yes) break;
       if (n === maxSteps) note("Stopped after " + maxSteps + " steps. Run again to continue.");
       await new Promise((wait) => setTimeout(wait, 900));
       stopper.signal.throwIfAborted();

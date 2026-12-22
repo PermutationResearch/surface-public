@@ -2,6 +2,8 @@
 // action, do it. Every step is also written to a Surface chat, so the history
 // of each phone survives restarts and can be zoomed like any other chat.
 import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
+import { isSearch, isVague, isWeighty, steady } from "../phone-agent/src/screen.mjs";
 import { inspect, model, ollama } from "./agent.mjs";
 
 const system =
@@ -48,10 +50,11 @@ export function parsePlan(text, screen) {
     return {
       act: { type: "tap", x: target.x, y: target.y },
       note: "tap " + JSON.stringify(target.label || target.kind),
+      ...(target.editable && { log: "tap a field" }),
     };
   }
   if (plan?.action === "type" && typeof plan.text === "string")
-    return { act: { type: "text", text: plan.text }, note: "type " + JSON.stringify(plan.text.slice(0, 80)) };
+    return { act: { type: "text", text: plan.text }, note: "type " + JSON.stringify(plan.text.slice(0, 80)), log: "type " + plan.text.length + " characters" };
   if (plan?.action === "swipe" && Object.hasOwn(swipes, plan.direction)) {
     const [x1, y1, x2, y2] = swipes[plan.direction];
     const w = screen.width || 1080;
@@ -104,8 +107,29 @@ export function checkGoal(input) {
   return { goal: goal.trim(), history };
 }
 
-export async function step(phones, serial, input, signal, ask = askModel, read = inspect) {
-  const { goal, history } = checkGoal(input);
+// Why the owner must agree to an action first, or null. The model is not asked:
+// a small one cannot be trusted to say so.
+export function needsYes(act, { elements }) {
+  if (act.type === "key" && act.key === "enter") {
+    const field = elements.find((e) => e.focused && e.editable);
+    return field && isSearch(field.purpose) ? null : "Enter can send what was typed.";
+  }
+  if (act.type !== "tap") return null;
+  const within = ({ x, y }, [x1, y1, x2, y2]) => x >= x1 && y >= y1 && x < x2 && y < y2;
+  const labels = (list) => list.filter((e) => !e.editable && e.label).map((e) => e.label);
+  // Inner boxes are listed after the ones around them, so the last button under
+  // the finger is the one that gets the tap.
+  const under = elements.filter((e) => within(act, e.box));
+  const target = under.findLast((e) => e.clickable || e.editable) ?? under.at(-1);
+  if (target?.editable) return null;
+  // A button without a name is known by the text on it.
+  let own = target?.label ? [target.label] : labels(under.slice(under.indexOf(target) + 1));
+  if (!own.length && target) own = labels(elements.filter((e) => within(e, target.box)));
+  if ([...labels(under), ...own].some(isWeighty)) return "It sends, buys, deletes or agrees to something, or others will see it.";
+  return own.every((name) => isVague({ name })) ? "Its name does not say what it does." : null;
+}
+
+async function look(phones, serial, signal, read) {
   const screen = await phones.tree(serial);
   let seen = [];
   // Apps that draw their own screens expose few elements. Read the pixels too.
@@ -113,9 +137,46 @@ export async function step(phones, serial, input, signal, ask = askModel, read =
     try {
       seen = (await read(await phones.screenshot(serial), signal)).text;
     } catch {}
+  return { screen, seen };
+}
+
+// The one question open on each phone. Kept here, not in the page, so that a yes
+// can only be for the action and the screen that were asked about.
+const open = new Map();
+
+// Takes one step, or returns `ask` when the owner must agree to it first. `log`
+// is the note without typed text, which can be private.
+export async function step(phones, serial, input, signal, ask = askModel, read = inspect) {
+  const { goal, history } = checkGoal(input);
+  open.delete(serial);
+  const { screen, seen } = await look(phones, serial, signal, read);
   const plan = parsePlan(await ask(planPrompt(goal, screen, history, seen), signal), screen);
-  if (!plan.done) await phones.act(serial, plan.act);
-  return { done: Boolean(plan.done), note: plan.note };
+  const out = { done: Boolean(plan.done), note: plan.note, log: plan.log ?? plan.note };
+  if (plan.done) return out;
+  const why = needsYes(plan.act, screen);
+  if (why) {
+    const id = randomUUID();
+    open.set(serial, { id, act: plan.act, note: out.note, log: out.log, mark: screen.mark, seen: steady(seen) });
+    return { ...out, log: "asked the owner: " + out.log, ask: { id, why } };
+  }
+  await phones.act(serial, plan.act);
+  return out;
+}
+
+// The owner's yes or no. It counts once, and a yes only while the screen is as
+// it was when they were asked.
+export async function answer(phones, serial, input, signal, read = inspect) {
+  const asked = open.get(serial);
+  if (typeof input?.yes !== "boolean") throw Error("Answer yes or no.");
+  if (!asked || asked.id !== input.id) throw Error("This question is no longer open.");
+  open.delete(serial);
+  const said = (text) => ({ done: false, note: text + asked.note, log: text + asked.log });
+  if (!input.yes) return said("not done, you said no: ");
+  const { screen, seen } = await look(phones, serial, signal, read);
+  if (screen.mark !== asked.mark || JSON.stringify(steady(seen)) !== JSON.stringify(asked.seen))
+    return said("not done, the screen has changed since you were asked: ");
+  await phones.act(serial, asked.act);
+  return said("");
 }
 
 const surface = process.env.SURFACE_URL || "http://127.0.0.1:8787";
