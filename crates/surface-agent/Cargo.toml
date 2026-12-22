@@ -1,0 +1,22 @@
+[package]
+name = "surface-agent"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Gives goals to a model that works on real phones through Surface"
+
+[dependencies]
+base64 = "0.22"
+getrandom = "0.3"
+httparse = "1"
+regex = "1"
+rusqlite = { version = "0.32", features = ["bundled"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = "0.10"
+unicode-normalization = "0.1"
+webpki-roots = "1"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"

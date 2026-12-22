@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/surface-core", "crates/surface-runtime", "crates/surface-optchat", "crates/surface-android", "crates/surface-cli", "crates/surface-wasm"]
+members = ["crates/surface-core", "crates/surface-runtime", "crates/surface-optchat", "crates/surface-agent", "crates/surface-android", "crates/surface-cli", "crates/surface-wasm"]
 
 [workspace.package]
 version = "0.1.0"

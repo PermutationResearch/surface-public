@@ -32,6 +32,10 @@ fn main() {
         "render" => cmd_render(&args),
         "chat" => cmd_chat(&args),
         "bench" => cmd_bench(&args),
+        "agent" => println!(
+            "{}",
+            surface_agent::command::run(&args, &data_folder()).unwrap_or_else(fatal)
+        ),
         "phone" => {
             // What follows -- is for another program.
             let rest = args.iter().position(|arg| arg == "--");
@@ -63,6 +67,7 @@ fn main() {
         _ => {
             eprintln!("usage: surface serve [--bind 127.0.0.1:8787] [--apps examples] [--adb path/to/adb|off] [--local-dashboard]");
             eprintln!("       surface phone list | start | run | stop | slim | unslim");
+            eprintln!("       surface agent serve | customer | phone | key …");
             eprintln!("       surface run [--script examples/condo/check-ticket.json]");
             eprintln!("       surface render --spec app.json [--device phone] [--png screen.png]");
             eprintln!("       surface chat [--task \"check the lobby ticket\"]");

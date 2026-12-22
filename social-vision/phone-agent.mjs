@@ -3,7 +3,7 @@
 // of each phone survives restarts and can be zoomed like any other chat.
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
-import { isSearch, isVague, isWeighty, steady } from "../phone-agent/src/screen.mjs";
+import { isSearch, isVague, isWeighty, steady } from "./screen.mjs";
 import { inspect, model, ollama } from "./agent.mjs";
 
 const system =

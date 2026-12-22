@@ -34,7 +34,7 @@ def checks(full):
             args = [directory]
         yield path.name, [sys.executable,'-B',str(path),*args]
     if full:
-        for folder in ('rn-host/test','phone-agent/test','social-vision/tests'):
+        for folder in ('rn-host/test','social-vision/tests'):
             paths = sorted(Path(folder).glob('*.test.mjs'))
             if not paths:
                 raise ValueError('No tests in '+folder)
@@ -60,7 +60,7 @@ def main():
         ast.parse(path.read_bytes(),filename=str(path))
     print(f'Parsed {len(sources)} Python sources',flush=True)
     js = []
-    for folder in ('surface_app','scripts','rn-host/src','rn-host/shim','phone-agent/src','social-vision'):
+    for folder in ('surface_app','scripts','rn-host/src','rn-host/shim','social-vision'):
         js.extend(p for p in Path(folder).rglob('*') if p.suffix in ('.js','.cjs','.mjs') and 'node_modules' not in p.parts)
     for path in js:
         subprocess.run(['node','--check',str(path)],check=True)

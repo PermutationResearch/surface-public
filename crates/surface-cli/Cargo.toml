@@ -11,6 +11,7 @@ path = "src/main.rs"
 
 [dependencies]
 serde_json = { workspace = true }
+surface-agent = { path = "../surface-agent" }
 surface-android = { path = "../surface-android" }
 surface-core = { path = "../surface-core" }
 surface-optchat = { path = "../surface-optchat" }
