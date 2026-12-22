@@ -17,7 +17,7 @@ use crate::spec::{NodeSpec, PressSpec, StyleSpec};
 const MAX_DEPTH: usize = 64;
 
 pub fn parse_jsx(source: &str) -> Result<NodeSpec, String> {
-    let cleaned = strip_comments(source)?;
+    let cleaned = strip_comments(source, true)?;
     let styles = extract_stylesheets(&cleaned)?;
     let start = cleaned.find('<').ok_or("jsx has no element")?;
     let mut parser = Parser {
@@ -33,7 +33,7 @@ pub fn parse_jsx(source: &str) -> Result<NodeSpec, String> {
 }
 
 pub fn parse_swiftui(source: &str) -> Result<NodeSpec, String> {
-    let cleaned = strip_comments(source)?;
+    let cleaned = strip_comments(source, false)?;
     let styles = BTreeMap::new();
     let mut parser = Parser {
         text: &cleaned,
@@ -884,20 +884,40 @@ fn stack(kind: &str, children: Vec<NodeSpec>) -> NodeSpec {
     }
 }
 
-fn strip_comments(source: &str) -> Result<String, String> {
+/// What the source is at one point. In JSX, quotes and slashes mean nothing in
+/// the text between two tags, so comments can only be found by keeping track.
+enum Place {
+    /// Code, how many of its braces are open, and where it began in the output
+    /// if it is an expression between two tags.
+    Code { braces: usize, from: Option<usize> },
+    /// Inside `<...>`.
+    Tag { closing: bool },
+    /// Between an opening tag and its closing tag.
+    Text,
+}
+
+fn strip_comments(source: &str, jsx: bool) -> Result<String, String> {
     let mut out = String::with_capacity(source.len());
     let mut chars = source.chars().peekable();
+    let mut seen_root = false;
+    let mut places = vec![Place::Code {
+        braces: 0,
+        from: None,
+    }];
     while let Some(ch) = chars.next() {
-        match (ch, chars.peek().copied()) {
-            ('/', Some('/')) => {
+        let next = chars.peek().copied();
+        let in_text = matches!(places.last(), Some(Place::Text));
+        match (ch, next) {
+            ('/', Some('/')) if !in_text => {
                 for c in chars.by_ref() {
                     if c == '\n' {
                         out.push(c);
                         break;
                     }
                 }
+                continue;
             }
-            ('/', Some('*')) => {
+            ('/', Some('*')) if !in_text => {
                 chars.next();
                 loop {
                     let c = chars.next().ok_or("unclosed block comment")?;
@@ -906,23 +926,83 @@ fn strip_comments(source: &str) -> Result<String, String> {
                     }
                 }
                 out.push(' ');
+                continue;
             }
-            ('"' | '\'' | '`', _) => {
+            ('"' | '\'' | '`', _) if !in_text => {
+                // A quoted string in JavaScript ends with its line. A lone quote,
+                // as in `/'/`, then hides no more than the rest of that line.
+                let one_line =
+                    jsx && ch != '`' && matches!(places.last(), Some(Place::Code { .. }));
                 out.push(ch);
                 while let Some(c) = chars.next() {
                     out.push(c);
-                    if c == ch {
+                    if c == ch || (one_line && c == '\n') {
                         break;
                     }
                     if c == '\\' {
                         out.push(chars.next().ok_or("unfinished escape")?);
                     }
                 }
+                continue;
             }
-            _ => out.push(ch),
+            _ => {}
         }
+        if jsx {
+            match (ch, places.last_mut()) {
+                ('<', Some(Place::Text)) => places.push(Place::Tag {
+                    closing: next == Some('/'),
+                }),
+                // The parser takes the first `<` as the root.
+                ('<', Some(Place::Code { .. })) if !seen_root || starts_element(&out, next) => {
+                    seen_root = true;
+                    places.push(Place::Tag { closing: false });
+                }
+                ('>', Some(Place::Tag { closing })) => {
+                    let closing = *closing;
+                    places.pop();
+                    if closing {
+                        places.pop();
+                    } else if !out.trim_end().ends_with('/') {
+                        places.push(Place::Text);
+                    }
+                }
+                ('{', Some(Place::Code { braces, .. })) => *braces += 1,
+                ('{', Some(Place::Text)) => places.push(Place::Code {
+                    braces: 1,
+                    from: Some(out.len()),
+                }),
+                ('{', Some(Place::Tag { .. })) => places.push(Place::Code {
+                    braces: 1,
+                    from: None,
+                }),
+                ('}', Some(Place::Code { braces, from })) => {
+                    *braces = braces.saturating_sub(1);
+                    let from = *from;
+                    if *braces == 0 && places.len() > 1 {
+                        places.pop();
+                        // `{/* a comment */}` puts nothing on the screen.
+                        if let Some(from) = from {
+                            if out[from + 1..].trim().is_empty() {
+                                out.truncate(from);
+                                continue;
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        out.push(ch);
     }
     Ok(out)
+}
+
+/// Whether a `<` in code opens an element. After a value it compares or names a type.
+fn starts_element(before: &str, next: Option<char>) -> bool {
+    let before = before.trim_end();
+    let after_value = before.ends_with(|c: char| c.is_alphanumeric() || "_$)]}'\"`".contains(c));
+    next.is_some_and(|c| c.is_alphabetic() || matches!(c, '_' | '>'))
+        && (!after_value || before.ends_with("return"))
 }
 
 fn is_ident(byte: u8) -> bool {
@@ -1024,6 +1104,59 @@ mod input_tests {
         assert_eq!(node.text, "Café ) https://site/*ok*/");
         let image = parse_jsx(r#"<Image src="https://example.org/image" />"#).unwrap();
         assert_eq!(image.src, "https://example.org/image");
+    }
+
+    #[test]
+    fn an_apostrophe_in_text_does_not_bring_back_commented_out_elements() {
+        for comment in [
+            r#"{/* <Button testID="gone">Delete</Button> */}"#,
+            "{\n// <Button testID=\"gone\">Delete</Button>\n}",
+            r#"{ /* it's */ /* <Button testID="gone">Delete</Button> */ }"#,
+        ] {
+            for (before, after) in [("Don't", "Keep"), ("Don't", "Can't"), ("5\" tall", "Keep")] {
+                let source = format!(
+                    r#"<View><Text>{before}</Text>{comment}<Text testID="last">{after}</Text></View>"#
+                );
+                let tree = parse_jsx(&source).unwrap_or_else(|e| panic!("{source}: {e}"));
+                let texts: Vec<_> = tree.children.iter().map(|c| c.text.as_str()).collect();
+                assert_eq!(texts, [before, after], "{source}");
+                assert_eq!(tree.label, "", "a comment is not a label: {source}");
+            }
+        }
+    }
+
+    #[test]
+    fn an_apostrophe_in_text_leaves_comments_elsewhere_removed() {
+        let tree = parse_jsx(
+            r#"
+            const quotes = /'/g;
+            // <Old>
+            export const Row = () => (
+              <View style={styles.row} /* <Old> */>
+                {open && <Text>Don't</Text>}
+                <Text // it's the last one
+                  testID="last">Keep</Text>
+              </View>
+            );
+            const styles = StyleSheet.create({
+              row: { gap: 8, /* gap: 99, */ padding: 4 },
+              // row: { gap: 77 },
+            });
+        "#,
+        )
+        .unwrap();
+        assert_eq!(tree.style.gap, Some(8.0));
+        assert_eq!(tree.style.padding, Some(4.0));
+        assert_eq!(tree.children.len(), 2);
+        assert_eq!(tree.children[1].test_id, "last");
+    }
+
+    #[test]
+    fn slashes_in_text_are_not_comments() {
+        let tree = parse_jsx("<View><Text>https://site/*ok*/ it's</Text><Text>B</Text></View>");
+        let tree = tree.unwrap();
+        assert_eq!(tree.children[0].text, "https://site/*ok*/ it's");
+        assert_eq!(tree.children[1].text, "B");
     }
 
     #[test]

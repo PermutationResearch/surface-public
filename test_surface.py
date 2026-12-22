@@ -61,6 +61,38 @@ class Standalone(unittest.TestCase):
         fields = [x['name'] for x in json.loads(out.stdout)['tree'] if x['role'] == 'TextInput']
         self.assertEqual(fields, ['unit'])
 
+    def labels(self, name, source):
+        (self.root/name).write_text(source)
+        out = self.run_cli('run', '--spec', self.root/name)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        found = [n['label'] for n in json.loads(out.stdout)['tree'] if n.get('label')]
+        self.assertEqual(found[0], 'App', 'the screen itself')
+        return found[1:]
+
+    def test_commented_out_jsx_stays_out(self):
+        for comment in ('{/* <Button>Delete</Button> */}', '{\n// <Button>Delete</Button>\n}',
+                        "{ /* it's */ /* <Button>Delete</Button> */ }"):
+            for text in ('Do not', "Don't", '5" tall'):
+                with self.subTest(comment=comment, text=text):
+                    self.assertEqual(self.labels('App.jsx', 'export default () => (<View><Text>' + text +
+                                     '</Text>' + comment + '<Text>Keep</Text></View>);'), [text, 'Keep'])
+
+    def test_jsx_text_and_types_are_not_comments(self):
+        self.assertEqual(self.labels('App.tsx', """
+            const [open] = useState<string>('it'); // <Old>
+            export default () => (<View /* <Old> */ style={styles.row}>
+              <Text>https://site/*ok*/ it's</Text><Text>B</Text></View>);
+            const styles = StyleSheet.create({ row: { gap: 8 } });
+            """), ['https://site/*ok*/ it\'s', 'B'])
+
+    def test_commented_out_swiftui_stays_out(self):
+        self.assertEqual(self.labels('App.swift', """VStack {
+              // Don't: Button("Delete")
+              Text("https://site/*ok*/")
+              /* Button("Delete") */
+              Text("Keep")
+            }"""), ['https://site/*ok*/', 'Keep'])
+
     def test_saved_samsung_fails_closed(self):
         out = self.run_cli('samsung')
         self.assertNotEqual(out.returncode, 0)
