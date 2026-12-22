@@ -33,10 +33,11 @@ root=$(cd "$(dirname "$0")/../.." && pwd)
 [ "$1" = -list-avds ] && { for f in "$root"/avd/*.ini; do [ -e "$f" ] && basename "$f" .ini; done; exit 0; }
 echo "$*" >> "$root/started"
 port=5554
-until mkdir "$root/on/emulator-$port" 2>/dev/null; do port=$((port + 2)); done
+# Only one can make this file. Not every mkdir fails for the second of two.
+until (set -C; : > "$root/port-$port") 2>/dev/null; do port=$((port + 2)); done
 on="$root/on/emulator-$port"
-trap 'rm -rf "$on"; exit 0' TERM
-mkdir -p "$root/avd/$2.avd/hardware-qemu.ini.lock"
+trap 'rm -rf "$on" "$root/port-$port"; exit 0' TERM
+mkdir -p "$on" "$root/avd/$2.avd/hardware-qemu.ini.lock"
 # The name comes whole, as adb lists the phone from then on.
 echo $$ > "$on/pid"; echo "$2" > "$on/name.new"; mv "$on/name.new" "$on/name"
 while :; do sleep 0.1; done
