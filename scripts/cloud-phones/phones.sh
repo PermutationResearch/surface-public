@@ -9,13 +9,19 @@ set -eu
 IMAGE=${REDROID_IMAGE:-redroid/redroid:14.0.0_64only-latest}
 MEMORY=${PHONE_MEMORY:-2g}
 CPUS=${PHONE_CPUS:-2}
+# On what is made here, as others on this server may use the same names.
+LABEL=surface=phone
 case ${1:-} in
 start)
   count=${2:?how many phones}
   i=0
   while [ "$i" -lt "$count" ]; do
     port=$((5555 + i))
-    docker run -d --rm --privileged --name "phone-$i" \
+    docker volume create --label "$LABEL" "phone-$i" >/dev/null
+    if [ "$(docker volume inspect --format '{{index .Labels "surface"}}' "phone-$i")" != phone ]; then
+      echo "phone-$i: there is a volume by this name that was not made here" >&2; exit 1
+    fi
+    docker run -d --rm --privileged --name "phone-$i" --label "$LABEL" \
       --memory "$MEMORY" --cpus "$CPUS" \
       -v "phone-$i:/data" -p "127.0.0.1:$port:5555" \
       "$IMAGE" androidboot.redroid_width=1080 androidboot.redroid_height=2400 androidboot.redroid_dpi=420 >/dev/null
@@ -23,11 +29,29 @@ start)
     i=$((i + 1))
   done ;;
 list)
-  docker ps --filter name=phone- --format '{{.Names}} {{.Status}} {{.Ports}}' ;;
+  docker ps --filter label="$LABEL" --format '{{.Names}} {{.Status}} {{.Ports}}' ;;
 stop)
-  for name in $(docker ps -a --filter name=phone- --format '{{.Names}}'); do
-    docker stop "$name" >/dev/null && docker volume rm "$name" >/dev/null && echo "stopped $name and wiped its data"
-  done ;;
+  phones=$(docker ps -a --filter label="$LABEL" --format '{{.Names}}')
+  for name in $phones; do
+    docker stop "$name" >/dev/null || true
+    docker rm -f "$name" >/dev/null 2>&1 || true  # one that never started
+  done
+  # A phone's data outlives it, as after a restart of the server.
+  data=$(docker volume ls -q --filter label="$LABEL")
+  left=0
+  for name in $data; do
+    tries=1
+    # Docker may need a moment to let go of it.
+    until why=$(docker volume rm "$name" 2>&1); do
+      if [ "$tries" -ge 10 ]; then
+        echo "$name: could not wipe its data: $why" >&2; left=1
+        continue 2
+      fi
+      sleep 1; tries=$((tries + 1))
+    done
+    echo "stopped $name and wiped its data"
+  done
+  exit "$left" ;;
 *)
   echo "usage: $0 start N | list | stop" >&2; exit 2 ;;
 esac

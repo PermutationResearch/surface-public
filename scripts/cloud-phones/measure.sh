@@ -4,7 +4,7 @@
 # numbers closer to real work.
 set -eu
 echo "phone,seconds to start,memory used,cpu"
-for name in $(docker ps --filter name=phone- --format '{{.Names}}'); do
+for name in $(docker ps --filter label=surface=phone --format '{{.Names}}'); do
   port=$(docker port "$name" 5555 | head -1 | cut -d: -f2)
   adb connect "127.0.0.1:$port" >/dev/null
   waited=0
