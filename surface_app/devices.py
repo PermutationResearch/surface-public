@@ -75,6 +75,7 @@ class Phone:
     def observe(self):
         self.look += 1
         self.seen = self.io.tree()
+        self.io.measure()
         lines = []
         for i, row in enumerate(self.seen, 1):
             x, y = center(row)
@@ -91,6 +92,9 @@ class Phone:
             a['x'], a['y'] = center(self.seen[a['n'] - 1])
         if 'query' in a:
             a['x'], a['y'] = center(match(self.io.tree(), a['query']))
+        if kind in ('tap', 'long_press', 'swipe', 'scroll') or 'x' in a:
+            # It may have been turned since the last picture.
+            self.io.measure()
         w, h = self.io.width, self.io.height
         if kind == 'scroll':
             dx, dy = a.get('dx', 0), a.get('dy', 0)
@@ -110,6 +114,8 @@ class Phone:
             self.io.act('tap', a)
             time.sleep(0.4)
         self.io.act(kind, a)
+        if 'rotation' in a:
+            self.io.measure()
 
     def perform(self, data):
         agent = data.get('agent') or data.get('by')

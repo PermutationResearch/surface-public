@@ -59,6 +59,9 @@ class IPhone:
             raise Failure(400, 'Inconsistent iPhone display geometry')
         self.version = info['ios_version']
 
+    def measure(self):
+        pass
+
     def foreground(self):
         return self.call('apps.foreground').get('bundle_id', '')
 
@@ -161,8 +164,15 @@ class Android:
     def identify(self):
         sizes = re.findall(r'(\d+)x(\d+)', self.shell('wm', 'size'))
         self.width, self.height = map(int, sizes[-1])
+        self.measure()
         self.scale = int(re.findall(r'\d+', self.shell('wm', 'density'))[-1]) / 160
         self.version = self.shell('getprop', 'ro.build.version.release').strip()
+
+    def measure(self):
+        """The size as the phone is held now. `wm size` stays the same when it turns."""
+        size = re.search(r'\bcur=(\d+)x(\d+)', self.shell('dumpsys', 'window', 'displays'))
+        if size:
+            self.width, self.height = map(int, size.groups())
 
     def foreground(self):
         match = re.search(r'mCurrentFocus=.*?\s([\w.]+)/', self.shell('dumpsys', 'window', 'windows'))
