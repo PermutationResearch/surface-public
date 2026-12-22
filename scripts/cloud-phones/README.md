@@ -45,4 +45,4 @@ Today's Settings tasks used 13,000 to 23,000 input tokens and 1,100 to 1,900 out
 - How much memory a Redroid phone uses with an app open. Redroid's documentation gives no figure.
 - Video over the tunnel: Surface's live view of a phone in another country will lag. A Surface on the server, behind HTTPS, may be needed.
 - Google Play: not in these images. Adding it to phones you rent out has licensing limits; plain Android has none.
-- What customers may not do: no hiding that the phones are automated, no fake device details, no getting past checks that a human is there, no mass actions across accounts. Put it in the terms.
+- What customers may not do: no hiding that the phones are automated, no getting past checks that a human is there, no mass actions across accounts. Put it in the terms.
