@@ -329,7 +329,7 @@ impl Session {
                 Err((code, msg)) => return self.error(code, msg),
             };
             self.reveal(id);
-            if !self.visible(id) {
+            if !self.shown(id) {
                 return self.error("NOT_VISIBLE", "target is clipped or hidden");
             }
             self.touch(id, None);
@@ -350,8 +350,11 @@ impl Session {
         } else {
             let x = value["x"].as_f64().unwrap_or_default() as f32;
             let y = value["y"].as_f64().unwrap_or_default() as f32;
-            let hit = hit_test(&self.surface, x, y).filter(|&id| self.visible(id));
-            let owner = hit.and_then(|id| self.action_owner(id));
+            let hit = hit_test(&self.surface, x, y);
+            // The control has to show, not the part of it that is touched.
+            let owner = hit
+                .and_then(|id| self.action_owner(id))
+                .filter(|&id| self.shown(id));
             self.touch(owner.unwrap_or(self.surface.root), Some((x, y)));
             if self.keyboard_top().is_some_and(|top| y >= top) {
                 return self.error("NOT_ACTIONABLE", UNDER_KEYBOARD);
@@ -430,7 +433,7 @@ impl Session {
             if let Some(covered) = self.under_keyboard(id) {
                 return covered;
             }
-            if !self.visible(id) || !self.reachable(id) {
+            if !self.shown(id) || !self.reachable(id) {
                 return self.error("NOT_ACTIONABLE", "field is hidden, unnamed or obstructed");
             }
         }
