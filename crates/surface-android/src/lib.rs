@@ -1243,6 +1243,15 @@ impl Phone {
         }
     }
 
+    /// What tells this phone from another that `adb` lists under the same serial,
+    /// as an emulator's is only its port.
+    fn identity(&self) -> String {
+        match &self.emulator {
+            Some(emulator) => emulator.name.clone(),
+            None => format!("{} {}", self.serial, self.info.model),
+        }
+    }
+
     /// End an agent's claim.
     pub fn release(&self, agent: &str) {
         let mut state = lock(&self.state);
@@ -1371,6 +1380,9 @@ pub struct Phones {
     adb: Adb,
     store: Option<PathBuf>,
     list: Mutex<BTreeMap<String, Arc<Phone>>>,
+    /// The claims on phones that left the list, by `Phone::identity`, so that a
+    /// lost connection does not hand a phone to another agent. Lock `list` first.
+    away: Mutex<BTreeMap<String, Away>>,
     problem: Mutex<String>,
     asked: Mutex<Option<Instant>>,
     looked: Mutex<Option<Instant>>,
@@ -1410,6 +1422,12 @@ struct Waiting {
     failed: Option<String>,
 }
 
+/// A claim whose phone is not on the list now.
+struct Away {
+    serial: String,
+    claim: Claim,
+}
+
 struct Starting {
     program: Child,
     since: Instant,
@@ -1430,6 +1448,7 @@ impl Phones {
             adb,
             store,
             list: Mutex::new(BTreeMap::new()),
+            away: Mutex::default(),
             problem: Mutex::new(String::new()),
             asked: Mutex::new(None),
             looked: Mutex::new(None),
@@ -1851,6 +1870,14 @@ impl Phones {
             )
         });
         for phone in phones {
+            let list = lock(&self.list);
+            // It may have left the list since.
+            if !list
+                .get(&phone.serial)
+                .is_some_and(|now| Arc::ptr_eq(now, &phone))
+            {
+                continue;
+            }
             let mut state = lock(&phone.state);
             if state.claimed_by().is_some_and(|holder| holder != agent) {
                 continue;
@@ -1861,9 +1888,48 @@ impl Phones {
                 until: Instant::now() + length,
             });
             drop(state);
+            drop(list);
             return Ok(phone.summary());
         }
         Err("every phone is taken or off".into())
+    }
+
+    /// End an agent's claim, also while its phone is away. False without such a phone.
+    pub fn release(&self, serial: &str, agent: &str) -> bool {
+        if let Some(phone) = self.get(serial) {
+            phone.release(agent);
+            return true;
+        }
+        let mut away = lock(&self.away);
+        let before = away.len();
+        away.retain(|_, held| held.serial != serial || held.claim.agent != agent);
+        away.len() < before
+    }
+
+    /// Put a phone on the list, with the claim it had when it left.
+    fn add(&self, phone: Phone) -> Arc<Phone> {
+        let mut list = lock(&self.list);
+        let listed = list.entry(phone.serial.clone()).or_insert_with(|| {
+            let held = lock(&self.away).remove(&phone.identity());
+            lock(&phone.state).claim = held.map(|held| held.claim);
+            Arc::new(phone)
+        });
+        listed.clone()
+    }
+
+    /// Take a phone off the list. Its claim is kept until it ends.
+    fn remove(&self, serial: &str) {
+        let mut list = lock(&self.list);
+        let Some(phone) = list.remove(serial) else {
+            return;
+        };
+        let mut away = lock(&self.away);
+        away.retain(|_, held| held.claim.until > Instant::now());
+        let claim = lock(&phone.state).claim.take();
+        if let Some(claim) = claim {
+            let serial = serial.into();
+            away.insert(phone.identity(), Away { serial, claim });
+        }
     }
 
     /// Keep the list current while anybody looks at it, and catch crashes of the
@@ -1914,7 +1980,7 @@ impl Phones {
         let known: Vec<Arc<Phone>> = lock(&self.list).values().cloned().collect();
         for phone in known {
             if phone.sim.is_none() && !serials.contains(&phone.serial) && !phone.gone() {
-                lock(&self.list).remove(&phone.serial);
+                self.remove(&phone.serial);
             }
         }
         let visit = |serial: &String| -> Result<(), String> {
@@ -1927,7 +1993,7 @@ impl Phones {
                     return Ok(());
                 }
                 Some((_, Ok(false))) => return Ok(()),
-                Some((_, Err(()))) => drop(lock(&self.list).remove(serial)),
+                Some((_, Err(()))) => self.remove(serial),
                 None => {}
             }
             let phone = Phone::connect(&self.adb, serial, self.store.as_ref()).map_err(|err| {
@@ -1948,10 +2014,7 @@ impl Phones {
                 .emulator
                 .as_ref()
                 .and_then(|emulator| lock(&self.starting).remove(&emulator.name));
-            let phone = lock(&self.list)
-                .entry(serial.clone())
-                .or_insert_with(|| Arc::new(phone))
-                .clone();
+            let phone = self.add(phone);
             if let Some(start) = start {
                 let mut power = lock(&phone.power);
                 power.program = Some(start.program);
@@ -1998,7 +2061,7 @@ impl Phones {
             .ok_or("Use an iPhone machine folder with letters, numbers, dots, _ or -")?;
         let id = format!("ios-vm-{name}");
         if !socket.exists() {
-            lock(&self.list).remove(&id);
+            self.remove(&id);
             return Err(format!("Waiting for the {name} iPhone VM to start"));
         }
         let known = lock(&self.list).get(&id).cloned();
@@ -2015,7 +2078,7 @@ impl Phones {
             self.store.as_ref(),
         )?;
         phone.see_app();
-        lock(&self.list).insert(id, Arc::new(phone));
+        self.add(phone);
         Ok(())
     }
 
@@ -2033,7 +2096,7 @@ impl Phones {
             .collect();
         for phone in &known {
             if !booted.iter().any(|(udid, ..)| *udid == phone.serial) {
-                lock(&self.list).remove(&phone.serial);
+                self.remove(&phone.serial);
             }
         }
         let mut problems = Vec::new();
@@ -2051,7 +2114,7 @@ impl Phones {
             ) {
                 Ok(phone) => {
                     phone.see_app();
-                    lock(&self.list).insert(udid, Arc::new(phone));
+                    self.add(phone);
                 }
                 Err(err) => problems.push(format!("{udid}: {err}")),
             }
@@ -2446,6 +2509,53 @@ printf '%s\n' "$0" /bin/sh 4 sh "$0/emulator" "$0" -no-window > avd/emu-launch-p
         phone.release("first");
         assert!(phones.claim(&json!({"agent": "second"})).is_ok());
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// `adb` stops listing a phone when its cable or its connection drops.
+    #[cfg(unix)]
+    #[test]
+    fn a_claim_outlasts_a_lost_connection() {
+        for real in [true, false] {
+            let dir = pretend_dir(&format!("lost-{real}"));
+            let phones = pretend(&dir);
+            if real {
+                let adb = dir.join("adb");
+                let script = fs::read_to_string(&adb).unwrap();
+                fs::write(adb, script.replace(r"Pixel_A\nSdk\n14", r"\nSM-S916B\n13")).unwrap();
+            }
+            let (on, running) = (dir.join("on"), dir.join("avd/hardware-qemu.ini.lock"));
+            let lose = || {
+                fs::remove_file(&on).unwrap();
+                fs::remove_dir(&running).unwrap();
+                phones.look();
+                assert_eq!(phones.summary()["devices"], json!([]), "real: {real}");
+            };
+            let come_back = || {
+                fs::write(&on, "").unwrap();
+                fs::create_dir(&running).unwrap();
+                phones.look();
+            };
+            let claim = |agent: &str| phones.claim(&json!({"agent": agent}));
+            claim("first").unwrap();
+            lose();
+            phones.look();
+            assert!(claim("second").is_err());
+            come_back();
+            assert!(claim("second").is_err(), "real: {real}");
+            let phone = phones.get("emulator-5554").unwrap();
+            assert_eq!(phone.summary()["claimed_by"], "first");
+            assert_eq!(
+                phone.act(&json!({"type": "back", "agent": "first"}))["ok"],
+                true
+            );
+
+            lose();
+            assert!(!phones.release("emulator-5554", "second"));
+            assert!(phones.release("emulator-5554", "first"));
+            come_back();
+            assert!(claim("second").is_ok(), "real: {real}");
+            fs::remove_dir_all(&dir).unwrap();
+        }
     }
 
     #[cfg(unix)]
