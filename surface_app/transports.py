@@ -106,6 +106,8 @@ class IPhone:
             self.call('input.swipe', **{'from': point(action['from']), 'to': point(action['to']),
                                         'seconds': action.get('ms', 350) / 1000})
         elif kind == 'type':
+            if action.get('replace') is True:
+                self.act('clear', action)
             if action.get('text'):
                 self.call('input.type', text=action['text'], delay_ms=0)
             if action.get('submit'):
@@ -176,14 +178,26 @@ class Android:
                                  '--output-format=h264', '-'], stdout=subprocess.PIPE,
                                 stderr=subprocess.DEVNULL)
 
-    def tree(self):
+    def nodes(self):
         data = self.cmd('exec-out', 'uiautomator', 'dump', '/dev/tty')
         try:
             tree = ET.fromstring(data[data.index(b'<hierarchy'):data.index(b'</hierarchy>') + 12])
         except (ET.ParseError, ValueError):
             raise Failure(502, 'No Android window tree') from None
+        return tree.iter('node')
+
+    def empty(self):
+        """Delete what the focused field holds. Android gives a password as dots, so
+        its length is known here, but nobody else is told."""
+        field = next((item for item in self.nodes() if item.get('focused') == 'true'), None)
+        length = 0 if field is None else len(field.get('text', ''))
+        if length:
+            # To the end first, as deleting goes backwards from the cursor.
+            self.shell('input', 'keyevent', 123, *[67] * min(length, 500))
+
+    def tree(self):
         layers = []
-        for item in tree.iter('node'):
+        for item in self.nodes():
             x, y, r, b = map(int, re.findall(r'-?\d+', item.get('bounds', '')))
             private = item.get('password') == 'true'
             layers.append(dict(id=len(layers), frame=frame(x, y, r-x, b-y),
@@ -206,7 +220,14 @@ class Android:
                 coords = a['from'] + a['to']
             self.shell('input', 'swipe', *map(round, coords), int(a.get('ms', 700 if kind == 'long_press' else 350)))
         elif kind == 'type':
-            self.shell('input', 'text', a['text'].replace(' ', '%s'))
+            text = a['text']
+            if a.get('replace') is True:
+                # Known before anything is deleted, as the old text cannot be put back.
+                if not all(' ' <= c <= '~' for c in text):
+                    raise Failure(400, 'Only plain English letters, digits and signs can be typed')
+                self.empty()
+            if text:
+                self.shell('input', 'text', text.replace(' ', '%s'))
             if a.get('submit'):
                 self.shell('input', 'keyevent', 66)
         elif kind == 'open' and 'app' in a:

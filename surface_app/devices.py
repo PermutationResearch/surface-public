@@ -97,13 +97,18 @@ class Phone:
             a.update({'from': [(w + dx)/2, (h + dy)/2], 'to': [(w - dx)/2, (h - dy)/2]})
             kind = 'swipe'
         points = []
-        if kind in ('tap', 'long_press'):
+        aimed = kind == 'type' and ('n' in a or 'query' in a)
+        if kind in ('tap', 'long_press') or aimed:
             points = [(a['x'], a['y'])]
         elif kind == 'swipe':
             points = [a['from'], a['to']]
         if not all(0 <= x < w and 0 <= y < h for x, y in points) or not 0 <= a.get('ms', 0) <= 30000:
             raise Failure(400, 'Invalid gesture')
         self.seen = None
+        if aimed:
+            # The field gets the keyboard first, or another one would be typed in.
+            self.io.act('tap', a)
+            time.sleep(0.4)
         self.io.act(kind, a)
 
     def perform(self, data):
