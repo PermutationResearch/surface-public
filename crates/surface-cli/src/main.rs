@@ -12,10 +12,14 @@ use std::net::{SocketAddr, TcpListener};
 use std::path::{Path, PathBuf};
 use std::process::exit;
 use std::sync::Arc;
+#[cfg(unix)]
+use std::time::Duration;
 use std::time::Instant;
 
 use serde_json::{json, Value};
 use surface_android::{adb::Adb, sdk::Sdk, throwaway, Phones};
+#[cfg(unix)]
+use surface_android::{iphone::IPhone, samsung};
 use surface_runtime::{
     condo_app, condo_script, load_app_json, report_json, spec::load_source, Session,
 };
@@ -68,9 +72,15 @@ fn main() {
                 }
             }
         }
+        #[cfg(unix)]
+        "ios" => println!("{}", cmd_ios(&args).unwrap_or_else(fatal)),
+        #[cfg(unix)]
+        "samsung" => cmd_samsung(&args).unwrap_or_else(fatal),
         _ => {
-            eprintln!("usage: surface serve [--bind 127.0.0.1:8787] [--apps examples] [--adb path/to/adb|off] [--local-dashboard]");
+            eprintln!("usage: surface serve [--bind 127.0.0.1:8787] [--apps examples] [--adb path/to/adb|off] [--local-dashboard] [--ios-on-demand]");
             eprintln!("       surface phone list | start | run | stop | slim | unslim");
+            eprintln!("       surface ios status | start | stop | check");
+            eprintln!("       surface samsung [--install]");
             eprintln!("       surface agent serve | customer | phone | key …");
             eprintln!("       surface run [--spec app.apk|app.ipa|app.json] [--script steps.json] [--device phone] [--png screen.png]");
             eprintln!("       surface render --spec app.json [--device phone] [--png screen.png]");
@@ -147,6 +157,11 @@ fn cmd_serve(args: &[String]) -> Result<(), String> {
         std::thread::spawn(move || phone_command::clean_up(&sdk));
     }
     let phones = Phones::new(adb, Some(world.root.join("phones"))).with_samsung();
+    #[cfg(unix)]
+    let phones = match args.iter().any(|arg| arg == "--ios-on-demand") {
+        true => phones.with_iphone(IPhone::chosen()?),
+        false => phones,
+    };
     if let Err(reason) = phones.start_samsung() {
         eprintln!("{reason}");
     }
@@ -157,6 +172,52 @@ fn cmd_serve(args: &[String]) -> Result<(), String> {
         .transpose()
         .map_err(|e| e.1)?;
     http::serve(world, phones, listener, token, dashboard_key).map_err(|e| e.to_string())
+}
+
+/// The saved iPhone, which keeps running when this ends.
+#[cfg(unix)]
+fn cmd_ios(args: &[String]) -> Result<Value, String> {
+    let iphone = IPhone::chosen()?;
+    match args {
+        [action] if action == "status" => iphone.status(),
+        [action] if action == "start" => iphone.start(),
+        [action] if action == "stop" => iphone.stop(),
+        [action] if action == "check" => iphone.check(Duration::from_secs(60)),
+        _ => Err("usage: surface ios status | start | stop | check".into()),
+    }
+}
+
+/// Becomes the saved Samsung phone's program, so it stays until that is off.
+#[cfg(unix)]
+fn cmd_samsung(args: &[String]) -> Result<(), String> {
+    use std::os::unix::process::CommandExt;
+    let home = env::var_os("HOME").ok_or("HOME is not set")?;
+    match args {
+        [] => {}
+        [install] if install == "--install" => {
+            let program = env::current_exe().map_err(|err| err.to_string())?;
+            println!(
+                "{}",
+                match samsung::install(Path::new(&home), &program)? {
+                    true => "The Samsung phone turns on at your next login",
+                    false => "The Samsung phone already turns on at login",
+                }
+            );
+            return Ok(());
+        }
+        _ => return Err("usage: surface samsung [--install]".into()),
+    }
+    match samsung::command(
+        Path::new(&home),
+        &samsung::Storage::default(),
+        &adb_program(&[]),
+    )? {
+        Some(mut command) => Err(format!("run-stock.sh: {}", command.exec())),
+        None => {
+            println!("{} is already on", samsung::MODEL);
+            Ok(())
+        }
+    }
 }
 
 fn data_folder() -> PathBuf {

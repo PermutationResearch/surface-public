@@ -648,6 +648,7 @@ name = "surface-android"
 version = "0.1.0"
 dependencies = [
  "libc",
+ "plist",
  "roxmltree",
  "serde_json",
 ]

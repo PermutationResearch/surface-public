@@ -47,6 +47,17 @@ Set `SURFACE_ASSETS` to the one folder `Image` nodes may load PNG and JPEG files
 
 ## Local iPhone VM on Apple silicon
 
+`surface` starts and stops an iPhone that is already installed. It names the folder and the machine from `SURFACE_IOS_HOME` and `SURFACE_IOS_MACHINE`:
+
+```bash
+surface ios status
+surface ios start
+surface ios check    # a true picture and the layers, without touching anything
+surface ios stop
+```
+
+`surface serve --ios-on-demand` also lists it under **+ Phone**, where **Start** turns it on. It keeps running when Surface closes, and only `surface ios stop` turns it off. Surface starts it once, however often it is asked, and refuses while another program has its disk open. If its installation was interrupted after a completed restore, run `scripts/ios-vm.sh resume`. Installing one is the launcher's work:
+
 [Surface's launcher](scripts/ios-vm.sh) uses an iPhone 16 guest from an Apple iOS 26.6.2 IPSW with guest modifications. It connects directly to the local VM socket. The dashboard and controls run in Surface. They require no vphone account, Launchpad subscription, Xcode Simulator, ADB or separate automation HTTP server.
 
 For an already provisioned machine, run `scripts/ios-vm.sh up` from this checkout. Open [Surface on port 8788](http://127.0.0.1:8788/) and choose **Surface16**. The launcher enables `--local-dashboard` so the browser connects automatically with a temporary key. Use this mode only on a trusted Mac. Other local programs can also request dashboard access. The saved API token stays out of the page. Normal `surface serve` still asks for it. Keep the VM upright and use the full display. **1:1** maps a guest pixel to a display pixel at the current browser zoom. **Fit** shows the whole phone. **Save PNG** returns the original full-size lossless frame. Surface rejects a compressed fallback. The canvas polls for PNGs with a half-second delay between frames. Use the VM window for fluid motion.
@@ -81,15 +92,16 @@ The source fork lives in `source/` under the VM home. A dedicated iOS volume can
 
 By default the launcher uses the pinned release bundle after SHA-256 and code signature checks during setup. To compile the local fork, use `scripts/ios-vm.sh build-host` with Xcode installed, then `export SURFACE_IOS_HOST=source` before creating or starting a VM. A missing source build fails explicitly. You can run the prebuilt host without compiling it. The standard creation path checks first boot and then stops the VM. A failed create leaves its files intact for diagnosis. Check [the pinned VM guide](https://github.com/Lakr233/vphone-cli/blob/3.1.1/Documents/en/machines/create-and-run.md) before retrying a stage.
 
-With a running VM, run `scripts/ios-vm.sh check` for a read-only check of discovery, pixels and accessibility through the standalone device routes. The optional Rust check uses Node 22.15+. It prints the version, dimensions and layer count.
+With a running VM, run `scripts/ios-vm.sh check` for a read-only check of discovery, pixels and accessibility through the standalone device routes. It prints the version, dimensions and layer count.
 
 Run the isolated protocol test with Node 22.15+ using `node scripts/test-ios-vm.cjs /path/to/surface`. Add `--browser` with Playwright installed to test the canvas and PNG download. This test uses a socket fixture and requires no firmware.
 
 ## Saved Samsung on Apple silicon
 
-For a configured SM-S916B, run `/usr/bin/python3 scripts/samsung-phone.py --install` once
-before starting Surface. This registers the local `com.surface.samsung` launch agent.
-Keep this checkout in place. The Mac login service installed by
+For a configured SM-S916B, run `surface samsung --install` once with the `surface` you
+keep, and log in again. This registers the local `com.surface.samsung` launch agent, in
+place of an older one that needs `scripts/samsung-phone.py`. `surface samsung` turns the
+phone on without one, and stays until it is off. The Mac login service installed by
 `bash scripts/install-macos.sh` and ordinary `surface serve` launches request the same
 phone. Servers started with `--adb off` skip it.
 

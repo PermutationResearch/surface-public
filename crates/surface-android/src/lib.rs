@@ -14,6 +14,8 @@ pub mod host;
 pub mod hvf;
 pub mod hvf_binding;
 mod ios;
+#[cfg(unix)]
+pub mod iphone;
 pub mod layers;
 pub mod record;
 pub mod samsung;
@@ -1530,6 +1532,9 @@ pub struct Phones {
     ios_setup: Arc<Mutex<Value>>,
     #[cfg(unix)]
     vm_socket: Option<PathBuf>,
+    /// The saved iPhone that may be started from here.
+    #[cfg(unix)]
+    iphone: Option<iphone::IPhone>,
 }
 
 type MemoryLeft = Box<dyn Fn(&Sdk) -> Option<Memory> + Send + Sync>;
@@ -1592,7 +1597,23 @@ impl Phones {
             vm_socket: std::env::var_os("SURFACE_IOS_VM_SOCKET")
                 .filter(|s| !s.is_empty())
                 .map(PathBuf::from),
+            #[cfg(unix)]
+            iphone: None,
         }
+    }
+
+    #[cfg(unix)]
+    pub fn with_iphone(mut self, iphone: iphone::IPhone) -> Self {
+        self.vm_socket = Some(iphone.socket());
+        self.iphone = Some(iphone);
+        self
+    }
+
+    fn has_iphone(&self) -> bool {
+        #[cfg(unix)]
+        return self.iphone.is_some();
+        #[cfg(not(unix))]
+        false
     }
 
     /// Only the local CLI and server opt in to the registered macOS job.
@@ -1621,7 +1642,9 @@ impl Phones {
     pub fn computer(&self) -> Result<Value, String> {
         let mut computer = match self.sdk_computer() {
             Ok(value) => value,
-            Err(reason) if self.samsung => json!({"phones": [], "sdk_problem": reason}),
+            Err(reason) if self.samsung || self.has_iphone() => {
+                json!({"phones": [], "sdk_problem": reason})
+            }
             Err(reason) => return Err(reason),
         };
         if self.samsung {
@@ -1637,6 +1660,23 @@ impl Phones {
             phones.insert(
                 0,
                 json!({"name": samsung::MODEL, "state": state, "lite": false}),
+            );
+        }
+        #[cfg(unix)]
+        if let Some(iphone) = &self.iphone {
+            let (state, problem) = match iphone.status() {
+                Ok(now) => (now["state"].clone(), now["problem"].clone()),
+                Err(why) => (Value::Null, why.into()),
+            };
+            let state = match state.as_str() {
+                _ if self.named(&iphone.name).is_some() => "on",
+                Some("starting" | "connecting") => "starting",
+                _ => "off",
+            };
+            let phones = computer["phones"].as_array_mut().unwrap();
+            phones.insert(
+                0,
+                json!({"name": iphone.name, "state": state, "problem": problem, "lite": false}),
             );
         }
         Ok(computer)
@@ -1700,6 +1740,10 @@ impl Phones {
             }
             self.start_samsung()?;
             return Ok(Start::Now);
+        }
+        #[cfg(unix)]
+        if let Some(iphone) = self.iphone.as_ref().filter(|iphone| iphone.name == name) {
+            return iphone.start().map(|_| Start::Now);
         }
         // One that was just closed must not count as on.
         self.look();
@@ -2105,8 +2149,11 @@ impl Phones {
         };
         #[cfg(unix)]
         if let Some(socket) = &self.vm_socket {
-            if let Err(reason) = self.look_vm(socket) {
-                problems.push(reason);
+            match self.look_vm(socket) {
+                // One that waits to be started is no problem.
+                Err(_) if self.iphone.as_ref().is_some_and(|i| i.is_off()) => {}
+                Err(reason) => problems.push(reason),
+                Ok(()) => {}
             }
         }
         problems.extend(self.look_simulators());
@@ -2206,7 +2253,7 @@ impl Phones {
             })
             .ok_or("Use an iPhone machine folder with letters, numbers, dots, _ or -")?;
         let id = format!("ios-vm-{name}");
-        if !socket.exists() {
+        if !iphone::running(socket) {
             self.remove(&id);
             return Err(format!("Waiting for the {name} iPhone VM to start"));
         }
@@ -2275,6 +2322,7 @@ impl Phones {
             "devices": phones.iter().map(|phone| phone.summary()).collect::<Vec<_>>(),
             "problem": lock(&self.problem).clone(),
             "android_enabled": self.adb.program() != "off",
+            "can_start": self.adb.program() != "off" || self.has_iphone(),
             "ios_setup": lock(&self.ios_setup).clone(),
         })
     }

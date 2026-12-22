@@ -7,6 +7,7 @@ description = "Real Android phones and emulators, read and driven over adb"
 
 [dependencies]
 libc = "0.2"
+plist = { version = "1", default-features = false }
 roxmltree = "0.20"
 serde_json = { workspace = true }
 [target.'cfg(target_os = "macos")'.dependencies]

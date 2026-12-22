@@ -23,6 +23,9 @@ export SURFACE_ANDROID_HOME="${SURFACE_ANDROID_HOME:-$PWD/var/android-local}"
 case "${1:-serve}" in
   android) shift; exec python3 -B scripts/local-phone.py "$@" ;;
   serve) exec ./surface serve --local-dashboard --bind "127.0.0.1:${SURFACE_IOS_PORT:-8795}" --adb "${SURFACE_ADB:-adb}" --ios-on-demand ;;
-  start|status|check|stop) exec ./surface ios "$1" ;;
+  start|status|check|stop)
+    bin="${CARGO_TARGET_DIR:-target}/release/surface"
+    [ -x "$bin" ] || { echo 'Run cargo build --locked --release -p surface-cli first.' >&2; exit 1; }
+    exec "$bin" ios "$1" ;;
   *) echo 'Usage: scripts/surface-local.sh [serve|start|status|check|stop|android start|android status|android check|android stop]' >&2; exit 2 ;;
 esac

@@ -1321,7 +1321,7 @@ async function refresh() {
     reached = false;
     return;
   }
-  $("add-phone").hidden = real.android_enabled === false;
+  $("add-phone").hidden = real.can_start === false;
   problem = real.problem;
   setup = real.ios_setup;
   const list = [...real.devices, ...sims.sessions.map(simulated).sort((a, b) => a.number - b.number)];

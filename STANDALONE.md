@@ -200,7 +200,7 @@ scripts/surface-local.sh check
 scripts/surface-local.sh stop
 ```
 
-The [local dashboard](http://127.0.0.1:8795/canvas) uses the saved `SurfaceLocal16` machine, Metal for supported native releases, and its own session folder. Override the machine with `SURFACE_IOS_MACHINE`. The regular `./surface` commands still default to `Surface16`. Only `serve --ios-on-demand` enables the **Builds → iPhone VM** start control and authenticated `POST /v1/ios/start`. The server selects the machine and executable. The request takes no paths or launch arguments.
+The [local dashboard](http://127.0.0.1:8795/canvas) uses the saved `SurfaceLocal16` machine, Metal for supported native releases, and its own session folder. Override the machine with `SURFACE_IOS_MACHINE`. The regular `./surface` commands still default to `Surface16`. `start`, `status`, `check` and `stop` use the compiled Rust program, and `serve` this one. Only `serve --ios-on-demand` enables the **Builds → iPhone VM** start control and authenticated `POST /v1/ios/start`. The server selects the machine and executable. The request takes no paths or launch arguments.
 
 Opening a native release or uploading a build never starts the guest or copies an app to it. Start the full iPhone explicitly for work that needs an OS. Repeated starts use the same machine. All clients of that phone share its screen, state and RAM. Use separate interpreted sessions for independent app state. The phone remains running when the dashboard closes. Stop it from the terminal when finished.
 
@@ -223,7 +223,7 @@ Run `python3 -B scripts/test-ios-host.py` with the cached native releases for li
 
 If installation stopped after a successful restore, run `./surface ios resume` from this checkout. Stay at the Mac and approve the guest disk mounts while the prompts are open. This retries installation on the saved guest, starts it and checks the display. It does not download, extract or restore firmware. For ordinary starts use an already installed guest. The iPhone control path uses the guest's existing local VM socket. Set `SURFACE_IOS_VM_SOCKET` to override discovery. `SURFACE_IOS_HOME`, `SURFACE_IOS_MACHINE` and `SURFACE_IOS_IPSWS` select the workspace, machine and extraction cache. A read-only check requests a guest frame and the accessibility tree, then prints only the version, resolution and layer count. It never taps or types. During setup, the dashboard tracks extracted bytes, ETA when measurable and guest installation stages. Allocated disk space includes existing data and is not an estimate of time remaining.
 
-The saved iPhone still needs the pinned vphone runtime. Provisioning stays in [the iPhone launcher](scripts/ios-vm.sh), which uses the standalone app for new dashboard launches and checks. To use the previous server set `SURFACE_IOS_APP=rust` when calling that script. That option requires the compiled Rust binary and Node for its live check.
+The saved iPhone still needs the pinned vphone runtime. Provisioning stays in [the iPhone launcher](scripts/ios-vm.sh), which uses the standalone app for new dashboard launches and checks. To use the previous server set `SURFACE_IOS_APP=rust` when calling that script. That option requires the compiled Rust binary.
 
 Android uses the installed Android platform tools. Set `SURFACE_ADB` to the adb executable or `off`. Android virtual devices use the installed SDK emulator. The Samsung command uses the existing Galaxy emulator and refuses to initialize missing writable state. The phone commands do not download firmware or create VM disks.
 

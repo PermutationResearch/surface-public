@@ -129,6 +129,7 @@ class Server(unittest.TestCase):
             self.request(session, method="DELETE")
         self.assertEqual(self.request("sessions")["sessions"], [])
 
+    @unittest.skipIf((BINARY.parent / "surface_app").is_dir(), "the Python app also opens native builds, see test-webview.py")
     def test_packaged_apps(self):
         """The app itself is tried in crates/surface-webapp, as that needs Chrome."""
         kind = dict(AUTH, **{"Content-Type": "application/octet-stream"})
