@@ -37,7 +37,8 @@ until mkdir "$root/on/emulator-$port" 2>/dev/null; do port=$((port + 2)); done
 on="$root/on/emulator-$port"
 trap 'rm -rf "$on"; exit 0' TERM
 mkdir -p "$root/avd/$2.avd/hardware-qemu.ini.lock"
-echo $$ > "$on/pid"; echo "$2" > "$on/name"
+# The name comes whole, as adb lists the phone from then on.
+echo $$ > "$on/pid"; echo "$2" > "$on/name.new"; mv "$on/name.new" "$on/name"
 while :; do sleep 0.1; done
 END
 chmod +x platform-tools/adb emulator/emulator"#;
@@ -186,17 +187,20 @@ fn a_run_that_cannot_begin_leaves_nothing() {
 #[test]
 fn two_runs_at_once_have_two_phones() {
     let computer = Computer::new("two");
-    // Each stays until the other has its phone too, so they do run at once.
-    // Longer timeout + explicit count so a slow second start is not mistaken for failure.
+    // Each stays until the other's phone is ready too, so they do run at once.
+    // It says so in a file that stays, as the first to see both may be gone with
+    // its phone before the other looks again.
+    let ready = computer.0.join("ready");
+    fs::create_dir(&ready).unwrap();
     let script = format!(
-        r#"cd '{}' && cat $ANDROID_SERIAL/name && n=0
+        r#"cd '{}' && cat $ANDROID_SERIAL/name && cd '{}' && : > $ANDROID_SERIAL && n=0
 until [ "$(ls | wc -l)" -ge 2 ] || [ "$n" -ge 600 ]; do
   sleep 0.1
   n=$((n + 1))
 done
-ls | wc -l
-sleep 1"#,
-        computer.0.join("on").display()
+ls | wc -l"#,
+        computer.0.join("on").display(),
+        ready.display()
     );
     let one = computer.run(&["--force"], &script).spawn().unwrap();
     let two = computer.run(&["--force"], &script).spawn().unwrap();
