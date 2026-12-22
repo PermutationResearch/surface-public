@@ -7,6 +7,7 @@ from collections import deque
 from pathlib import Path
 
 from .httpd import Failure
+from .machines import listening
 from .transports import IPhone, Android, adb
 
 
@@ -214,7 +215,7 @@ class Devices:
             active = {}
             problems = []
             candidates = []
-            if self.path and Path(self.path).is_socket():
+            if self.path and listening(self.path):
                 candidates.append(IPhone(self.path))
             if self.executable and self.executable != 'off':
                 try:
