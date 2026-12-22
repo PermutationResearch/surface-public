@@ -733,7 +733,7 @@ function makePhone(data) {
 function drawPhone(phone, before) {
   const d = phone.data;
   // With hundreds of screens, most have not changed since the last look.
-  const key = [d.actions, d.doing, d.failed, d.actor, d.app, d.power, d.stopped, d.id === chosen, isShown(d), status(d), d.cursor?.x, d.cursor?.y].join();
+  const key = [d.actions, d.doing, d.failed, d.actor, d.app, d.power, d.stopped, d.width, d.height, d.id === chosen, isShown(d), status(d), d.cursor?.x, d.cursor?.y].join();
   if (phone.key === key) return;
   phone.key = key;
   phone.el.classList.toggle("on", d.id === chosen);
@@ -1323,6 +1323,12 @@ async function refresh() {
       const acted = before && before.actions !== d.actions ? performance.now() : phone?.acted;
       d.idle_ms = acted == null ? null : performance.now() - acted;
       if (phone) phone.acted = acted;
+    }
+    if (before && (before.width !== d.width || before.height !== d.height)) {
+      // It was turned. A running stream keeps the shape that it began with.
+      phone.live?.stop();
+      phone.live = null;
+      changed = true;
     }
     if (phone) phone.data = d;
     else { phones.set(d.id, makePhone(d)); changed = true; }
