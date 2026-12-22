@@ -36,6 +36,13 @@ pub fn route(phones: &Phones, method: &str, parts: &[&str], body: &[u8]) -> Resu
         let claimed = phones.claim(&value).map_err(|why| ApiError(409, why))?;
         return Ok(ok(claimed));
     }
+    if (method, rest) == ("POST", &["release"]) {
+        let agent = value["agent"].as_str().unwrap_or_default();
+        return match phones.release(serial, agent) {
+            true => Ok(ok(json!({"ok": true}))),
+            false => Err(ApiError::missing()),
+        };
+    }
     let phone = phones.get(serial).ok_or_else(ApiError::missing)?;
     Ok(match (method, rest) {
         ("GET", []) => ok(phone.summary()),
@@ -49,10 +56,6 @@ pub fn route(phones: &Phones, method: &str, parts: &[&str], body: &[u8]) -> Resu
         ("POST", ["slim"]) => ok(phone.slim(&value).map_err(ApiError::bad)?),
         ("POST", ["stop"]) => {
             phone.stop().map_err(ApiError::bad)?;
-            ok(json!({"ok": true}))
-        }
-        ("POST", ["release"]) => {
-            phone.release(value["agent"].as_str().unwrap_or_default());
             ok(json!({"ok": true}))
         }
         ("GET", ["screenshot.png"]) => {

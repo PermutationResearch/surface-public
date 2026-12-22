@@ -41,21 +41,29 @@ def notes_route(notes, method, path, data):
     return {'notes': notes}
 
 
+class Claim:
+    """Who has a phone to itself, and until when."""
+    owner = ''
+    until = duration = 0
+
+
 class Phone:
-    def __init__(self, backend, folder):
+    def __init__(self, backend, folder, before=None):
         self.io = backend
         self.lock = threading.RLock()
         self.log = deque(maxlen=200)
         self.attempts = self.failures = 0
-        self.owner = self.last = self.app = ''
-        self.lease = 0
+        self.last = self.app = ''
+        # The same phone after a lost connection still belongs to its agent.
+        same = before and before.io.model == backend.model
+        self.claim = before.claim if same else Claim()
         self.look = 0
         self.seen = None
         self.path = folder / (backend.id.encode().hex() + '.json')
         self.notes = json.loads(self.path.read_text()) if self.path.is_file() else []
 
     def agent(self):
-        return self.owner if time.monotonic() < self.lease else ''
+        return self.claim.owner if time.monotonic() < self.claim.until else ''
 
     def summary(self):
         dev = self.io
@@ -100,10 +108,10 @@ class Phone:
 
     def perform(self, data):
         agent = data.get('agent') or data.get('by')
-        if self.agent() and agent != self.owner:
+        if self.agent() and agent != self.claim.owner:
             raise Failure(409, 'Device already claimed')
         if agent and agent == self.agent():
-            self.lease = time.monotonic() + self.duration
+            self.claim.until = time.monotonic() + self.claim.duration
         steps = data.get('actions', [data])
         if not isinstance(steps, list) or not 1 <= len(steps) <= 50:
             raise Failure(400, 'Expected 1 to 50 actions')
@@ -153,7 +161,7 @@ class Phone:
                 if key == 'release':
                     if data.get('agent') != self.agent():
                         raise Failure(409, 'Claim owner required')
-                    self.lease = 0
+                    self.claim.until = 0
                     return dict(ok=True)
         raise Failure(404, 'No such device operation')
 
@@ -165,6 +173,8 @@ class Devices:
         self.executable, self.path = executable, path
         self.managed = os.getenv('SURFACE_ANDROID_HOME')
         self.phones = {}
+        # Claimed phones that adb does not list now, until their claims end.
+        self.away = {}
         self.lock = threading.Lock()
         self.progress = None
         self.problem = ''
@@ -220,11 +230,13 @@ class Devices:
                     phone = self.phones.get(dev.id)
                     if not phone or (isinstance(dev,Android) and dev.target!=phone.io.target):
                         dev.identify()
-                        phone = Phone(dev, self.folder)
+                        phone = Phone(dev, self.folder, phone or self.away.get(dev.id))
                         phone.app = dev.foreground()
                     active[dev.id] = phone
                 except (Failure, OSError, ValueError, KeyError, TypeError, IndexError):
                     problems.append(f'{dev.name} is not responding')
+            self.away = {key: phone for key, phone in {**self.away, **self.phones}.items()
+                         if key not in active and phone.agent()}
             self.phones = active
             self.problem = '; '.join(problems)
         finally:
@@ -247,13 +259,15 @@ class Devices:
                     continue
                 with p.lock:
                     if not p.agent() or (target and p.agent()==data['agent']):
-                        p.owner = data['agent']
-                        p.duration = min(3600, max(1, int(data.get('seconds', 60))))
-                        p.lease = time.monotonic() + p.duration
+                        p.claim.owner = data['agent']
+                        p.claim.duration = min(3600, max(1, int(data.get('seconds', 60))))
+                        p.claim.until = time.monotonic() + p.claim.duration
                         return p.summary()
             raise Failure(409, 'No free phone')
         if parts and parts[0] not in self.phones:
             self.discover()
+        if method == 'POST' and parts[1:] == ['release'] and parts[0] in self.away:
+            return self.away[parts[0]].route(method, parts[1:], data)
         if not parts or parts[0] not in self.phones:
             raise Failure(404, 'No such phone')
         return self.phones[parts[0]].route(method, parts[1:], data)
