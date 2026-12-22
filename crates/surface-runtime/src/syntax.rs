@@ -13,9 +13,12 @@ use serde_json::{json, Value};
 
 use crate::spec::{NodeSpec, PressSpec, StyleSpec};
 
+/// How deep elements, blocks and style values may nest. Each level uses the stack.
+const MAX_DEPTH: usize = 64;
+
 pub fn parse_jsx(source: &str) -> Result<NodeSpec, String> {
     let cleaned = strip_comments(source)?;
-    let styles = extract_stylesheets(&cleaned);
+    let styles = extract_stylesheets(&cleaned)?;
     let start = cleaned.find('<').ok_or("jsx has no element")?;
     let mut parser = Parser {
         text: &cleaned,
@@ -144,7 +147,7 @@ impl<'a> Parser<'a> {
     }
 
     fn element(&mut self, depth: usize) -> Result<NodeSpec, String> {
-        if depth >= 64 {
+        if depth >= MAX_DEPTH {
             return Err("JSX nesting limit exceeded".into());
         }
         self.eat("<");
@@ -174,10 +177,10 @@ impl<'a> Parser<'a> {
                 self.skip();
                 if self.rest().starts_with('{') {
                     let body = self.delimited('{', '}')?;
-                    apply_attr(&mut node, &attr, &body, self.styles);
+                    apply_attr(&mut node, &attr, &body, self.styles)?;
                 } else {
                     let value = self.string()?;
-                    apply_attr(&mut node, &attr, &value, self.styles);
+                    apply_attr(&mut node, &attr, &value, self.styles)?;
                 }
             }
         }
@@ -241,7 +244,7 @@ impl<'a> Parser<'a> {
     }
 
     fn swift_block_items(&mut self, depth: usize) -> Result<Vec<NodeSpec>, String> {
-        if depth >= 64 {
+        if depth >= MAX_DEPTH {
             return Err("SwiftUI nesting limit exceeded".into());
         }
         let mut items = Vec::new();
@@ -315,7 +318,12 @@ impl<'a> Parser<'a> {
     }
 }
 
-fn apply_attr(node: &mut NodeSpec, name: &str, value: &str, styles: &BTreeMap<String, StyleSpec>) {
+fn apply_attr(
+    node: &mut NodeSpec,
+    name: &str,
+    value: &str,
+    styles: &BTreeMap<String, StyleSpec>,
+) -> Result<(), String> {
     let value = value
         .trim()
         .trim_matches('"')
@@ -330,12 +338,13 @@ fn apply_attr(node: &mut NodeSpec, name: &str, value: &str, styles: &BTreeMap<St
         "repeatFrom" => node.repeat_from = value,
         "onPress" | "onClick" => node.on_press = Some(press_from_shorthand(&value)),
         "style" => {
-            let (style, pressed) = style_from_expr(&value, styles);
+            let (style, pressed) = style_from_expr(&value, styles)?;
             node.style = style;
             node.pressed_style = pressed;
         }
         _ => {}
     }
+    Ok(())
 }
 
 fn press_from_shorthand(value: &str) -> PressSpec {
@@ -369,29 +378,26 @@ fn press_from_shorthand(value: &str) -> PressSpec {
 fn style_from_expr(
     expr: &str,
     sheets: &BTreeMap<String, StyleSpec>,
-) -> (StyleSpec, Option<StyleSpec>) {
+) -> Result<(StyleSpec, Option<StyleSpec>), String> {
     let body = arrow_rhs(expr.trim()).unwrap_or(expr.trim());
-    let mut src = Src { text: body, i: 0 };
-    styles_from_lit(&src.parse_value(), sheets)
+    let mut src = Src::new(body, 0);
+    Ok(styles_from_lit(&src.value()?, sheets))
 }
 
-fn extract_stylesheets(source: &str) -> BTreeMap<String, StyleSpec> {
+fn extract_stylesheets(source: &str) -> Result<BTreeMap<String, StyleSpec>, String> {
     let mut sheets = BTreeMap::new();
     let needle = "StyleSheet.create";
     let mut from = 0;
     while let Some(rel) = source[from..].find(needle) {
         let at = from + rel;
         let name = binding_name(&source[..at]);
-        let mut src = Src {
-            text: source,
-            i: at + needle.len(),
-        };
+        let mut src = Src::new(source, at + needle.len());
         src.skip();
         if !src.eat("(") {
             from = at + needle.len();
             continue;
         }
-        if let Lit::Obj(entries) = src.parse_value() {
+        if let Lit::Obj(entries) = src.value()? {
             for (rule, value) in entries {
                 let (style, _) = styles_from_lit(&value, &sheets);
                 sheets.insert(format!("{name}.{rule}"), style);
@@ -399,7 +405,7 @@ fn extract_stylesheets(source: &str) -> BTreeMap<String, StyleSpec> {
         }
         from = src.i.max(at + needle.len());
     }
-    sheets
+    Ok(sheets)
 }
 
 fn binding_name(before: &str) -> String {
@@ -468,9 +474,28 @@ enum Lit {
 struct Src<'a> {
     text: &'a str,
     i: usize,
+    depth: usize,
+    too_deep: bool,
 }
 
 impl<'a> Src<'a> {
+    fn new(text: &'a str, i: usize) -> Self {
+        Src {
+            text,
+            i,
+            depth: 0,
+            too_deep: false,
+        }
+    }
+
+    fn value(&mut self) -> Result<Lit, String> {
+        let value = self.parse_value();
+        if self.too_deep {
+            return Err("style nesting limit exceeded".into());
+        }
+        Ok(value)
+    }
+
     fn rest(&self) -> &'a str {
         &self.text[self.i..]
     }
@@ -493,6 +518,19 @@ impl<'a> Src<'a> {
     }
 
     fn parse_value(&mut self) -> Lit {
+        if self.depth >= MAX_DEPTH {
+            // With nothing left to read, every level above ends too.
+            self.too_deep = true;
+            self.i = self.text.len();
+            return Lit::Empty;
+        }
+        self.depth += 1;
+        let value = self.parse_expression();
+        self.depth -= 1;
+        value
+    }
+
+    fn parse_expression(&mut self) -> Lit {
         let primary = self.parse_primary();
         self.skip();
         if self.eat("?") {
@@ -1008,6 +1046,37 @@ mod input_tests {
         ] {
             assert!(parse_jsx(source).is_err(), "{source}");
         }
+    }
+
+    #[test]
+    fn deeply_nested_values_are_refused() {
+        for open in ["[", "(", "{a:", "p?", "p?1:"] {
+            let deep = open.repeat(100_000);
+            for source in [
+                format!("<View style={{{deep}}}/>"),
+                format!("const s = StyleSheet.create({deep}); <View/>"),
+            ] {
+                // An object that is never closed is refused before its value is read.
+                let error = parse_jsx(&source).unwrap_err();
+                assert!(
+                    error.contains("nesting limit") || error == "expected }",
+                    "{open}: {error}"
+                );
+            }
+        }
+        let closed = format!(
+            "<View style={{{}{}}}/>",
+            "{a:".repeat(9999),
+            "}".repeat(9999)
+        );
+        assert!(parse_jsx(&closed).unwrap_err().contains("nesting limit"));
+    }
+
+    #[test]
+    fn values_nested_as_people_write_them_still_work() {
+        let style = format!("{}{{ gap: 8 }}{}", "[".repeat(40), "]".repeat(40));
+        let node = parse_jsx(&format!("<View style={{{style}}}/>")).unwrap();
+        assert_eq!(node.style.gap, Some(8.0));
     }
 
     #[test]
