@@ -12,6 +12,9 @@ export class Failure extends Error {
   }
 }
 
+// Many phones that failed together must not all try again together.
+export const apart = () => 0.75 + Math.random() / 2;
+
 const again = (status) => status === 408 || status === 409 || status === 429 || status >= 500;
 
 export async function postJson(url, { headers = {}, body, signal, timeout = 180_000, tries = 3, who }) {
@@ -31,7 +34,7 @@ export async function postJson(url, { headers = {}, body, signal, timeout = 180_
     } catch (error) {
       signal?.throwIfAborted();
       if (turn >= tries) throw new Failure(`${who} did not answer: ${error.cause?.code ?? error.name}`);
-      await sleep(500 * 2 ** turn, undefined, { signal });
+      await sleep(500 * 2 ** turn * apart(), undefined, { signal });
       continue;
     }
     if (reply.ok) {
@@ -44,6 +47,7 @@ export async function postJson(url, { headers = {}, body, signal, timeout = 180_
     if (!again(reply.status) || turn >= tries)
       throw new Failure(`${who} answered ${reply.status}: ${text.slice(0, 300)}`, !again(reply.status));
     const wait = Number(reply.headers.get("retry-after")) * 1000 || 500 * 2 ** turn;
-    await sleep(Math.min(wait, 30_000), undefined, { signal });
+    // Never sooner than the service asked for.
+    await sleep(Math.min(wait, 30_000) * (apart() + 0.25), undefined, { signal });
   }
 }

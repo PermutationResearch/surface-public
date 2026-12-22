@@ -55,12 +55,12 @@ export async function pretendPhones(serials = ["P1"]) {
     if (api.broken) return send(500, { error: "adb is gone" });
     if (req.headers.authorization !== "Bearer surface-key") return send(401, {});
     const [, , , id, what] = req.url.split("/");
-    if (!id) return send(200, { devices: [...phones.values()].map((p) => ({ id: p.id, name: p.id, answering: p.on })) });
+    if (!id) return send(200, { devices: [...phones.values()].map((p) => ({ id: p.id, name: p.id, model: p.model ?? "Pixel", android: "14", answering: p.on })) });
     if (id === "claim") {
       const phone = phones.get(body.id);
       if (!phone?.on || (phone.claim && phone.claim !== body.agent)) return send(409, { error: "every phone is taken or off" });
       phone.claim = body.agent;
-      return send(200, { id: phone.id });
+      return send(200, { id: phone.id, locked: phone.locked === true });
     }
     const phone = phones.get(decodeURIComponent(id));
     const screen = SCREENS[phone.screen];
@@ -83,11 +83,11 @@ export async function pretendPhones(serials = ["P1"]) {
     const [act] = body.actions;
     if (act.n && act.look !== phone.look) return send(200, { ok: false, detail: "look again" });
     phone.acts.push(act);
-    await api.onAct?.(act, phone);
+    const detail = await api.onAct?.(act, phone);
     const line = act.n ? screen.lines[act.n - 1][1] : act.x !== undefined ? screen.lines[Math.floor(act.y / 100)]?.[1] : null;
     if (act.type === "tap") phone.screen = screen.go?.[line] ?? phone.screen;
     if (act.type === "home") phone.screen = "home";
-    send(200, { ok: true });
+    send(200, { ok: true, ...(typeof detail === "string" && { detail }) });
   });
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
