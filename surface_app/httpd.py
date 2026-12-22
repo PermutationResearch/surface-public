@@ -3,6 +3,7 @@ import base64
 import hashlib
 import ipaddress
 import json
+import math
 import os
 import secrets
 import select
@@ -30,6 +31,14 @@ class Failure(Exception):
 
 def encode(value):
     return json.dumps(value, allow_nan=False, separators=(',', ':')).encode()
+
+
+def number(text):
+    # Python reads NaN, and 1e999 as infinity, but JSON has no way to write them back.
+    value = float(text)
+    if not math.isfinite(value):
+        raise Failure(400, 'Expected a finite number, not '+text[:40])
+    return value
 
 
 def credential(folder):
@@ -143,7 +152,7 @@ class Handler(BaseHTTPRequestHandler):
             raise Failure(400, 'Incomplete body')
         if image:
             return raw
-        data = json.loads(raw)
+        data = json.loads(raw, parse_float=number, parse_constant=number)
         if not isinstance(data, dict):
             raise Failure(400, 'Expected a JSON object')
         return data
