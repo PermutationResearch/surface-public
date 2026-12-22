@@ -1,11 +1,18 @@
 """Exercise the external restore path with simulated host and restore processes."""
+import fcntl
 import os
 from pathlib import Path
 import plistlib
+import signal
+import socket
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from surface_app.machines import setting_up
 
 
 HOST = """#!/usr/bin/env python3
@@ -84,7 +91,7 @@ class ExternalRestore(unittest.TestCase):
         self.assertEqual((self.vm / "SEPStorage").read_bytes(), b"committed")
         self.assertEqual((self.vm / "nvram.bin").read_bytes(), b"stopped")
 
-    def retry_install(self, log):
+    def prepare_install(self, log):
         home = self.root / "home"
         host = home / "runtime/VPhone.bundle/Contents/MacOS/vphone-cli"
         host.parent.mkdir(parents=True)
@@ -95,14 +102,59 @@ class ExternalRestore(unittest.TestCase):
         (home / "TestPhone.restore.log").write_text(log)
         env = dict(os.environ, SURFACE_IOS_HOME=str(home), SURFACE_IOS_MACHINE="TestPhone",
                    SURFACE_IOS_HOST="release")
-        return subprocess.run(["scripts/ios-vm.sh", "install"], env=env, timeout=10,
-                              capture_output=True, text=True)
+        return dict(args=["scripts/ios-vm.sh", "install"], env=env)
+
+    def retry_install(self, log):
+        return subprocess.run(**self.prepare_install(log), timeout=10, capture_output=True, text=True)
 
     def test_resume_only_install(self):
         result = self.retry_install("Status: Restore Finished\nDONE\n")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertTrue((self.vm / "installed").exists())
         self.assertEqual((self.vm / "Disk.img").read_bytes(), b"saved iPhone")
+
+    def test_refuses_a_second_install(self):
+        install = self.prepare_install("DONE\n")
+        with (self.root / "home/TestPhone.setup.lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            result = subprocess.run(**install, timeout=10, capture_output=True, text=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("already in progress", result.stderr)
+        self.assertFalse((self.vm / "installed").exists())
+
+    def test_setup_is_over_once_every_program_of_it_has_ended(self):
+        self.host.write_text("#!/bin/sh\necho $$ > \"$VPHONE_LIBRARY_ROOT/TestPhone/worker\"\nexec sleep 30\n")
+        install = self.prepare_install("DONE\n")
+        # Seen from its own folder, as Surface does.
+        vm = self.root / "home/library/TestPhone"
+        script = subprocess.Popen(**install, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.addCleanup(script.wait)
+        self.addCleanup(script.kill)
+        worker = self.vm / "worker"
+        for _ in range(100):
+            if worker.exists() and worker.read_text().strip():
+                break
+            time.sleep(.05)
+        pid = int(worker.read_text())
+        self.assertTrue(setting_up(vm))
+        script.kill()
+        script.wait()
+        self.assertTrue(setting_up(vm), "what it started still works on the disk")
+        os.kill(pid, signal.SIGKILL)
+        for _ in range(100):
+            if not setting_up(vm):
+                break
+            time.sleep(.05)
+        self.assertFalse(setting_up(vm))
+
+    @unittest.skipUnless(sys.platform == 'darwin', 'asks lsof of macOS who uses the disk')
+    def test_a_crashed_host_does_not_block_the_install(self):
+        with socket.socket(socket.AF_UNIX) as crashed:
+            crashed.bind(str(self.vm / "vphone.sock"))
+        result = self.retry_install("DONE\n")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue((self.vm / "installed").exists())
+        self.assertFalse((self.vm / "vphone.sock").exists())
 
     def test_refuses_incomplete_restore(self):
         result = self.retry_install("Status: Restore Failed\n")
