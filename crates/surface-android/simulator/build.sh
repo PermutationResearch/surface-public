@@ -1,6 +1,6 @@
 #!/bin/sh
-# Builds the runner Surface starts in an iOS Simulator, from Runner.swift and
-# the XCTest files that come with Xcode, without an Xcode project.
+# Builds the runner Surface starts in an iOS Simulator, from Runner.swift,
+# Server.swift and the XCTest files that come with Xcode, without an Xcode project.
 #   sh build.sh <folder for the result>
 set -eu
 out=${1:?folder for the result}
@@ -31,7 +31,7 @@ xcrun --sdk iphonesimulator swiftc -O -parse-as-library -emit-library \
   -F "$developer/Library/Frameworks" -I "$developer/usr/lib" -L "$developer/usr/lib" \
   -framework XCTest -framework XCUIAutomation \
   -Xlinker -rpath -Xlinker @loader_path/../../Frameworks -Xlinker -rpath -Xlinker @executable_path/Frameworks \
-  "$here/Runner.swift" -o "$bundle/SurfaceRunner"
+  "$here/Runner.swift" "$here/Server.swift" -o "$bundle/SurfaceRunner"
 cat > "$bundle/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
