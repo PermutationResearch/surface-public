@@ -23,6 +23,9 @@ pub struct Layer {
     pub focused: bool,
     pub checked: bool,
     pub password: bool,
+    /// How many characters the text has. A password's text is left out, but a
+    /// field has to be emptied before it is filled anew. Not for anybody else.
+    pub(crate) length: usize,
     pub children: Vec<usize>,
 }
 
@@ -175,6 +178,7 @@ impl Layers {
             focused: is("focused"),
             checked: is("checked"),
             password,
+            length: get("text").chars().count(),
             children: Vec::new(),
         });
         if let Some(parent) = parent {
