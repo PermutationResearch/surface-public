@@ -178,7 +178,7 @@ Limits:
 
 These hold whatever the model answers:
 
-- **It asks before a step that counts.** A drag counts when it passes over such a button or words, as with "slide to pay". A button such as Send, Post, Follow, Buy, Delete or Accept, and Enter outside a search field, waits for the owner, as does any tap or swipe the model calls weighty. So does a long name that starts with such a word, such as "Send message to Priya and Ana". Text to type cannot hold a new line, which would press Enter. The task shows the exact step, what was typed and a picture. The yes is for that one step on that screen: it is used up before the phone is touched, and dropped if anything the screen says has changed, even a counter or a clock in the app. The model then asks again. A picture alone is not compared: on an app that lists no lines, turn on a text reader (OCR), or a change there goes unseen.
+- **It asks before a step that counts.** A drag or a swipe counts when it passes over such a button or words, as with "slide to pay". A button such as Send, Post, Follow, Buy, Delete, Log out or Accept, and Enter outside a search field, waits for the owner. So does a web address that is more than the front page of a site and is not in the goal, as it can carry what the phone shows to somebody else. So does any tap, swipe or opening the model calls weighty. So does a long name that starts with such a word, such as "Send message to Priya and Ana". Text to type cannot hold a new line, which would press Enter. The task shows the exact step, what was typed and a picture. The yes is for that one step on that screen: it is used up before the phone is touched, and dropped if anything the screen says has changed, even a counter or a clock in the app. The model then asks again. A picture alone is not compared: on an app that lists no lines, turn on a text reader (OCR), or a change there goes unseen.
 - **A program cannot agree for the owner.** That takes the `approve` key. Keep it out of the program that gives tasks.
 - **It stops for a person** at a phone locked with a PIN or the like, a password field, a check for robots, a code, or a notice that the account is locked. It never signs in or gets past a check. Do that part on the phone, then `resume`.
 
@@ -219,7 +219,7 @@ A step that needs the owner's yes needs it again, whatever the notes say.
 
 A phone belongs to one customer, and a key reaches only that customer's tasks and phones. Another's are answered as if they did not exist. Before a phone goes to someone else, wipe it: it holds the last customer's accounts.
 
-They still share this computer, its Surface service and one database file, which keeps goals, typed text and the pictures of approvals in plain form. The service listens on this computer only. Put a server with HTTPS in front of it before others use it.
+They still share this computer, its Surface service and one database file, which keeps goals, typed text and the pictures of open questions in plain form. A picture is removed once its question is answered. The service listens on this computer only. Put a server with HTTPS in front of it before others use it.
 
 ### Reserve a phone for a local account alias
 

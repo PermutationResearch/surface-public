@@ -175,7 +175,15 @@ impl Drop for Browser {
         if let Some(reader) = self.reader.take() {
             let _ = reader.join();
         }
-        let _ = fs::remove_dir_all(&self.profile);
+        // A helper that ends a little later can still write a file, which keeps
+        // the folder and what the app saved in it.
+        let until = Instant::now() + CLOSING;
+        while fs::remove_dir_all(&self.profile).is_err()
+            && self.profile.exists()
+            && Instant::now() < until
+        {
+            thread::sleep(Duration::from_millis(20));
+        }
     }
 }
 
@@ -208,12 +216,25 @@ impl Listener {
                 let _ = self.tell.send(message);
             } else if message["method"] == "Fetch.requestPaused" {
                 self.serve(&message);
+            } else if message["method"] == "Page.javascriptDialogOpening" {
+                self.dismiss(&message);
             } else if message["method"] == "Runtime.exceptionThrown" {
                 let about = &message["params"]["exceptionDetails"];
                 let text = about["exception"]["description"].as_str();
                 self.note(text.or(about["text"].as_str()).unwrap_or_default());
             }
         }
+    }
+
+    /// The page stands still until its dialog is closed, and nobody sees one here.
+    /// Nothing is agreed to but leaving the page, which is what was asked for.
+    fn dismiss(&self, message: &Value) {
+        let kind = message["params"]["type"].as_str().unwrap_or_default();
+        let text = message["params"]["message"].as_str().unwrap_or_default();
+        self.note(&format!("Closed the {kind} dialog: {text}"));
+        let accept = matches!(kind, "alert" | "beforeunload");
+        let reply = json!({"id": 0, "sessionId": message["sessionId"], "method": "Page.handleJavaScriptDialog", "params": {"accept": accept}});
+        let _ = send(&self.writer, &reply);
     }
 
     fn note(&self, text: &str) {
@@ -398,6 +419,10 @@ mod start {
                 "--proxy-server=http://127.0.0.1:0",
                 "--proxy-bypass-list=<-loopback>",
                 "--host-resolver-rules=MAP * ~NOTFOUND",
+                // Calls between browsers go around the proxy otherwise. Older ones
+                // know only the second name.
+                "--webrtc-ip-handling-policy=disable_non_proxied_udp",
+                "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
                 "--mute-audio",
                 "about:blank",
             ])

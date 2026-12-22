@@ -282,7 +282,7 @@ impl Server {
             let proposal = &asked.proposal;
             let picture = asked
                 .picture
-                .map(|_| format!("/v1/tasks/{}/approvals/{}.png", task.id, asked.id));
+                .then(|| format!("/v1/tasks/{}/approvals/{}.png", task.id, asked.id));
             shown["approval"] = json!({
                 "id": asked.id, "step": proposal["name"], "app": proposal["app"], "seen": proposal["seen"],
                 "typed": proposal["typed"], "picture": picture, "until": date(task.hold_until),
@@ -402,23 +402,18 @@ impl Server {
     }
 
     /// The phone is told before the answer goes out, but no phone waits for another.
-    fn ask(&self, customer: i64, tasks: &[Task], what: Ask) -> Result<()> {
-        let asked: Vec<Task> = tasks
-            .iter()
-            .map(|task| self.store.ask(customer, &task.id, what))
-            .collect::<Result<_>>()?;
+    fn asked(&self, asked: &[Task], what: Ask) {
         asked
             .iter()
             .for_each(|task| self.runner.stop_task(&task.id));
         if what != Ask::Resume {
             thread::scope(|scope| {
-                for task in &asked {
+                for task in asked {
                     scope.spawn(|| self.runner.free_task(task));
                 }
             });
         }
         self.runner.poke();
-        Ok(())
     }
 
     fn route(
@@ -523,13 +518,7 @@ impl Server {
                         let what =
                             what(name).ok_or_else(|| Refused::new(404, "there is nothing here"))?;
                         body.json(&[])?;
-                        let mut tasks: Vec<Task> = store
-                            .tasks_of(&order.id)?
-                            .into_iter()
-                            .map(|(task, _)| task)
-                            .collect();
-                        tasks.retain(|task| what.can(task));
-                        self.ask(customer, &tasks, what)?;
+                        self.asked(&store.ask_order(&order.id, what)?, what);
                     }
                     _ => return Err(Refused::new(404, "there is nothing here")),
                 }
@@ -597,12 +586,9 @@ impl Server {
             }
             ("POST", ["tasks", id, name]) if what(name).is_some() => {
                 body.json(&[])?;
-                let task = task(id)?;
-                self.ask(
-                    customer,
-                    std::slice::from_ref(&task),
-                    what(name).unwrap_or(Ask::Pause),
-                )?;
+                let what = what(name).unwrap_or(Ask::Pause);
+                let task = store.ask(customer, id, what)?;
+                self.asked(std::slice::from_ref(&task), what);
                 self.show_task(&store.get(&task.id)?)?
             }
             ("GET", ["tasks", id, "ending.png"]) => {
@@ -613,10 +599,9 @@ impl Server {
                 return picture.map(Answer::Png).ok_or_else(|| nothing("picture"));
             }
             ("GET", ["tasks", id, "approvals", file]) => {
-                let asked = store.proposal(&task(id)?.id)?;
-                let asked = asked.filter(|asked| file.strip_suffix(".png") == Some(&asked.id));
-                return asked
-                    .and_then(|asked| asked.picture)
+                let approval = file.strip_suffix(".png").unwrap_or_default();
+                return store
+                    .picture(&task(id)?.id, approval)?
                     .map(Answer::Png)
                     .ok_or_else(|| nothing("picture"));
             }

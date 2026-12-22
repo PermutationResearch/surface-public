@@ -148,10 +148,6 @@ impl Ask {
             Ask::Cancel => "cancelled",
         }
     }
-
-    pub fn can(self, task: &Task) -> bool {
-        self.from().contains(&task.status.as_str())
-    }
 }
 
 #[derive(Clone, Debug)]
@@ -271,7 +267,8 @@ pub struct Event {
 pub struct Asked {
     pub id: String,
     pub proposal: Value,
-    pub picture: Option<Vec<u8>>,
+    /// Whether there is a picture of the screen it is about.
+    pub picture: bool,
 }
 
 pub fn check_account(alias: &str) -> Result<()> {
@@ -410,6 +407,15 @@ impl Db<'_> {
             self.say(id, "status", &format!("{to}{why}"), None)?;
         }
         Ok(moved)
+    }
+
+    /// What was proposed has to be looked at afresh. Its picture is of no more use.
+    fn withdraw(&self, id: &str) -> Result<()> {
+        self.run(
+            "UPDATE approvals SET answer = 'withdrawn', answered = ?, picture = NULL WHERE task = ? AND (answer IS NULL OR answer = 'yes')",
+            params![self.now, id],
+        )?;
+        Ok(())
     }
 
     fn task(&self, customer: i64, id: &str) -> Result<Option<Task>> {
@@ -887,15 +893,49 @@ impl Store {
         self.together(|db| {
             let task = db.task(customer, id)?.ok_or_else(no_task)?;
             if !db.go(id, what.from(), what.to(), End::default())? {
-                return Err(Refused::new(409, format!("a task that is {} cannot {}", task.status, what.name())));
+                return Err(Refused::new(
+                    409,
+                    format!("a task that is {} cannot {}", task.status, what.name()),
+                ));
             }
-            // What was proposed has to be looked at afresh.
-            db.run(
-                "UPDATE approvals SET answer = 'withdrawn', answered = ? WHERE task = ? AND (answer IS NULL OR answer = 'yes')",
-                params![db.now, id],
-            )?;
+            db.withdraw(id)?;
             db.task(customer, id)?.ok_or_else(no_task)
         })
+    }
+
+    /// The same of every task of an order that it can still be asked of. Others
+    /// have ended or gone on by themselves, which must not keep it from these.
+    pub fn ask_order(&self, order: &str, what: Ask) -> Result<Vec<Task>> {
+        self.together(|db| {
+            let sql = "SELECT * FROM tasks WHERE part_of = ? ORDER BY phone";
+            let mut asked = Vec::new();
+            for task in db.all(sql, params![order], task)? {
+                if db.go(&task.id, what.from(), what.to(), End::default())? {
+                    db.withdraw(&task.id)?;
+                    asked.push(task);
+                }
+            }
+            Ok(asked)
+        })
+    }
+
+    /// Nobody answered in time. False when somebody just did.
+    pub fn expire(&self, id: &str) -> Result<bool> {
+        self.together(|db| {
+            let end = End {
+                reason: Some("Nobody answered in time, so the step was not made."),
+                ..End::default()
+            };
+            let expired = db.go(id, &["waiting"], "paused", end)?;
+            if expired {
+                db.withdraw(id)?;
+            }
+            Ok(expired)
+        })
+    }
+
+    pub fn running(&self) -> Result<Vec<Task>> {
+        self.with(|db| db.all("SELECT * FROM tasks WHERE status = 'running'", &[], task))
     }
 
     // What the model is told while an app is in front. The owner writes a note,
@@ -1080,7 +1120,8 @@ impl Store {
                     reason: Some(&reason),
                     ..End::default()
                 };
-                if db.go(&task.id, &["queued", "running"], "paused", end)? {
+                if db.go(&task.id, Ask::Pause.from(), "paused", end)? {
+                    db.withdraw(&task.id)?;
                     paused.push(task);
                 }
             }
@@ -1096,6 +1137,8 @@ impl Store {
                 &[],
                 |row| row.get::<_, String>(0),
             )?;
+            // As kept by versions that did not remove them.
+            db.run("UPDATE approvals SET picture = NULL WHERE answer IS NOT NULL AND picture IS NOT NULL", &[])?;
             for id in left {
                 let end = End {
                     reason: Some("the program was restarted"),
@@ -1155,7 +1198,7 @@ impl Store {
     }
 
     pub fn proposal(&self, task: &str) -> Result<Option<Asked>> {
-        let sql = "SELECT id, proposal, picture FROM approvals WHERE task = ? AND answer IS NULL";
+        let sql = "SELECT id, proposal, picture IS NOT NULL FROM approvals WHERE task = ? AND answer IS NULL";
         let read = |row: &Row| Ok((row.get(0)?, row.get::<_, String>(1)?, row.get(2)?));
         let found = self.with(|db| db.one(sql, params![task], read))?;
         found
@@ -1167,6 +1210,13 @@ impl Store {
                 })
             })
             .transpose()
+    }
+
+    /// The picture of what is asked now.
+    pub fn picture(&self, task: &str, approval: &str) -> Result<Option<Vec<u8>>> {
+        let sql = "SELECT picture FROM approvals WHERE task = ? AND id = ? AND answer IS NULL";
+        self.with(|db| db.one(sql, params![task, approval], |row| row.get(0)))
+            .map(Option::flatten)
     }
 
     pub fn answer(
@@ -1187,7 +1237,7 @@ impl Store {
                 return Err(Refused::new(409, "this was answered or withdrawn already"));
             }
             db.run(
-                "UPDATE approvals SET answer = ?, note = ?, answered = ? WHERE id = ?",
+                "UPDATE approvals SET answer = ?, note = ?, answered = ?, picture = NULL WHERE id = ?",
                 params![if yes { "yes" } else { "no" }, note, db.now, id],
             )?;
             let proposal: Value = serde_json::from_str(&proposal)?;

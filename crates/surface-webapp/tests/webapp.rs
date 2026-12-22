@@ -4,7 +4,15 @@
 
 use flate2::{write::DeflateEncoder, Compression, Crc};
 use serde_json::{json, Value};
-use std::{env, io::Write, net::TcpListener, path::Path, process::Command};
+use std::{
+    env,
+    io::Write,
+    net::{TcpListener, UdpSocket},
+    path::Path,
+    process::Command,
+    thread::sleep,
+    time::{Duration, Instant},
+};
 use surface_webapp::{Package, WebApp};
 
 const PAGE: &str = r#"<!doctype html><title>Shop</title>
@@ -226,12 +234,18 @@ fn an_app_reaches_nothing_outside_its_package() {
     let server = TcpListener::bind("127.0.0.1:0").unwrap();
     server.set_nonblocking(true).unwrap();
     let at = server.local_addr().unwrap();
+    let calls = UdpSocket::bind("127.0.0.1:0").unwrap();
+    calls.set_nonblocking(true).unwrap();
+    let stun = calls.local_addr().unwrap();
     let page = format!(
         r#"<!doctype html><title>Out</title><p id="out">waiting</p><img src="http://{at}/image">
 <script>
 fetch('http://{at}/fetch', {{ mode: 'no-cors' }}).catch(() => {{}});
 try {{ new WebSocket('ws://{at}/socket'); }} catch {{}}
-setTimeout(() => document.getElementById('out').textContent = 'tried', 500);
+const call = new RTCPeerConnection({{ iceServers: [{{ urls: 'stun:{stun}' }}] }});
+call.createDataChannel('x');
+call.createOffer().then((offer) => call.setLocalDescription(offer));
+setTimeout(() => document.getElementById('out').textContent = 'tried', 2000);
 document.onclick = () => location.href = 'http://{at}/page';
 </script>"#
     );
@@ -251,6 +265,36 @@ document.onclick = () => location.href = 'http://{at}/page';
     app.act(&json!({"type": "tap", "x": 20, "y": 20}));
     let reached = server.accept();
     assert!(reached.is_err(), "the app reached {reached:?}");
+    let reached = calls.recv_from(&mut [0; 2048]);
+    assert!(reached.is_err(), "a call reached {reached:?}");
+}
+
+#[test]
+fn a_dialog_does_not_stop_the_app_and_agrees_to_nothing() {
+    let page = r#"<!doctype html><title>Ask</title><button>Go</button><p id="out">waiting</p>
+<script>document.querySelector('button').onclick = () => {
+  alert('Hello');
+  const yes = confirm('Delete everything?'), name = prompt('Your name?', 'Ana');
+  document.getElementById('out').textContent = `went on, ${yes}, ${name}`;
+};</script>"#;
+    let package = zip(
+        &[
+            ("AndroidManifest.xml", b"x"),
+            ("classes.dex", b"x"),
+            ("assets/www/index.html", page.as_bytes()),
+        ],
+        true,
+    );
+    let Some(mut app) = open(package) else {
+        return;
+    };
+    done(
+        &mut app,
+        json!([
+            {"type": "tap", "query": {"label": "Go"}},
+            {"type": "wait", "contains": "went on, false, null"},
+        ]),
+    );
 }
 
 /// Chrome and its folder go when the app is closed, and what a killed program
@@ -289,9 +333,12 @@ fn nothing_is_left_behind() {
         // Other tests may have opened theirs in the meantime.
         assert!(!new.is_empty() && new.iter().any(|folder| running(folder)));
         drop(app);
-        assert!(new
-            .iter()
-            .any(|folder| !folder.exists() && !running(folder)));
+        let gone = |folder: &std::path::PathBuf| !folder.exists() && !running(folder);
+        let until = Instant::now() + Duration::from_secs(5);
+        while !new.iter().any(gone) {
+            assert!(Instant::now() < until, "still there: {new:?}");
+            sleep(Duration::from_millis(50));
+        }
     } else {
         std::fs::remove_dir_all(&old).unwrap();
     }

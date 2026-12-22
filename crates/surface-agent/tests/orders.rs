@@ -3,7 +3,7 @@ mod common;
 #[path = "common/http.rs"]
 mod http;
 
-use common::{plan, until, Phones, Scripted};
+use common::{plan, until, work, Phones, Scripted};
 use http::{each, Client, Server};
 use serde_json::{json, Value};
 use std::{
@@ -19,7 +19,7 @@ use surface_agent::{
     runner::Options,
     step::Usage,
     stop::Stop,
-    store::Customer,
+    store::{Ask, Customer},
     surface::Turns,
     voice::Voice,
     Fail,
@@ -454,4 +454,55 @@ fn a_warning_on_two_phones_leaves_the_others_at_work() {
     set.settled(&order, |counts| {
         counts["needs_person"] == 2 && counts["done"] == 4
     });
+}
+
+#[test]
+fn a_phone_that_waits_for_its_owner_is_paused_with_the_rest_and_freed() {
+    let model = PerPhone(|question: &mut Question| {
+        Ok(match question.prompt.contains("Send") {
+            true => tap(4),
+            false => plan("wait", json!({})),
+        })
+    });
+    let set = set_up(4, model, None, |options| options);
+    let phones = &set.server.phones;
+    phones.show("P004", "chat");
+    let (_, made) = set.tasks.post("/v1/orders", json!({"goal": "Tell Priya"}));
+    set.settled(&made["order"], |counts| counts["waiting"] == 1);
+    assert!(phones.claim_of("P004").is_some());
+    for id in &set.serials[..3] {
+        phones.show(id, "robot");
+    }
+    let body = set.settled(&made["order"], |counts| {
+        counts["needs_person"] == 3 && counts["paused"] == 1
+    });
+    let tasks = body["tasks"].as_array().unwrap();
+    let paused = tasks
+        .iter()
+        .find(|task| task["status"] == "paused")
+        .unwrap();
+    assert_eq!(paused["phone"], "P004");
+    assert_eq!(paused["approval"], Value::Null, "the question is withdrawn");
+    until("the phone to be free", || {
+        phones.claim_of("P004").is_none().then_some(())
+    });
+}
+
+#[test]
+fn a_task_that_has_ended_does_not_keep_an_order_from_stopping_the_others() {
+    let set = set_up(3, wait(), None, |options| options);
+    let store = &set.server.store;
+    let order = store
+        .add_order(set.ana.id, &work("Look"), &set.serials)
+        .unwrap();
+    let tasks = store.tasks_of(&order.id).unwrap();
+    // The first one ends after the order was read, and before it is told to stop.
+    store
+        .ask(set.ana.id, &tasks[0].0.id, Ask::Cancel)
+        .expect("it ends");
+    let asked = store.ask_order(&order.id, Ask::Cancel).unwrap();
+    let asked: Vec<&String> = asked.iter().map(|task| &task.id).collect();
+    assert_eq!(asked, [&tasks[1].0.id, &tasks[2].0.id]);
+    let after = store.tasks_of(&order.id).unwrap();
+    assert!(after.iter().all(|(task, _)| task.status == "cancelled"));
 }

@@ -476,6 +476,7 @@ fn follow(next: &Next, seen: &Seen) -> Result<Move, String> {
         lines: &seen.lines,
         look: &seen.look,
         layers: &seen.layers,
+        goal: "",
         place: &no_place,
         at: &at,
     };
@@ -553,6 +554,7 @@ fn plain(on: &Context, hand: &mut Hand, seen: &mut Seen) -> Result<Option<Out>, 
             lines: &seen.lines,
             look: &seen.look,
             layers: &seen.layers,
+            goal: on.goal,
             place: &no_place,
             at: &at,
         };
@@ -634,6 +636,7 @@ impl Sight<'_> {
                 lines,
                 look,
                 layers,
+                goal: self.on.goal,
                 place: &place,
                 at: &at,
             },

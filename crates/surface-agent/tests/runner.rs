@@ -260,7 +260,7 @@ fn sending_waits_for_the_owner_then_happens_once() {
     assert_eq!(asked.proposal["name"], r#"tap "Send""#);
     assert_eq!(asked.proposal["typed"], json!(["On my way"]));
     assert_eq!(
-        asked.picture.as_deref().unwrap()[..4],
+        desk.store.picture(&id, &asked.id).unwrap().unwrap()[..4],
         0x8950_4e47u32.to_be_bytes()
     );
     assert!(
@@ -596,7 +596,11 @@ fn nobody_answers_the_phone_is_freed_and_the_question_withdrawn() {
     reach(&desk.store, &id, "waiting");
     let asked = desk.store.proposal(&id).unwrap().unwrap();
     now.fetch_add(16 * 60_000, Ordering::SeqCst);
-    reach(&desk.store, &id, "paused");
+    let reason = reach(&desk.store, &id, "paused").reason;
+    assert!(
+        reason.is_some_and(|reason| reason.contains("Nobody answered")),
+        "whoever looks later is told why it stands still"
+    );
     free(&desk.phones);
     let late = desk
         .store
@@ -852,4 +856,70 @@ fn only_one_program_works_from_a_folder() {
     assert!(second.message.contains("Another phone-agent"), "{second}");
     drop(unlock);
     drop(lock_folder(&folder.0).unwrap());
+}
+
+/// The tasks as another program with their file open sees and changes them.
+fn file(folder: &Folder) -> rusqlite::Connection {
+    let db = rusqlite::Connection::open(folder.0.join("tasks.db")).expect("the file");
+    db.busy_timeout(WAIT).expect("a wait");
+    db
+}
+
+#[test]
+fn an_answer_given_as_the_time_runs_out_still_counts() {
+    let desk = own(temp_store());
+    let model = Arc::new(Scripted::new([tap(1), tap(4)]));
+    let runner = runner(&desk.store, &desk.phones.surface, &model);
+    let id = add(&desk.store, &desk.ana, "Tell Priya", 50);
+    runner.start().unwrap();
+    reach(&desk.store, &id, "waiting");
+    runner.close();
+    let asked = desk.store.proposal(&id).unwrap().unwrap();
+    let answered = desk
+        .store
+        .answer(desk.ana.id, &id, &asked.id, true, None)
+        .unwrap();
+    assert!(!desk.store.expire(&id).unwrap());
+    assert_eq!(desk.store.get(&id).unwrap().status, answered.status);
+}
+
+#[test]
+fn a_picture_is_kept_only_while_its_question_is_open() {
+    let desk = own(temp_store());
+    let model = Arc::new(Scripted::new([tap(1), tap(4)]));
+    let runner = runner(&desk.store, &desk.phones.surface, &model);
+    let id = add(&desk.store, &desk.ana, "Tell Priya", 50);
+    runner.start().unwrap();
+    reach(&desk.store, &id, "waiting");
+    runner.close();
+    let kept = || {
+        let sql = "SELECT count(*) FROM approvals WHERE picture IS NOT NULL";
+        let count = file(&desk.folder).query_row(sql, [], |row| row.get::<_, i64>(0));
+        count.expect("a count")
+    };
+    let asked = desk.store.proposal(&id).unwrap().unwrap();
+    assert!(asked.picture);
+    assert!(desk.store.picture(&id, &asked.id).unwrap().is_some());
+    assert_eq!(kept(), 1);
+    desk.store
+        .answer(desk.ana.id, &id, &asked.id, false, None)
+        .unwrap();
+    assert_eq!(kept(), 0);
+    assert!(desk.store.picture(&id, &asked.id).unwrap().is_none());
+}
+
+#[test]
+fn a_task_whose_end_could_not_be_written_down_does_not_run_for_ever() {
+    let desk = own(temp_store());
+    let model = Arc::new(Scripted::new(Vec::<Value>::new()));
+    let runner = runner(&desk.store, &desk.phones.surface, &model);
+    let id = add(&desk.store, &desk.ana, "Look around", 50);
+    desk.store.ask(desk.ana.id, &id, Ask::Pause).unwrap();
+    runner.start().unwrap();
+    // As a full disk leaves it: at work, with nobody working on it.
+    let sql = "UPDATE tasks SET status = 'running' WHERE id = ?";
+    assert_eq!(file(&desk.folder).execute(sql, [&id]).unwrap(), 1);
+    let reason = reach(&desk.store, &id, "needs_person").reason.unwrap();
+    assert!(reason.contains("program failed"), "{reason}");
+    runner.close();
 }

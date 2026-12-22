@@ -126,11 +126,49 @@ pub fn for_person<'a>(
 const WEIGHTY: &str = " \
     send post publish share tweet repost retweet reply comment follow unfollow like subscribe unsubscribe join invite \
     buy pay purchase order checkout donate tip transfer withdraw deposit book reserve bid \
-    delete remove erase reset uninstall deactivate block report \
+    forward connect decline leave upgrade \
+    delete remove erase reset uninstall deactivate block report discard archive wipe logout signout \
     confirm submit accept agree allow authorize authorise approve install call dial \
     envoyer publier partager commenter suivre aimer abonner payer acheter commander réserver virer \
     répondre désabonner aime inscrire \
+    transférer refuser quitter résilier abandonner archiver vider déconnecter déconnexion \
     supprimer effacer bloquer signaler confirmer soumettre accepter autoriser installer appeler ";
+/// Words that only say so together: "Clear" alone mostly empties a search field.
+const PHRASES: &[(&str, &[&str])] = &[
+    ("check", &["out"]),
+    ("sign", &["up", "out", "off"]),
+    ("log", &["out", "off"]),
+    ("free", &["trial"]),
+    ("essai", &["gratuit"]),
+    ("empty", &["trash", "bin", "the"]),
+    (
+        "clear",
+        &[
+            "all",
+            "data",
+            "history",
+            "storage",
+            "chat",
+            "app",
+            "browsing",
+            "everything",
+        ],
+    ),
+    (
+        "cancel",
+        &[
+            "subscription",
+            "membership",
+            "plan",
+            "order",
+            "booking",
+            "reservation",
+            "my",
+            "your",
+        ],
+    ),
+    ("annuler", &["l", "la", "mon"]),
+];
 const LEAD: &str = " yes ok okay oui please tap double click press to and continue ";
 
 fn lists(list: &str, word: &str) -> bool {
@@ -145,8 +183,11 @@ pub fn is_weighty(name: &str) -> bool {
     let name = name.nfc().collect::<String>().to_lowercase();
     let words: Vec<&str> = WORD.find_iter(&name).map(|word| word.as_str()).collect();
     let says = |i: usize| {
-        let pair = (words[i], words.get(i + 1).copied());
-        lists(WEIGHTY, words[i]) || matches!(pair, ("check", Some("out")) | ("sign", Some("up")))
+        let next = words.get(i + 1);
+        let phrase = |(first, then): &(&str, &[&str])| {
+            *first == words[i] && next.is_some_and(|next| then.contains(next))
+        };
+        lists(WEIGHTY, words[i]) || PHRASES.iter().any(phrase)
     };
     if words.len() <= 5 {
         return (0..words.len()).any(says);

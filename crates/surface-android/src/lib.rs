@@ -208,6 +208,11 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
+/// The phone was asked, and has no such app with a screen of its own.
+fn missing(app: &str) -> String {
+    format!("{app} is not installed on this phone")
+}
+
 impl Phone {
     fn connect(adb: &Adb, serial: &str, store: Option<&PathBuf>) -> Result<Self, String> {
         let ask = "getprop sys.boot_completed; getprop ro.boot.qemu.avd_name; getprop ro.product.model; getprop ro.build.version.release; wm size; wm density";
@@ -950,8 +955,10 @@ impl Phone {
             let done = self.adb.install(&self.serial, file, INSTALL_LIMIT);
             done.map_err(|why| apk::refusal(&why))?;
             // A keyboard or a widget has nothing to open.
-            let opened = self.launch(app);
-            Ok(opened.unwrap_or_else(|_| format!("installed {app}, which has no screen to open")))
+            self.launch(app).or_else(|why| match why == missing(app) {
+                true => Ok(format!("installed {app}, which has no screen to open")),
+                false => Err(format!("installed {app}, but it was not opened: {why}")),
+            })
         })
     }
 
@@ -1385,14 +1392,13 @@ impl Phone {
         let name = quote(app);
         let main = "-a android.intent.action.MAIN -c android.intent.category.LAUNCHER";
         let out = self.hand(&format!(
-            "a=$(cmd package resolve-activity --brief {main} {name} 2>/dev/null | tail -n 1); case \"$a\" in {name}/*) am start -n \"$a\" {main} -f 0x10200000;; *) monkey -p {name} -c android.intent.category.LAUNCHER 1;; esac"
-        ));
-        match out {
-            Ok(out) if out.contains("Events injected: 1") => Ok(format!("opened {app}")),
-            Ok(out) if out.contains("Starting:") && !out.contains("Error") => {
-                Ok(format!("opened {app}"))
-            }
-            _ => Err(format!("{app} is not installed on this phone")),
+            "a=$(cmd package resolve-activity --brief {main} {name} 2>/dev/null | tail -n 1); case \"$a\" in {name}/*) am start -n \"$a\" {main} -f 0x10200000;; *) monkey -p {name} -c android.intent.category.LAUNCHER 1;; esac 2>&1; true"
+        ))?;
+        if out.contains("Events injected: 1") || out.contains("Starting:") && !out.contains("Error")
+        {
+            Ok(format!("opened {app}"))
+        } else {
+            Err(missing(app))
         }
     }
 
@@ -2829,7 +2835,7 @@ printf '%s\n' "$0" /bin/sh 4 sh "$0/emulator" "$0" -no-window > avd/emu-launch-p
             &dir,
             &[(
                 "  *monkey*)",
-                "  *install*) [ -e full ] && { echo 'adb: failed to install an app.apk: Failure [INSTALL_FAILED_INSUFFICIENT_STORAGE]' >&2; exit 1; }; echo \"$*\" >> installed;;\n  *monkey*)",
+                "  *install*) [ -e full ] && { echo 'adb: failed to install an app.apk: Failure [INSTALL_FAILED_INSUFFICIENT_STORAGE]' >&2; exit 1; }; echo \"$*\" >> installed;;\n  *monkey*) [ -e gone ] && { echo 'error: device offline' >&2; exit 1; }; [ -e bare ] && { echo 'No activities found to run, monkey aborted.'; exit 0; };",
             )],
         );
         phones.look();
@@ -2856,6 +2862,17 @@ printf '%s\n' "$0" /bin/sh 4 sh "$0/emulator" "$0" -no-window > avd/emu-launch-p
         let opened = fs::read_to_string(dir.join("opened")).unwrap();
         assert!(opened.contains("org.app"), "{opened}");
         assert_eq!(phone.summary()["doing"], "Installing org.app");
+
+        fs::write(dir.join("bare"), "").unwrap();
+        let out = install(json!({"agent": "first"}));
+        assert_eq!(out["ok"], true, "a keyboard has nothing to open: {out}");
+        assert!(out["detail"].as_str().unwrap().contains("no screen"));
+        fs::write(dir.join("gone"), "").unwrap();
+        let out = install(json!({"agent": "first"}));
+        assert_eq!(out["ok"], false, "the phone went away: {out}");
+        let detail = out["detail"].as_str().unwrap();
+        assert!(detail.contains("was not opened"), "{detail}");
+        fs::remove_file(dir.join("gone")).unwrap();
 
         fs::remove_file(dir.join("opened")).unwrap();
         fs::write(dir.join("full"), "").unwrap();

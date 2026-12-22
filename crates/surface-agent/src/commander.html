@@ -58,7 +58,10 @@
 <script>
 const $ = (id) => document.getElementById(id);
 const keys = JSON.parse(sessionStorage.getItem("keys") ?? "null") ?? {};
-let phones = [], atOnce = 0, order = null, busy = false, asked = "", failed = "";
+// The orders on the page, newest first: a new one does not hide phones that are
+// still at work on another. `resent` are the tasks that were sent again as new ones.
+const orders = new Map(), resent = new Set();
+let phones = [], atOnce = 0, busy = false, asked = "", failed = "";
 const pictures = new Map();
 
 function make(tag, props = {}, ...inside) {
@@ -93,18 +96,36 @@ $("send").onclick = attempt(async () => {
   busy = true; ready();
   try {
     const to = $("few").checked ? targets().slice(0, 1) : targets();
-    show(await call("POST", "/v1/orders", JSON.stringify({ goal: $("goal").value, phones: to })));
+    const made = await call("POST", "/v1/orders", JSON.stringify({ goal: $("goal").value, phones: to }));
+    for (const [id, { tasks }] of orders) if (!tasks.some(isOpen)) orders.delete(id);
+    show(made);
   } finally { busy = false; ready(); }
 });
-$("stop").onclick = attempt(async () => show(await call("POST", `/v1/orders/${order}/cancel`, "{}")));
+$("stop").onclick = attempt(async () => {
+  const at = [...orders.values()].filter(({ tasks }) => tasks.some(isOpen)).map(({ order }) => order);
+  await each(at, async (id) => show(await call("POST", `/v1/orders/${id}/cancel`, "{}")));
+});
 
 const NAMES = { queued: "waiting for its turn", running: "working", waiting: "asks you", needs_person: "needs a person", paused: "paused", done: "done", failed: "failed", cancelled: "stopped" };
-function show(now) {
-  order = now.order;
+const isOpen = ({ status }) => !["done", "failed", "cancelled"].includes(status);
+// All of them are tried, whatever happens to one.
+async function each(all, work) {
+  const lost = (await Promise.allSettled(all.map(work))).find(({ status }) => status === "rejected");
+  if (lost) throw lost.reason;
+}
+const refresh = () => each([...orders.keys()], async (id) => show(await call("GET", "/v1/orders/" + id)));
+function show(order) {
+  // A new one comes first, one that is known keeps its place.
+  const known = [...orders].filter(([id]) => id !== order.order);
+  if (orders.has(order.order)) orders.set(order.order, order);
+  else { orders.clear(); [[order.order, order], ...known].forEach(([id, it]) => orders.set(id, it)); }
+  const all = [...orders.values()];
+  const now = { tasks: all.flatMap(({ goal, tasks }) => tasks.map((task) => ({ ...task, goal }))).filter(({ task }) => !resent.has(task)), counts: {} };
+  for (const { status } of now.tasks) now.counts[status] = (now.counts[status] ?? 0) + 1;
   $("order").hidden = false;
-  $("title").textContent = now.goal;
+  $("title").textContent = [...new Set(all.map(({ goal }) => goal))].join(" · ");
   $("counts").textContent = Object.entries(now.counts).map(([status, count]) => `${count} ${NAMES[status]}`).join(", ");
-  $("stop").disabled = !now.tasks.some((task) => !["done", "failed", "cancelled"].includes(task.status));
+  $("stop").disabled = !now.tasks.some(isOpen);
   $("phones").replaceChildren(...now.tasks.map((task) =>
     make("div", { className: "phone " + task.status }, make("b", {}, task.phone), NAMES[task.status],
       make("small", { className: "soft" }, task.result ?? task.reason ?? task.doing ?? ""))));
@@ -124,10 +145,9 @@ function questions(tasks) {
     const { step, app, typed } = group[0].approval;
     const answer = (approve) => attempt(async () => {
       if (!keys.approve) throw Error("Reload the page and give your approve key to answer.");
-      const out = await Promise.allSettled(group.map((task) => call("POST", `/v1/tasks/${task.task}/approvals/${task.approval.id}`, JSON.stringify({ approve }), keys.approve)));
-      show(await call("GET", "/v1/orders/" + order));
-      const lost = out.find(({ status }) => status === "rejected");
-      if (lost) throw lost.reason;
+      try {
+        await each(group, (task) => call("POST", `/v1/tasks/${task.task}/approvals/${task.approval.id}`, JSON.stringify({ approve }), keys.approve));
+      } finally { await refresh(); }
     });
     return make("div", { className: "question" },
       make("b", {}, `${group.length === 1 ? group[0].phone + " wants" : group.length + " phones want"} to: ${step}`),
@@ -150,27 +170,26 @@ function picture(phone, path) {
 const SHOWN = 6;
 function failures(now) {
   const tasks = now.tasks.filter(({ status, reason }) => status === "failed" || status === "needs_person" || (status === "paused" && reason));
-  const seen = now.order + tasks.map((task) => task.task + task.status + task.updated).join();
+  const seen = tasks.map((task) => task.task + task.status + task.updated).join();
   if (seen === failed) return;
   failed = seen;
   const wanted = new Set(now.tasks.flatMap((task) => [task.approval?.picture, task.ending]));
   for (const [path, url] of pictures) if (!wanted.has(path)) { URL.revokeObjectURL(url); pictures.delete(path); }
-  const same = Map.groupBy(tasks, ({ status, reason }) => JSON.stringify([status, reason]));
+  const same = Map.groupBy(tasks, ({ goal, status, reason }) => JSON.stringify([goal, status, reason]));
   const groups = [...same.values()].sort((a, b) => (a[0].status === "paused") - (b[0].status === "paused") || b.length - a.length);
   $("failures").replaceChildren(...groups.map((group) => {
-    const { status, reason } = group[0], count = group.length;
+    const { goal, status, reason } = group[0], count = group.length;
     const some = group.filter((task) => task.ending).slice(0, SHOWN);
     const again = attempt(async () => {
       if (status !== "failed") {
-        const out = await Promise.allSettled(group.map((task) => call("POST", `/v1/tasks/${task.task}/resume`, "{}")));
-        show(await call("GET", "/v1/orders/" + now.order));
-        const lost = out.find(({ status }) => status === "rejected");
-        if (lost) throw lost.reason;
+        try { await each(group, (task) => call("POST", `/v1/tasks/${task.task}/resume`, "{}")); } finally { await refresh(); }
         return;
       }
       const on = new Set(targets()), to = group.map((task) => task.phone).filter((phone) => on.has(phone));
       if (!to.length) throw Error("None of these phones is on.");
-      show(await call("POST", "/v1/orders", JSON.stringify({ goal: now.goal, phones: to })));
+      const made = await call("POST", "/v1/orders", JSON.stringify({ goal, phones: to }));
+      for (const task of group) if (on.has(task.phone)) resent.add(task.task);
+      show(made);
     });
     return make("div", { className: "question" },
       make("b", {}, `${count === 1 ? group[0].phone : count + " phones"} ${status === "failed" ? "failed" : status === "paused" ? "stopped" : count === 1 ? "needs a person" : "need a person"}: ${reason ?? "no reason given"}`),
@@ -255,7 +274,7 @@ async function follow() {
   try {
     ({ phones, at_once: atOnce } = await call("GET", "/v1/phones"));
     ready();
-    if (order) show(await call("GET", "/v1/orders/" + order));
+    await refresh();
     $("on").classList.remove("problem");
   } catch (error) {
     $("on").textContent = error.message; $("on").classList.add("problem");
@@ -266,7 +285,10 @@ async function begin() {
   await call("GET", "/v1/phones");
   sessionStorage.setItem("keys", JSON.stringify(keys));
   $("enter").hidden = true; document.querySelector("main").hidden = false;
-  order = (await call("GET", "/v1/orders")).orders[0]?.order ?? null;
+  // The last one, and any other that phones are still at work on.
+  const made = (await call("GET", "/v1/orders")).orders;
+  const read = await Promise.all(made.slice(0, 20).map(({ order }) => call("GET", "/v1/orders/" + order)));
+  read.filter(({ tasks }, i) => !i || tasks.some(isOpen)).reverse().forEach(show);
   follow();
 }
 $("enter").onsubmit = attempt(async () => {

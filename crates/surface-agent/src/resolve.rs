@@ -47,7 +47,7 @@ impl Plan {
     pub fn commits(&self) -> bool {
         matches!(
             self.action.as_str(),
-            "tap" | "long_press" | "enter" | "swipe" | "drag" | "hold_drag"
+            "tap" | "long_press" | "enter" | "swipe" | "drag" | "hold_drag" | "open"
         )
     }
 }
@@ -70,6 +70,8 @@ pub struct On<'a> {
     pub lines: &'a [Line],
     pub look: &'a Look,
     pub layers: &'a [Layer],
+    /// What the owner asked for, in their own words.
+    pub goal: &'a str,
     /// A place on the picture as one on the phone.
     pub place: &'a dyn Fn(i64, i64) -> Result<Point, String>,
     /// What is at a place on the phone.
@@ -80,6 +82,10 @@ static PACKAGE: LazyLock<Regex> =
     LazyLock::new(|| pattern(r"^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z0-9_]+)+$"));
 static NAME: LazyLock<Regex> =
     LazyLock::new(|| pattern(r"^[\p{L}\p{N}][\p{L}\p{N}\p{M} .&+'’!()\-]{0,59}$"));
+/// The front page of a site, which says little more than its name. Any other
+/// address can carry what the phone shows to somebody else, or do something by
+/// being opened.
+static SITE: LazyLock<Regex> = LazyLock::new(|| pattern(r"(?i)^https?://[a-z0-9.-]+/?$"));
 static ADDRESS: LazyLock<Regex> = LazyLock::new(|| pattern(r"^https?://\S+$"));
 
 fn target(line: &Line) -> Target {
@@ -233,10 +239,20 @@ pub fn resolve(plan: &Plan, on: &On) -> Result<Move, String> {
                     (on.look.height * 0.5).round() as i64,
                 )
             };
-            simple(
-                json!({"type": "swipe", "from": end(from), "to": end(to), "ms": 250}),
-                format!("swipe {text}"),
-            )
+            let (from, to) = (end(from), end(to));
+            // The words of a "slide to pay" can be anywhere on its way.
+            let passed = names_along(on.layers, from, to);
+            let weighty = passed.into_iter().find(|name| is_weighty(name));
+            Ok(Move {
+                act: json!({"type": "swipe", "from": from, "to": to, "ms": 250}),
+                name: format!("swipe {text}"),
+                typed: None,
+                weighty: weighty.is_some(),
+                target: weighty.map(|name| Target {
+                    name,
+                    role: String::new(),
+                }),
+            })
         }
         "drag" | "hold_drag" => {
             let hold = plan.action == "hold_drag";
@@ -285,9 +301,12 @@ pub fn resolve(plan: &Plan, on: &On) -> Result<Move, String> {
             })
         }
         "back" | "home" => simple(json!({"type": plan.action}), format!("go {}", plan.action)),
-        "open" if ADDRESS.is_match(text) => {
-            simple(json!({"type": "open", "url": text}), format!("open {text}"))
-        }
+        "open" if ADDRESS.is_match(text) => Ok(Move {
+            act: json!({"type": "open", "url": text}),
+            name: format!("open {text}"),
+            weighty: !SITE.is_match(text) && !on.goal.contains(text),
+            ..Move::default()
+        }),
         "open" if PACKAGE.is_match(text) || (!ios && NAME.is_match(text)) => {
             simple(json!({"type": "open", "app": text}), format!("open {text}"))
         }

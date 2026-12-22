@@ -8,7 +8,7 @@ use crate::{
     sight::{Eyes, Reader},
     step::{step, ways_of, Context, Out, State, Status, Usage},
     stop::Stop,
-    store::{Ask, End, Store, Task},
+    store::{End, Store, Task},
     surface::Surface,
     web::apart,
     Fail,
@@ -273,12 +273,29 @@ impl Inner {
                 // The owner can answer in this very moment, which is as good.
                 if task.status != "waiting" {
                     store.let_go(&task.id)?;
-                } else if store.ask(task.customer, &task.id, Ask::Pause).is_err() {
+                } else if !store.expire(&task.id)? {
                     continue;
                 }
                 if let Some(serial) = &task.serial {
                     self.free(&task.id, serial);
                 }
+            }
+        }
+        // How a run ended could not be written down, as on a full disk. One that is
+        // starting is known as worked on first, and one that ends well is not
+        // running any more by the time it no longer is.
+        for task in store.running()? {
+            // One that is cut off by closing goes on after the next start.
+            let lost = {
+                let now = lock(&self.now);
+                !now.closing && !now.working.contains_key(&task.id)
+            };
+            if lost {
+                let end = End {
+                    reason: Some(FAILED),
+                    ..End::default()
+                };
+                store.go(&task.id, RUNNING, "needs_person", end)?;
             }
         }
         let queued = store.queued()?;
@@ -496,10 +513,12 @@ impl Inner {
     fn heed(&self, id: &str) -> Result<(), Fail> {
         let warnings = [screen::CHECKED, monitor::FLAGGED];
         let paused = self.with.store.pause_rest(id, &warnings, WARNINGS)?;
-        let now = lock(&self.now);
         for task in &paused {
-            if let Some(stop) = now.working.get(&task.id) {
+            if let Some(stop) = lock(&self.now).working.get(&task.id) {
                 stop.stop();
+            } else if let Some(serial) = &task.serial {
+                // It waited for its owner, with its phone kept for it.
+                self.free(&task.id, serial);
             }
         }
         Ok(())

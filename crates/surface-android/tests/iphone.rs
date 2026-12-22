@@ -248,7 +248,9 @@ fn a_disk_in_use_is_never_opened_twice() {
     assert_eq!(saved.phone().start().unwrap()["reused"], true);
     assert!(saved.vm.join("vphone.sock").exists());
     drop(disk);
-    assert_eq!((saved.state().as_str(), saved.starts()), ("offline", 0));
+    // A program that another test starts now has it open for a moment too.
+    wait("its disk to be free", || saved.state() == "offline");
+    assert_eq!(saved.starts(), 0);
 }
 
 #[test]

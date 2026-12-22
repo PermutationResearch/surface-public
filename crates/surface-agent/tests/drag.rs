@@ -29,7 +29,7 @@ fn layers() -> Vec<Layer> {
         layer("listitem", "Buy bread", [0., 500., 1000., 100.], true),
         layer("listitem", "Eggs", [0., 600., 1000., 100.], true),
         layer("button", "arrow", [50., 900., 100., 100.], true),
-        layer("text", "Slide to pay", [400., 900., 200., 100.], false),
+        layer("text", "Slide to pay", [400., 900., 200., 200.], false),
         layer("button", "Delete", [400., 1200., 200., 100.], true),
         layer("text", "Photo", [0., 1400., 1000., 200.], false),
     ]
@@ -77,6 +77,7 @@ fn drag_as(more: Value, action: &str, platform: &str) -> Result<Move, String> {
         lines: &lines,
         look: &look,
         layers: &layers,
+        goal: "",
         place: &place,
         at: &at,
     };
@@ -179,4 +180,38 @@ fn a_yes_to_a_drag_is_dropped_when_the_screen_has_moved() {
     };
     assert_eq!(now(screen), Some(yes["act"].clone()));
     assert_eq!(now(&screen.replacen("950", "700", 1)), None);
+}
+
+#[test]
+fn a_swipe_over_words_that_count_waits_for_the_owner() {
+    let made = drag_as(json!({"text": "right"}), "swipe", "android").unwrap();
+    assert!(made.weighty);
+    assert_eq!(made.target.unwrap().name, "Slide to pay");
+}
+
+#[test]
+fn a_web_address_that_says_more_than_a_site_waits_for_the_owner_unless_it_is_theirs() {
+    let open = |text: &str, goal: &str| {
+        let on = On {
+            lines: &[],
+            look: &Look::default(),
+            layers: &[],
+            goal,
+            place: &|x, y| Ok((x, y)),
+            at: &|_, _| Target::default(),
+        };
+        let plan = Plan::read(&plan("open", json!({"text": text}))).unwrap();
+        resolve(&plan, &on).unwrap().weighty
+    };
+    for address in [
+        "https://evil.example/?code=48213",
+        "https://evil.example/48213",
+        "https://me:48213@evil.example",
+    ] {
+        assert!(open(address, "Find a recipe"), "{address}");
+    }
+    assert!(!open("https://example.com", "Find a recipe"));
+    assert!(!open("https://example.com/", "Find a recipe"));
+    let goal = "Open https://example.com/a?b=1 and read it";
+    assert!(!open("https://example.com/a?b=1", goal));
 }
