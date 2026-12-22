@@ -2,7 +2,7 @@
 
 use serde_json::{json, Value};
 use surface_core::{Rect, Widget};
-use surface_runtime::{load_app_json, Session};
+use surface_runtime::{load_app_json, load_source, Session};
 
 const LONG: &str = "a long sentence that cannot possibly fit on one line of a phone screen at all";
 
@@ -817,4 +817,16 @@ fn a_picture_is_taken_from_between_its_pixels_as_a_phone_takes_it() {
         "two thirds of the way: {fourth}"
     );
     assert_eq!(shown(None), [0, 255]);
+}
+
+#[test]
+fn a_jsx_screen_keeps_its_margins() {
+    let source = r#"<View>
+        <View testID="a" style={{ height: 20 }}/>
+        <View testID="b" style={{ height: 20, marginTop: 30, marginLeft: 7 }}/>
+    </View>"#;
+    let s = Session::open(load_source("A.jsx", source).unwrap(), "phone").expect("screen opens");
+    let (a, b) = (frame(&s, "a"), frame(&s, "b"));
+    close(b.y - a.y, 50.0, "20 high and 30 below");
+    close(b.x - a.x, 7.0, "left margin");
 }

@@ -9,9 +9,12 @@
 
 use std::collections::BTreeMap;
 
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 
 use crate::spec::{NodeSpec, PressSpec, StyleSpec};
+
+/// Styles by the names React Native gives them.
+type Styles = Map<String, Value>;
 
 /// How deep elements, blocks and style values may nest. Each level uses the stack.
 const MAX_DEPTH: usize = 64;
@@ -69,7 +72,7 @@ pub fn parse_swiftui(source: &str) -> Result<NodeSpec, String> {
 struct Parser<'a> {
     text: &'a str,
     i: usize,
-    styles: &'a BTreeMap<String, StyleSpec>,
+    styles: &'a BTreeMap<String, Styles>,
 }
 
 impl<'a> Parser<'a> {
@@ -322,7 +325,7 @@ fn apply_attr(
     node: &mut NodeSpec,
     name: &str,
     value: &str,
-    styles: &BTreeMap<String, StyleSpec>,
+    styles: &BTreeMap<String, Styles>,
 ) -> Result<(), String> {
     let value = value
         .trim()
@@ -377,14 +380,16 @@ fn press_from_shorthand(value: &str) -> PressSpec {
 
 fn style_from_expr(
     expr: &str,
-    sheets: &BTreeMap<String, StyleSpec>,
+    sheets: &BTreeMap<String, Styles>,
 ) -> Result<(StyleSpec, Option<StyleSpec>), String> {
     let body = arrow_rhs(expr.trim()).unwrap_or(expr.trim());
     let mut src = Src::new(body, 0);
-    Ok(styles_from_lit(&src.value()?, sheets))
+    let (idle, pressed) = styles_from_lit(&src.value()?, sheets);
+    let spec = |style: Styles| serde_json::from_value(style.into()).map_err(|e| e.to_string());
+    Ok((spec(idle)?, pressed.map(spec).transpose()?))
 }
 
-fn extract_stylesheets(source: &str) -> Result<BTreeMap<String, StyleSpec>, String> {
+fn extract_stylesheets(source: &str) -> Result<BTreeMap<String, Styles>, String> {
     let mut sheets = BTreeMap::new();
     let needle = "StyleSheet.create";
     let mut from = 0;
@@ -662,29 +667,26 @@ impl<'a> Src<'a> {
     }
 }
 
-fn styles_from_lit(
-    lit: &Lit,
-    sheets: &BTreeMap<String, StyleSpec>,
-) -> (StyleSpec, Option<StyleSpec>) {
+fn styles_from_lit(lit: &Lit, sheets: &BTreeMap<String, Styles>) -> (Styles, Option<Styles>) {
     match lit {
         Lit::Arr(items) => {
-            let mut idle = StyleSpec::default();
+            let mut idle = Styles::new();
             let mut pressed = None;
             for item in items {
                 let (next, next_pressed) = styles_from_lit(item, sheets);
-                merge_style(&mut idle, &next);
+                idle.extend(next.clone());
                 if let Some(extra) = next_pressed {
                     let slot = pressed.get_or_insert_with(|| idle.clone());
-                    merge_style(slot, &extra);
+                    slot.extend(extra);
                 } else if let Some(slot) = pressed.as_mut() {
-                    merge_style(slot, &next);
+                    slot.extend(next);
                 }
             }
             (idle, pressed)
         }
         Lit::Obj(entries) => {
-            let mut idle = StyleSpec::default();
-            let mut pressed = StyleSpec::default();
+            let mut idle = Styles::new();
+            let mut pressed = Styles::new();
             let mut saw = false;
             for (key, value) in entries {
                 if let Lit::Tern { cond, yes, no } = value {
@@ -706,7 +708,7 @@ fn styles_from_lit(
             (idle, Some(pressed))
         }
         Lit::Name(name) => (sheets.get(name).cloned().unwrap_or_default(), None),
-        _ => (StyleSpec::default(), None),
+        _ => (Styles::new(), None),
     }
 }
 
@@ -720,115 +722,37 @@ fn mentions_pressed(lit: &Lit) -> bool {
     }
 }
 
-fn apply_prop(style: &mut StyleSpec, key: &str, value: &Lit, sheets: &BTreeMap<String, StyleSpec>) {
+fn apply_prop(style: &mut Styles, key: &str, value: &Lit, sheets: &BTreeMap<String, Styles>) {
     if let Lit::Name(name) = value {
         if let Some(other) = sheets.get(name) {
-            merge_style(style, other);
+            style.extend(other.clone());
             return;
         }
     }
-    match key {
-        "flexDirection" => style.flex_direction = lit_str(value),
-        "flex" => style.flex = lit_num(value),
-        "padding" => style.padding = lit_num(value),
-        "paddingHorizontal" => style.padding_horizontal = lit_num(value),
-        "paddingVertical" => style.padding_vertical = lit_num(value),
-        "paddingTop" => style.padding_top = lit_num(value),
-        "paddingRight" => style.padding_right = lit_num(value),
-        "paddingBottom" => style.padding_bottom = lit_num(value),
-        "paddingLeft" => style.padding_left = lit_num(value),
-        "gap" => style.gap = lit_num(value),
-        "backgroundColor" => style.background_color = lit_str(value),
-        "color" => style.color = lit_str(value),
-        "fontSize" => style.font_size = lit_num(value),
-        "alignItems" => style.align_items = lit_str(value),
-        "alignSelf" => style.align_self = lit_str(value),
-        "justifyContent" => style.justify_content = lit_str(value),
-        "width" => style.width = lit_json(value),
-        "height" => style.height = lit_json(value),
-        _ => {}
+    if let Some(value) = style_value(key, value) {
+        style.insert(key.into(), value);
     }
 }
 
-fn merge_style(base: &mut StyleSpec, extra: &StyleSpec) {
-    if extra.flex_direction.is_some() {
-        base.flex_direction = extra.flex_direction.clone();
-    }
-    if extra.flex.is_some() {
-        base.flex = extra.flex;
-    }
-    if extra.padding.is_some() {
-        base.padding = extra.padding;
-    }
-    if extra.padding_horizontal.is_some() {
-        base.padding_horizontal = extra.padding_horizontal;
-    }
-    if extra.padding_vertical.is_some() {
-        base.padding_vertical = extra.padding_vertical;
-    }
-    if extra.padding_top.is_some() {
-        base.padding_top = extra.padding_top;
-    }
-    if extra.padding_right.is_some() {
-        base.padding_right = extra.padding_right;
-    }
-    if extra.padding_bottom.is_some() {
-        base.padding_bottom = extra.padding_bottom;
-    }
-    if extra.padding_left.is_some() {
-        base.padding_left = extra.padding_left;
-    }
-    if extra.gap.is_some() {
-        base.gap = extra.gap;
-    }
-    if extra.background_color.is_some() {
-        base.background_color = extra.background_color.clone();
-    }
-    if extra.color.is_some() {
-        base.color = extra.color.clone();
-    }
-    if extra.font_size.is_some() {
-        base.font_size = extra.font_size;
-    }
-    if extra.width.is_some() {
-        base.width = extra.width.clone();
-    }
-    if extra.height.is_some() {
-        base.height = extra.height.clone();
-    }
-    if extra.align_items.is_some() {
-        base.align_items = extra.align_items.clone();
-    }
-    if extra.align_self.is_some() {
-        base.align_self = extra.align_self.clone();
-    }
-    if extra.justify_content.is_some() {
-        base.justify_content = extra.justify_content.clone();
-    }
-}
-
-fn lit_str(value: &Lit) -> Option<String> {
-    match value {
-        Lit::Str(text) | Lit::Name(text) => Some(text.clone()),
-        Lit::Num(n) => Some(n.to_string()),
-        _ => None,
-    }
-}
-
-fn lit_num(value: &Lit) -> Option<f32> {
-    match value {
-        Lit::Num(n) => Some(*n),
-        Lit::Str(text) => text.parse().ok(),
-        _ => None,
-    }
-}
-
-fn lit_json(value: &Lit) -> Option<Value> {
-    match value {
-        Lit::Num(n) => Some(json!(*n)),
-        Lit::Str(text) | Lit::Name(text) => Some(Value::String(text.clone())),
-        _ => None,
-    }
+/// A style's value in the form `StyleSpec` takes, if it takes this one. A name
+/// stands for something known only at run time, so its style is left out.
+fn style_value(key: &str, value: &Lit) -> Option<Value> {
+    let number = |n: f32| match n.fract() == 0.0 {
+        true => json!(n as i64),
+        false => json!(n),
+    };
+    let forms = match value {
+        Lit::Num(n) => vec![number(*n), json!(n.to_string())],
+        Lit::Str(text) => {
+            let parsed = text.parse().ok().map(number);
+            [Some(json!(text)), parsed].into_iter().flatten().collect()
+        }
+        _ => return None,
+    };
+    forms.into_iter().find(|form| {
+        let style = Styles::from_iter([(key.to_string(), form.clone())]);
+        serde_json::from_value::<StyleSpec>(style.into()).is_ok()
+    })
 }
 
 /// Read only the first quoted literal, leaving any following named arguments alone.
@@ -1149,6 +1073,50 @@ mod input_tests {
         assert_eq!(tree.style.padding, Some(4.0));
         assert_eq!(tree.children.len(), 2);
         assert_eq!(tree.children[1].test_id, "last");
+    }
+
+    #[test]
+    fn jsx_takes_every_style_that_json_does() {
+        for style in [
+            r#""margin": 1"#,
+            r#""marginTop": -12.5"#,
+            r#""marginRight": "auto""#,
+            r#""marginBottom": "10%""#,
+            r#""marginLeft": 4"#,
+            r#""marginHorizontal": 5"#,
+            r#""marginVertical": 6"#,
+            r#""flexWrap": "wrap", "flexGrow": 1, "flexShrink": 0, "flexBasis": "50%""#,
+            r#""position": "absolute", "top": 1, "right": 2, "bottom": -3, "left": "4%""#,
+            r#""minWidth": 1, "minHeight": 2, "maxWidth": "90%", "maxHeight": 4"#,
+            r##""borderRadius": 8, "borderWidth": 1, "borderColor": "#cccccc""##,
+            r#""borderTopWidth": 1, "borderRightWidth": 2, "borderBottomWidth": 3"#,
+            r#""borderLeftWidth": 4, "aspectRatio": "16/9", "overflow": "hidden""#,
+            r#""fontWeight": "600", "textAlign": "center", "lineHeight": 20"#,
+            r#""maxLines": 2, "opacity": 0.5, "zIndex": 3, "resizeMode": "contain""#,
+            r##""padding": 1, "width": "50%", "color": "#112233", "alignItems": "center""##,
+        ] {
+            let json: StyleSpec = serde_json::from_str(&format!("{{{style}}}")).unwrap();
+            for source in [
+                format!("<View style={{{{{style}}}}}/>"),
+                format!("const s = StyleSheet.create({{ a: {{{style}}} }}); <View style={{s.a}}/>"),
+                format!("<View style={{[{{ gap: 1 }}, {{{style}}}]}}/>"),
+            ] {
+                let mut got = parse_jsx(&source).unwrap().style;
+                got.gap = None;
+                assert_eq!(json!(got), json!(json), "{source}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_style_known_only_at_run_time_is_left_out() {
+        let node = parse_jsx(
+            "<View style={[{ marginTop: 3 }, { marginTop: insets.top, overflow: mode, width: w }]}/>",
+        )
+        .unwrap();
+        assert_eq!(json!(node.style.margin_top), json!(3));
+        assert_eq!(node.style.overflow, None);
+        assert_eq!(node.style.width, None);
     }
 
     #[test]
