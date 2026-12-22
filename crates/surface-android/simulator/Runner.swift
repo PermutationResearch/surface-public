@@ -1,15 +1,16 @@
 // Runs inside an iOS Simulator as a UI test, and serves Surface on
 // 127.0.0.1:SURFACE_RUNNER_PORT: the screen in front as uiautomator-style XML,
 // so Surface reads it as it reads Android's, and touches, typing and keys
-// through Apple's XCUITest. It listens on this computer only.
-import Network
+// through Apple's XCUITest. Server.swift takes the requests, on this computer
+// only, and refuses those without the secret in SURFACE_RUNNER_TOKEN.
 import UIKit
 import XCTest
 
 final class SurfaceRunner: XCTestCase {
     func testServe() throws {
-        let port = UInt16(ProcessInfo.processInfo.environment["SURFACE_RUNNER_PORT"] ?? "") ?? 8100
-        let server = try Server(port: port)
+        let given = ProcessInfo.processInfo.environment
+        let port = UInt16(given["SURFACE_RUNNER_PORT"] ?? "") ?? 8100
+        let server = try Server(port: port, token: given["SURFACE_RUNNER_TOKEN"] ?? "", answer: Answers().answer)
         server.start()
         // It ends after ten minutes without a request, so one left by a Surface
         // that closed does not stay; Surface starts it again when needed.
@@ -19,47 +20,8 @@ final class SurfaceRunner: XCTestCase {
     }
 }
 
-/// One request at a time, each answered on the main thread, where XCUITest works.
-final class Server {
-    let listener: NWListener
-    var done = false
-    var last = Date()
-
-    init(port: UInt16) throws {
-        let parameters = NWParameters.tcp
-        parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: NWEndpoint.Port(rawValue: port)!)
-        parameters.allowLocalEndpointReuse = true
-        listener = try NWListener(using: parameters)
-    }
-
-    func start() {
-        listener.newConnectionHandler = { [weak self] connection in
-            connection.start(queue: .global())
-            self?.read(connection, Data())
-        }
-        listener.start(queue: .global())
-    }
-
-    func read(_ connection: NWConnection, _ had: Data) {
-        connection.receive(minimumIncompleteLength: 1, maximumLength: 1 << 20) { data, _, finished, error in
-            var got = had
-            if let data { got.append(data) }
-            if let request = Request(got) {
-                DispatchQueue.main.async {
-                    self.last = Date()
-                    let (status, body) = self.answer(request)
-                    var head = "HTTP/1.1 \(status) \(status == 200 ? "OK" : "Error")\r\nContent-Type: application/json\r\nContent-Length: \(body.count)\r\nConnection: close\r\n\r\n"
-                    if status == 200 && request.path == "/tree" { head = head.replacingOccurrences(of: "application/json", with: "text/xml") }
-                    connection.send(content: Data(head.utf8) + body, completion: .contentProcessed { _ in connection.cancel() })
-                }
-            } else if finished || error != nil {
-                connection.cancel()
-            } else {
-                self.read(connection, got)
-            }
-        }
-    }
-
+/// What each call does, on the main thread, where XCUITest works.
+struct Answers {
     func answer(_ request: Request) -> (Int, Data) {
         do {
             let fields = request.json
@@ -105,8 +67,6 @@ final class Server {
                     return (409, json(["detail": "this screen has no back button"]))
                 }
                 back.tap()
-            case "/quit":
-                done = true
             default:
                 return (404, json(["detail": "no such call"]))
             }
@@ -126,24 +86,6 @@ final class Server {
 
     func json(_ value: [String: Any]) -> Data {
         (try? JSONSerialization.data(withJSONObject: value)) ?? Data("{}".utf8)
-    }
-}
-
-struct Request {
-    let path: String
-    let json: [String: Any]
-
-    /// Nil until the whole request has come.
-    init?(_ data: Data) {
-        guard let end = data.range(of: Data("\r\n\r\n".utf8)) else { return nil }
-        let head = String(decoding: data[..<end.lowerBound], as: UTF8.self)
-        let length = head.split(separator: "\r\n")
-            .first { $0.lowercased().hasPrefix("content-length:") }
-            .flatMap { Int($0.split(separator: ":")[1].trimmingCharacters(in: .whitespaces)) } ?? 0
-        let body = data[end.upperBound...]
-        guard body.count >= length else { return nil }
-        path = head.split(separator: " ").dropFirst().first.map(String.init) ?? "/"
-        json = (try? JSONSerialization.jsonObject(with: Data(body))) as? [String: Any] ?? [:]
     }
 }
 

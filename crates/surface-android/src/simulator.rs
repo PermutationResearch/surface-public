@@ -1,6 +1,7 @@
 //! iOS Simulators on this Mac, driven through a small UI-test runner that
 //! Surface builds from `simulator/Runner.swift` with Xcode and starts inside the
-//! simulator. The runner answers on 127.0.0.1 only. It gives the screen as
+//! simulator. The runner answers on 127.0.0.1 only, and only requests that carry
+//! the secret it was started with. It gives the screen as
 //! uiautomator-style XML, so `Layers` reads it as it reads Android's, and makes
 //! touches, typing and keys through Apple's XCUITest.
 //!
@@ -9,13 +10,14 @@
 use serde_json::{json, Value};
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
 const RUNNER: &str = include_str!("../simulator/Runner.swift");
+const SERVER: &str = include_str!("../simulator/Server.swift");
 const BUILD: &str = include_str!("../simulator/build.sh");
 /// The first start installs the runner, which takes a while.
 const RUNNER_START: Duration = Duration::from_secs(120);
@@ -28,9 +30,16 @@ pub struct Simulator {
     runner: Mutex<Runner>,
 }
 
+/// Where a runner answers, and the secret that it answers to.
+#[derive(Clone, Default)]
+struct Door {
+    port: u16,
+    token: String,
+}
+
 #[derive(Default)]
 struct Runner {
-    port: u16,
+    door: Door,
     program: Option<Child>,
 }
 
@@ -95,8 +104,8 @@ impl Simulator {
         }
     }
 
-    /// The runner's port, after starting it if it does not run.
-    fn ensure(&self) -> Result<u16, String> {
+    /// The way to the runner, after starting it if it does not run.
+    fn ensure(&self) -> Result<Door, String> {
         let mut runner = self
             .runner
             .lock()
@@ -106,7 +115,7 @@ impl Simulator {
             .as_mut()
             .is_some_and(|program| matches!(program.try_wait(), Ok(None)));
         if running {
-            return Ok(runner.port);
+            return Ok(runner.door.clone());
         }
         let folder = built()?;
         let port = TcpListener::bind("127.0.0.1:0")
@@ -114,18 +123,16 @@ impl Simulator {
             .map_err(|err| format!("no free port for the runner: {err}"))?
             .port();
         let plan = folder.join(format!("{}.xctestrun", self.udid));
-        std::fs::copy(folder.join("SurfaceRunner.xctestrun"), &plan)
+        let door = Door {
+            port,
+            token: secret()?,
+        };
+        let template = std::fs::read_to_string(folder.join("SurfaceRunner.xctestrun"))
             .map_err(|err| err.to_string())?;
-        run(Command::new("plutil")
-            .args([
-                "-replace",
-                "SurfaceRunner.TestingEnvironmentVariables.SURFACE_RUNNER_PORT",
-                "-string",
-                &port.to_string(),
-            ])
-            .arg(&plan))?;
-        let log = std::fs::File::create(folder.join(format!("{}.log", self.udid)))
+        private_file(&plan)?
+            .write_all(plan_for(&template, &door)?.as_bytes())
             .map_err(|err| err.to_string())?;
+        let log = private_file(&folder.join(format!("{}.log", self.udid)))?;
         let program = Command::new("xcrun")
             .args(["xcodebuild", "test-without-building", "-xctestrun"])
             .arg(&plan)
@@ -140,12 +147,12 @@ impl Simulator {
             .stderr(log)
             .spawn()
             .map_err(|err| format!("could not start xcodebuild: {err}"))?;
-        runner.port = port;
+        runner.door = door.clone();
         runner.program = Some(program);
         let began = Instant::now();
         while began.elapsed() < RUNNER_START {
-            if call(port, "/size", &json!({}), Duration::from_secs(3)).is_ok() {
-                return Ok(port);
+            if call(&door, "/size", &json!({}), Duration::from_secs(3)).is_ok() {
+                return Ok(door);
             }
             if let Some(program) = runner.program.as_mut() {
                 if !matches!(program.try_wait(), Ok(None)) {
@@ -162,8 +169,8 @@ impl Simulator {
     }
 
     fn ask(&self, path: &str, body: &Value) -> Result<Vec<u8>, String> {
-        let port = self.ensure()?;
-        call(port, path, body, CALL)
+        let door = self.ensure()?;
+        call(&door, path, body, CALL)
     }
 
     fn act(&self, path: &str, body: Value) -> Result<(), String> {
@@ -273,7 +280,7 @@ impl Drop for Simulator {
             .get_mut()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         if let Some(mut program) = runner.program.take() {
-            let _ = call(runner.port, "/quit", &json!({}), Duration::from_secs(2));
+            let _ = call(&runner.door, "/quit", &json!({}), Duration::from_secs(2));
             let _ = program.kill();
             let _ = program.wait();
         }
@@ -303,7 +310,7 @@ fn built() -> Result<PathBuf, String> {
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     let mut hash: u64 = 0xcbf29ce484222325;
-    for byte in RUNNER.bytes().chain(BUILD.bytes()) {
+    for byte in RUNNER.bytes().chain(SERVER.bytes()).chain(BUILD.bytes()) {
         hash = (hash ^ u64::from(byte)).wrapping_mul(0x100000001b3);
     }
     let home = std::env::var_os("HOME")
@@ -324,21 +331,57 @@ fn built() -> Result<PathBuf, String> {
     }
     std::fs::create_dir_all(&folder).map_err(|err| err.to_string())?;
     std::fs::write(folder.join("Runner.swift"), RUNNER).map_err(|err| err.to_string())?;
+    std::fs::write(folder.join("Server.swift"), SERVER).map_err(|err| err.to_string())?;
     std::fs::write(folder.join("build.sh"), BUILD).map_err(|err| err.to_string())?;
     run(Command::new("sh").arg(folder.join("build.sh")).arg(&result))
         .map_err(|err| format!("could not build the iOS runner (Xcode is needed): {err}"))?;
     Ok(result)
 }
 
+fn secret() -> Result<String, String> {
+    let mut bytes = [0u8; 32];
+    std::fs::File::open("/dev/urandom")
+        .and_then(|mut random| random.read_exact(&mut bytes))
+        .map_err(|err| format!("no secret for the runner: {err}"))?;
+    Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
+}
+
+/// How Xcode starts the runner, with its port and secret. They go in a file, as
+/// anybody on this computer can read the words of a command.
+fn plan_for(template: &str, door: &Door) -> Result<String, String> {
+    const EMPTY: &str = "<key>TestingEnvironmentVariables</key><dict/>";
+    if !template.contains(EMPTY) {
+        return Err("the runner's start file has no place for its secret".into());
+    }
+    let filled = format!(
+        "<key>TestingEnvironmentVariables</key><dict><key>SURFACE_RUNNER_PORT</key><string>{}</string><key>SURFACE_RUNNER_TOKEN</key><string>{}</string></dict>",
+        door.port, door.token
+    );
+    Ok(template.replace(EMPTY, &filled))
+}
+
+/// A new file that only this user can read.
+fn private_file(path: &Path) -> Result<std::fs::File, String> {
+    // An old one would keep the rights it had.
+    let _ = std::fs::remove_file(path);
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    options
+        .open(path)
+        .map_err(|err| format!("could not write {}: {err}", path.display()))
+}
+
 /// One request to the runner, which closes the connection after its answer.
-fn call(port: u16, path: &str, body: &Value, limit: Duration) -> Result<Vec<u8>, String> {
+fn call(door: &Door, path: &str, body: &Value, limit: Duration) -> Result<Vec<u8>, String> {
     let body = body.to_string();
-    let mut stream = TcpStream::connect(("127.0.0.1", port))
+    let mut stream = TcpStream::connect(("127.0.0.1", door.port))
         .map_err(|err| format!("the runner does not answer: {err}"))?;
     stream
         .set_read_timeout(Some(limit))
         .map_err(|err| err.to_string())?;
-    write!(stream, "POST {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len())
+    write!(stream, "POST {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", door.token, body.len())
         .map_err(|err| err.to_string())?;
     let mut answer = Vec::new();
     stream
@@ -427,6 +470,106 @@ mod tests {
     fn the_running_apps_come_last_started_first_without_background_ones() {
         let out = "PID\tStatus\tLabel\n12\t0\tUIKitApplication:com.apple.Preferences[9a1f][rb-legacy]\n13\t0\tUIKitApplication:com.apple.springboard[1]\n14\t0\tUIKitApplication:dev.surface.runner.xctrunner[2]\n15\t0\tcom.apple.backboardd\n90\t0\tUIKitApplication:com.apple.chrono.WidgetRenderer-Default[3]\n40\t0\tUIKitApplication:com.apple.mobilecal[4]\n";
         assert_eq!(apps(out), ["com.apple.mobilecal", "com.apple.Preferences"]);
+    }
+
+    /// The runner's own server, with an answer that says what it was asked.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_runner_only_listens_to_the_surface_that_started_it() {
+        const MAIN: &str = r##"
+import Foundation
+let given = ProcessInfo.processInfo.environment
+let server = try Server(port: UInt16(given["PORT"]!)!, token: given["TOKEN"]!) { request in
+    print(request.path, request.json["text"] ?? "")
+    return (200, Data(#"{"did":true}"#.utf8))
+}
+server.start()
+let end = Date().addingTimeInterval(60)
+while !server.done && Date() < end { RunLoop.current.run(until: Date().addingTimeInterval(0.02)) }
+"##;
+        let dir = std::env::temp_dir().join(format!("surface-runner-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("Server.swift"), SERVER).unwrap();
+        std::fs::write(dir.join("main.swift"), MAIN).unwrap();
+        run(Command::new("xcrun")
+            .args(["swiftc", "main.swift", "Server.swift", "-o", "server"])
+            .current_dir(&dir))
+        .unwrap();
+        let start = |token: &str| {
+            let free = TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = free.local_addr().unwrap().port();
+            drop(free);
+            let program = Command::new(dir.join("server"))
+                .env("PORT", port.to_string())
+                .env("TOKEN", token)
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap();
+            let up = (0..500).any(|_| {
+                sleep(Duration::from_millis(20));
+                TcpStream::connect(("127.0.0.1", port)).is_ok()
+            });
+            assert!(up, "the server did not start");
+            (port, program)
+        };
+        let ask = |port: u16, token: &str, path: &str, text: &str| {
+            let token = token.to_string();
+            let limit = Duration::from_secs(5);
+            call(&Door { port, token }, path, &json!({ "text": text }), limit)
+        };
+
+        let token = secret().unwrap();
+        assert!(token.len() == 64 && token != secret().unwrap());
+        let (port, program) = start(&token);
+        for wrong in ["", "x", &token[1..], &secret().unwrap()] {
+            assert!(ask(port, wrong, "/type", "bad").is_err(), "{wrong:?}");
+            assert!(ask(port, wrong, "/quit", "").is_err(), "{wrong:?}");
+        }
+        // As a web page sends it, which cannot add the secret.
+        let mut page = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        page.write_all(b"POST /type HTTP/1.1\r\nOrigin: https://a.example\r\nContent-Type: text/plain\r\nContent-Length: 14\r\n\r\n{\"text\":\"bad\"}")
+            .unwrap();
+        let mut answer = String::new();
+        let _ = page.read_to_string(&mut answer);
+        assert!(answer.starts_with("HTTP/1.1 401 "), "{answer}");
+        assert_eq!(
+            ask(port, &token, "/type", "good").unwrap(),
+            b"{\"did\":true}"
+        );
+        ask(port, &token, "/quit", "").unwrap();
+        let out = program.wait_with_output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "/type good\n");
+
+        let (port, mut program) = start("");
+        assert!(ask(port, "", "/type", "bad").is_err(), "it has no secret");
+        let _ = program.kill();
+        let _ = program.wait();
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_start_file_gives_the_runner_its_secret() {
+        let door = Door {
+            port: 8123,
+            token: "abc".into(),
+        };
+        let plan = plan_for(BUILD, &door).unwrap();
+        assert!(plan.contains("<key>SURFACE_RUNNER_PORT</key><string>8123</string>"));
+        assert!(plan.contains("<key>SURFACE_RUNNER_TOKEN</key><string>abc</string>"));
+        assert!(plan_for("<plist/>", &door).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn only_this_user_can_read_the_start_file() {
+        use std::os::unix::fs::PermissionsExt;
+        let path = std::env::temp_dir().join(format!("surface-plan-{}", std::process::id()));
+        std::fs::write(&path, "old").unwrap();
+        drop(private_file(&path).unwrap());
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+        std::fs::remove_file(&path).unwrap();
     }
 
     /// As the runner writes a Settings screen with a search field and a
