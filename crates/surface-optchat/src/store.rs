@@ -54,10 +54,11 @@ impl Body {
 pub(crate) fn append(dir: &Path, date: &str, line: &str, tree: &str) -> Result<Body, String> {
     let filename = format!("{date}.jsonl");
     let path = dir.join("main").join(&filename);
+    let tree_path = dir.join("tree").join(&filename);
     let mut export = OpenOptions::new()
         .append(true)
         .create(true)
-        .open(dir.join("tree").join(&filename))
+        .open(&tree_path)
         .map_err(|e| e.to_string())?;
     let mut main = OpenOptions::new()
         .append(true)
@@ -66,8 +67,8 @@ pub(crate) fn append(dir: &Path, date: &str, line: &str, tree: &str) -> Result<B
         .map_err(|e| e.to_string())?;
     let offset = main.metadata().map_err(|e| e.to_string())?.len();
     // Commit the authoritative record last. Never acknowledge a failed write.
-    add(&mut export, tree)?;
-    add(&mut main, &format!("{line}\n"))?;
+    add(&mut export, &tree_path, tree)?;
+    add(&mut main, &path, &format!("{line}\n"))?;
     Ok(Body::Disk {
         file: path,
         offset,
@@ -77,12 +78,17 @@ pub(crate) fn append(dir: &Path, date: &str, line: &str, tree: &str) -> Result<B
 
 /// Write all of it or, as on a full disk, leave the file as it was. The next
 /// record would otherwise be glued to a part of this one.
-fn add(file: &mut File, text: &str) -> Result<(), String> {
+fn add(file: &mut File, path: &Path, text: &str) -> Result<(), String> {
     let before = file.metadata().map_err(|e| e.to_string())?.len();
     file.write_all(text.as_bytes()).map_err(|e| {
-        let _ = file.set_len(before);
+        let _ = cut(path, before);
         e.to_string()
     })
+}
+
+/// Windows does not let a file that is open for appending be made shorter.
+fn cut(path: &Path, len: u64) -> std::io::Result<()> {
+    OpenOptions::new().write(true).open(path)?.set_len(len)
 }
 
 pub(crate) fn recover(
@@ -118,16 +124,16 @@ pub(crate) fn recover(
                 }
                 // Surface was stopped while it wrote this, so nobody was told that
                 // it is saved. It must not stay in the way of all that was.
-                let mut file = OpenOptions::new()
-                    .append(true)
-                    .open(&file)
-                    .map_err(|e| e.to_string())?;
                 if serde_json::from_slice::<Record>(&buf).is_err() {
-                    file.set_len(offset).map_err(|e| e.to_string())?;
+                    cut(&file, offset).map_err(|e| e.to_string())?;
                     break;
                 }
                 // Only the end of its line is missing.
-                file.write_all(b"\n").map_err(|e| e.to_string())?;
+                OpenOptions::new()
+                    .append(true)
+                    .open(&file)
+                    .and_then(|mut file| file.write_all(b"\n"))
+                    .map_err(|e| e.to_string())?;
                 reader
                     .read_until(b'\n', &mut buf)
                     .map_err(|e| e.to_string())?;
