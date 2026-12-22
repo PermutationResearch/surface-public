@@ -2,7 +2,7 @@ import { createServer } from "node:http";
 import { readFile } from "node:fs/promises";
 import { analyze, ready } from "./agent.mjs";
 import { bridge } from "./phones.mjs";
-import { journal, step } from "./phone-agent.mjs";
+import { answer, journal, step } from "./phone-agent.mjs";
 
 const port = Number(process.env.SOCIAL_VISION_PORT) || 8791;
 const host = "127.0.0.1:" + port;
@@ -23,7 +23,7 @@ const types = { png: "image/png", jpg:"image/jpeg", html: "text/html", mjs: "tex
 const maxBody = 12_100_000;
 let busy = false;
 const phones = bridge();
-const phoneRoute = /^\/phones\/([A-Za-z0-9._:-]{1,64})\/(screen\.png|tree|act|step)(?:\?\d{1,16})?$/;
+const phoneRoute = /^\/phones\/([A-Za-z0-9._:-]{1,64})\/(screen\.png|tree|act|step|answer)(?:\?\d{1,16})?$/;
 const stepping = new Set();
 const shots = new Map();
 // Several tiles and tabs may ask for the same screen at once. Share one capture.
@@ -101,9 +101,10 @@ const server = createServer(
       const reading = what === "screen.png" || what === "tree";
       if (req.method !== (reading ? "GET" : "POST"))
         return send(404, { error: "Unknown route." });
-      if (what === "step" && stepping.has(serial))
+      const steps = what === "step" || what === "answer";
+      if (steps && stepping.has(serial))
         return send(429, { error: "An agent step is already running on this phone." });
-      if (what === "step") stepping.add(serial);
+      if (steps) stepping.add(serial);
       const controller = new AbortController();
       res.on("close", () => controller.abort());
       try {
@@ -116,8 +117,8 @@ const server = createServer(
           journal(serial, input.type === "text" ? "you: typed " + input.text.length + " characters" : "you: " + JSON.stringify(input));
           return send(200, done);
         }
-        const result = await step(phones, serial, input, controller.signal);
-        journal(serial, "agent (goal: " + input.goal + "): " + result.note);
+        const { log, ...result } = await (what === "step" ? step : answer)(phones, serial, input, controller.signal);
+        journal(serial, what === "step" ? "agent (goal: " + input.goal + "): " + log : "you were asked, " + (input.yes ? "yes: " : "no: ") + log);
         return send(200, result);
       } catch (e) {
         if (!res.destroyed)
@@ -126,7 +127,7 @@ const server = createServer(
           });
         return;
       } finally {
-        if (what === "step") stepping.delete(serial);
+        if (steps) stepping.delete(serial);
       }
     }
     if (busy)

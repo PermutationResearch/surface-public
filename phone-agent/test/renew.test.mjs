@@ -27,5 +27,7 @@ test("so is a yes when the change is in text that the short lines leave out", ()
 test("so is a yes for a place on a picture whose text is different", () => {
   const yes = agreed({ act: { type: "tap", x: 5, y: 5 }, screen: "", read: ["Total $10", "Pay"] });
   assert.ok(renew(yes, see("", { read: [{ text: "Total $10" }, { text: "Pay" }] })));
+  const clock = (time) => [{ text: time }, { text: "Total $10" }, { text: "Pay" }];
+  assert.ok(renew({ ...yes, read: ["10:41", ...yes.read] }, see("", { read: clock("10:42") })), "the phone's clock went on");
   assert.equal(renew(yes, see("", { read: [{ text: "Total $1000" }, { text: "Pay" }] })), null);
 });

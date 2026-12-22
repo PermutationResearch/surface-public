@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { bridge, checkSerial, command, parseDevices, parseTree } from "../phones.mjs";
-import { parsePlan, planPrompt, step } from "../phone-agent.mjs";
+import { answer, parsePlan, planPrompt, step } from "../phone-agent.mjs";
 
 const fake = fileURLToPath(new URL("./fake-adb.mjs", import.meta.url));
 const log = join(mkdtempSync(join(tmpdir(), "phones-")), "adb.log");
@@ -95,7 +95,7 @@ test("a model reply becomes an action only for what is on screen", () => {
 test("an agent step acts once and reads the pixels when the screen lists little", async () => {
   const acted = [];
   const phones = {
-    tree: async () => parseTree('<node text="" class="a.View" clickable="true" bounds="[0,0][1000,2000]" />'),
+    tree: async () => parseTree('<node text="Channel" class="a.View" clickable="true" bounds="[0,0][1000,2000]" />'),
     screenshot: async () => Buffer.from("png"),
     act: async (serial, action) => acted.push([serial, action]),
   };
@@ -103,13 +103,112 @@ test("an agent step acts once and reads the pixels when the screen lists little"
   const ask = async (text) => ((prompt = text), '{"action":"tap","id":0}');
   const read = async (bytes) => ({ text: ["Subscribe", bytes.toString()], labels: [] });
   const result = await step(phones, "FAKE1", { goal: "Subscribe to the channel", history: ["1. open com.app"] }, null, ask, read);
-  assert.deepEqual(result, { done: false, note: 'tap "View"' });
+  assert.deepEqual(result, { done: false, note: 'tap "Channel"', log: 'tap "Channel"' });
   assert.deepEqual(acted, [["FAKE1", { type: "tap", x: 500, y: 1000 }]]);
   assert.match(prompt, /Goal: Subscribe to the channel/);
   assert.match(prompt, /1\. open com\.app/);
   assert.match(prompt, /\["Subscribe","png"\]/);
   await assert.rejects(step(phones, "FAKE1", { goal: "" }, null, ask, read), /Give a goal/);
   assert.equal(acted.length, 1, "a refused goal must not touch the phone");
+});
+
+const node = (text, box, more = "") => `<node text="${text}" class="a.Button" clickable="true" bounds="${box}" ${more} />`;
+const chat = (name, more = "") =>
+  node(name, "[0,0][1000,100]") + node("", "[0,100][800,200]", 'resource-id="org.chat:id/message" focused="true"').replace("a.Button", "a.EditText") +
+  node("Send", "[800,100][1000,200]") + node("OK", "[0,300][1000,400]") + node("Photos", "[0,500][1000,600]") + node("", "[0,700][1000,800]") + more;
+
+// A phone whose screen can be changed, and what was done to it.
+function pretend(xml = chat("Priya")) {
+  const phone = { xml, acts: [], tree: async () => parseTree(phone.xml), screenshot: async () => Buffer.from("png"), act: async (_, act) => phone.acts.push(act) };
+  return phone;
+}
+const plan = (phone, reply, read) => step(phone, "P1", { goal: "Tell Priya" }, null, async () => JSON.stringify(reply), read ?? (async () => ({ text: [] })));
+
+test("a step that sends, or that nobody can name, waits for the owner", async () => {
+  for (const [reply, why] of [
+    [{ action: "tap", id: 2 }, /sends, buys, deletes/],
+    [{ action: "tap", id: 3 }, /does not say what it does/],
+    [{ action: "tap", id: 5 }, /does not say what it does/],
+    [{ action: "key", key: "enter" }, /Enter can send/],
+  ]) {
+    const phone = pretend();
+    const result = await plan(phone, reply);
+    assert.match(result.ask.why, why);
+    assert.equal(result.done, false);
+    assert.deepEqual(phone.acts, [], "nothing was touched");
+  }
+});
+
+test("ordinary steps do not wake the owner", async () => {
+  for (const reply of [{ action: "tap", id: 0 }, { action: "tap", id: 1 }, { action: "tap", id: 4 }, { action: "type", text: "hi" }, { action: "swipe", direction: "up" }, { action: "key", key: "back" }]) {
+    const phone = pretend();
+    assert.equal((await plan(phone, reply)).ask, undefined, JSON.stringify(reply));
+    assert.equal(phone.acts.length, 1);
+  }
+  const search = pretend(chat("Priya").replace("id/message", "id/search_box"));
+  await plan(search, { action: "key", key: "enter" });
+  assert.equal(search.acts.length, 1, "Enter in a search field");
+});
+
+test("what a field holds does not make it a search field", async () => {
+  const phone = pretend(chat("Priya").replace('text="" class="a.EditText"', 'text="find me at four" class="a.EditText"'));
+  assert.ok((await plan(phone, { action: "key", key: "enter" })).ask);
+});
+
+test("a button is known by the text inside it, or around the finger", async () => {
+  const buy = '<node text="Buy" class="a.TextView" clickable="false" bounds="[10,910][90,990]" />';
+  const inside = pretend(chat("Priya", node("", "[0,900][1000,1000]") + buy));
+  assert.match((await plan(inside, { action: "tap", id: 6 })).ask.why, /buys/);
+  const around = pretend(chat("Priya", node("Pay now", "[0,900][1000,1000]") + '<node text="$12" class="a.TextView" clickable="false" bounds="[400,910][600,990]" />'));
+  assert.match((await plan(around, { action: "tap", id: 7 })).ask.why, /buys/);
+});
+
+test("a yes acts once, a no never", async () => {
+  const phone = pretend();
+  let { ask } = await plan(phone, { action: "tap", id: 2 });
+  await assert.rejects(answer(phone, "P1", { id: "another", yes: true }), /no longer open/);
+  await assert.rejects(answer(phone, "P1", { id: ask.id, yes: "true" }), /yes or no/);
+  await assert.rejects(answer(phone, "P2", { id: ask.id, yes: true }), /no longer open/);
+  assert.deepEqual(phone.acts, []);
+  assert.equal((await answer(phone, "P1", { id: ask.id, yes: true })).note, 'tap "Send"');
+  assert.deepEqual(phone.acts, [{ type: "tap", x: 900, y: 150 }]);
+  await assert.rejects(answer(phone, "P1", { id: ask.id, yes: true }), /no longer open/);
+  ({ ask } = await plan(phone, { action: "tap", id: 2 }));
+  assert.match((await answer(phone, "P1", { id: ask.id, yes: false })).note, /you said no/);
+  await assert.rejects(answer(phone, "P1", { id: ask.id, yes: true }), /no longer open/);
+  assert.equal(phone.acts.length, 1);
+});
+
+test("a yes is dropped when the screen has changed, or another step was taken", async () => {
+  const phone = pretend();
+  let { ask } = await plan(phone, { action: "tap", id: 2 });
+  phone.xml = chat("Mallory");
+  assert.match((await answer(phone, "P1", { id: ask.id, yes: true })).note, /not done, the screen has changed/);
+  ({ ask } = await plan(phone, { action: "tap", id: 2 }));
+  phone.xml = chat("Mallory").replace('text="" class="a.EditText"', `text="${"a".repeat(300)}" class="a.EditText"`);
+  assert.match((await answer(phone, "P1", { id: ask.id, yes: true })).note, /not done/, "text in a field");
+  ({ ask } = await plan(phone, { action: "tap", id: 2 }));
+  await plan(phone, { action: "key", key: "back" });
+  await assert.rejects(answer(phone, "P1", { id: ask.id, yes: true }), /no longer open/);
+  assert.equal(phone.acts.length, 1);
+});
+
+test("a screen that lists nothing is compared by its picture's text, but for the clock", async () => {
+  const phone = pretend(node("", "[0,0][1000,2000]"));
+  const reads = (...text) => async () => ({ text });
+  let { ask } = await plan(phone, { action: "tap", id: 0 }, reads("10:41", "Pay $10"));
+  assert.match((await answer(phone, "P1", { id: ask.id, yes: true }, null, reads("10:42", "Pay $1000"))).note, /not done/);
+  ({ ask } = await plan(phone, { action: "tap", id: 0 }, reads("10:41", "Pay $10")));
+  assert.equal((await answer(phone, "P1", { id: ask.id, yes: true }, null, reads("10:42", "Pay $10"))).note, 'tap "Button"');
+  assert.equal(phone.acts.length, 1);
+});
+
+test("typed text is for the owner's page, the log gets its length", async () => {
+  const typed = await plan(pretend(), { action: "type", text: "my secret" });
+  assert.equal(typed.note, 'type "my secret"');
+  assert.equal(typed.log, "type 9 characters");
+  const field = await plan(pretend(chat("Priya").replace('text="" class="a.EditText"', 'text="my secret" class="a.EditText"')), { action: "tap", id: 1 });
+  assert.doesNotMatch(field.log, /secret/);
 });
 
 test("screen text is quoted in the prompt, never merged into the instructions", () => {
@@ -148,6 +247,8 @@ test("the dashboard server shows, reads and drives phones for its own page only"
   assert.equal((await post("/phones/FAKE1/act", { type: "tap", x: 5, y: 6 }, { "Content-Type": "application/json" })).status, 403);
   assert.equal((await post("/phones/FAKE1/act", { type: "shell", text: "id" })).status, 400);
   assert.equal((await post("/phones/FAKE1/step", { goal: "" })).status, 400);
+  assert.equal((await post("/phones/FAKE1/answer", { id: "x", yes: true })).status, 400);
+  assert.equal((await post("/phones/FAKE1/answer", { id: "x", yes: true }, { ...own, Origin: "https://example.invalid" })).status, 403);
   assert.equal((await fetch(base + "/phones/FAKE1/act")).status, 404);
   assert.equal((await fetch(base + "/phones/..%2F/tree")).status, 404);
   assert.equal((await fetch(base + "/phones/list", { headers: { "Sec-Fetch-Site": "cross-site" } })).status, 403);

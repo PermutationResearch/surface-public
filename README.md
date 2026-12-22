@@ -19,7 +19,7 @@ Surface runs mobile UI simulations in one local Rust process. Supply a JSON elem
 Three more programs are in this repository, each with its own README:
 
 - [`rn-host`](rn-host/README.md) runs a real React Native screen, with React itself, and turns it into an app that Surface can open. It has a simulated Bluetooth radio with fake devices, and a tool that grades Surface's drawing against the same screen on a real phone. It needs Node.js 22.15 or later.
-- [`social-vision`](social-vision/README.md) is a separate Mac dashboard that reads shared tabs, clips and screenshots, and drafts posts with a local model. It runs on its own port and posts nothing.
+- [`social-vision`](social-vision/README.md) is a separate Mac dashboard that reads shared tabs, clips and screenshots, and drafts posts with a local model. It runs on its own port. It never posts a draft; its agent for connected Android phones asks before a tap or Enter that sends, buys or deletes.
 - [`phone-agent`](phone-agent/README.md) gives goals to a vision model that works on real phones through Surface. It has a saved queue of tasks, an HTTP API for customers, and asks before it sends, buys or deletes. See [the local Android test loop](STANDALONE.md#local-android-test-loop) for boot, interaction and restart checks. [`scripts/cloud-phones`](scripts/cloud-phones/README.md) has an untried plan and scripts to run its phones in containers on a rented server.
 
 ## Start a server

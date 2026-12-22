@@ -65,6 +65,9 @@ export const isVague = ({ role, name }) => name === role || VAGUE.test(name.repl
 
 export const isSearch = (name) => /search|find|url|address bar|web address|recherche|chercher/i.test(name);
 
+// Text read off a picture without the phone's own clock, which changes by itself.
+export const steady = (texts) => texts.filter((text) => !/^\s*\d{1,2}:\d{2}(?:\s?[ap]\.?m\.?)?\s*$/i.test(text));
+
 // What a touch at a point would land on: the smallest layer there that takes
 // touches, else the smallest with a name.
 export function hitAt(layers, x, y) {

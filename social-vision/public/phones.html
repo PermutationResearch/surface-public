@@ -16,6 +16,7 @@
 <form class="send" id="typeForm"><input id="typed" maxlength="500" placeholder="Type into the focused field" aria-label="Text to type" required><button>Send</button></form>
 <textarea id="goal" rows="3" maxlength="400" placeholder="Goal for the agent, e.g. Open YouTube Studio and read me the latest comments" aria-label="Agent goal"></textarea>
 <div class="send"><button id="go">Run agent</button><span id="limit"></span></div>
+<div id="ask" role="alertdialog" aria-labelledby="askWhat" aria-describedby="askWhy" hidden><strong id="askWhat"></strong><span id="askWhy"></span><div class="send"><button id="yes">Yes, do it</button><button id="no">No, stop</button></div></div>
 <ol id="steps" aria-live="polite"></ol>
 </aside>
 </main>

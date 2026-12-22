@@ -1,7 +1,7 @@
 // One step of a task: look at the phone, ask the model, check its answer
 // against the rules, act. Nothing is kept here. All a step needs is in `task`,
 // `state` and `past`, so any step can be the first one after a restart.
-import { forPerson, hitAt, isSearch, isVague, isWeighty, readLines, textAt } from "./screen.mjs";
+import { forPerson, hitAt, isSearch, isVague, isWeighty, readLines, steady, textAt } from "./screen.mjs";
 
 const ACTIONS = [
   "tap", "long_press", "type", "retype", "enter", "scroll", "swipe", "back", "home", "open", "wait", "look_closer", "done", "ask_person",
@@ -253,7 +253,7 @@ const saying = (screen) => screen.replace(/ at -?\d+,-?\d+(?=( \w+)*$)/gm, "");
 export function renew(approved, { look, read, layers }) {
   const { act, app, screen } = approved;
   const same = (now, then = []) => JSON.stringify(now) === JSON.stringify(then);
-  if (look.app !== app || !same(read.map((r) => r.text), approved.read) || !same(layers.map((layer) => layer.label), approved.labels)) return null;
+  if (look.app !== app || !same(steady(read.map((r) => r.text)), steady(approved.read ?? [])) || !same(layers.map((layer) => layer.label), approved.labels)) return null;
   // A place on the picture is only the same place when nothing has moved.
   if (act.x !== undefined) return look.screen === screen ? act : null;
   if (saying(look.screen) !== saying(screen)) return null;

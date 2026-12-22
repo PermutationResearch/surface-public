@@ -1,6 +1,7 @@
 // Real Android phones over adb: list them, read the screen, act on it.
 // The same verbs the simulator offers, pointed at a device running real apps.
 import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
@@ -56,12 +57,15 @@ const decode = (text) =>
 // Android's accessibility dump, reduced to what an agent can read or touch.
 export function parseTree(xml) {
   const elements = [];
+  const whole = createHash("sha256");
   let width = 0;
   let height = 0;
   for (const [, attrs] of xml.matchAll(/<node\b([^>]*)>/g)) {
     const a = {};
     for (const [, key, value] of attrs.matchAll(/([\w:-]+)="([^"]*)"/g))
       a[key] = decode(value);
+    // Everything the screen says and where, to tell later if any of it changed.
+    whole.update(JSON.stringify([a.package, a.text, a["content-desc"], a.hint, a.checked, a.focused, a.enabled, a.bounds]));
     const m = /^\[(-?\d+),(-?\d+)\]\[(-?\d+),(-?\d+)\]$/.exec(a.bounds || "");
     if (!m) continue;
     const [x1, y1, x2, y2] = m.slice(1).map(Number);
@@ -79,11 +83,15 @@ export function parseTree(xml) {
       kind,
       clickable,
       editable,
+      focused: a.focused === "true",
+      // What a field is for, without what was typed into it.
+      purpose: [a.hint, a["content-desc"], a["resource-id"]?.split("/").pop()].filter(Boolean).join(" "),
+      box: [x1, y1, x2, y2],
       x: Math.round((x1 + x2) / 2),
       y: Math.round((y1 + y2) / 2),
     });
   }
-  return { width, height, elements };
+  return { width, height, elements, mark: whole.digest("hex") };
 }
 
 export function parseDevices(text) {
