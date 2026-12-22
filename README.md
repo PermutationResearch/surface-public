@@ -35,6 +35,14 @@ On macOS, `bash scripts/install-macos.sh` builds the CLI, installs it in `~/.loc
 
 Open [the simulators](http://127.0.0.1:8787/canvas). Copy the token from the checkout, paste it into **Local access token** and click **Connect**. On macOS `pbcopy < var/optchat/access-token` copies it, in PowerShell `Get-Content var\optchat\access-token | Set-Clipboard`, and on Linux `cat var/optchat/access-token` shows it. The token stays in the tab's session storage. Reload old tabs after an upgrade. **New simulator** opens one or many screens of an app, and can let an agent run the app's example on each. Select a screen to see its layers, leave comments for the next agent, and read under **Activity** what was done and what the agent remembers. **Control** lets you tap, scroll and type on it. Screens that agents open through the API appear by themselves.
 
+**New simulator** also opens an app file: an APK or IPA whose screens are web pages, as Capacitor makes them. Its web code runs offline in a private Chrome, which has to be installed (or named in `SURFACE_CHROME`), on macOS and Linux. The same works in a terminal, where `--script` and `--png` are optional:
+
+```bash
+surface run --spec app.ipa --script steps.json --png screen.png
+```
+
+Open only packages you trust. The app's native code does not run, so a camera, notifications and the like are missing; the session lists what the app asked for. `--spec` also takes a screen in JSON, JSX or SwiftUI.
+
 Set `SURFACE_ASSETS` to the one folder `Image` nodes may load PNG and JPEG files from. Without it, or for a file outside it, an image paints as a labeled box.
 
 ## Local iPhone VM on Apple silicon

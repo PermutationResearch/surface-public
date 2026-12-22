@@ -246,6 +246,7 @@
 <dialog id="make" aria-labelledby="make-title"><form method="dialog">
   <h2 id="make-title">New simulator</h2>
   <label>App<select id="make-app"></select></label>
+  <label>Or an app file (APK or IPA) whose screens are web pages<input id="make-file" type="file" accept=".apk,.ipa"></label>
   <label>Screen<select id="make-size">
     <option value="phone">Phone, 390 × 844</option>
     <option value="phone120">Phone at 120 Hz, 390 × 844</option>
@@ -376,6 +377,8 @@ const simulated = (s) => ({
   kind: "sim", id: s.id, number: s.number, name: s.app, model: SIZES[s.device.name] ?? s.device.name, width: s.device.width, height: s.device.height, density: 1,
   app: s.app, screen: s.nav.at(-1), agent: s.agent, actor: s.actor, doing: s.doing, failed: s.failed, busy: false, answering: true, power: "on", stopped: "",
   cursor: s.cursor, actions: s.actions, open_notes: s.open_notes, picture: s.revision + "/" + s.frame, chat: s.chat?.id,
+  // A packaged app is drawn by its own browser, and can change without being touched.
+  package: s.package,
 });
 const titleOf = (d) => (isSim(d) ? `${d.app} ${d.number}` : d.name);
 let layers = [], layer = null, layersAt = -1, layersFor = "", loading = false, layerProblem = "";
@@ -556,7 +559,7 @@ const onStage = (p) => {
   return x < stage.clientWidth && y < stage.clientHeight && x + w * view.z > 0 && y + high * view.z > 0;
 };
 const sharpness = () => [0.125, 0.25, 0.5, 1].find((s) => s >= view.z * devicePixelRatio * 0.9) ?? 1;
-const isStale = (p, sharp) => isSim(p.data) && isShown(p.data) && !painting.has(p) && (p.picture !== p.data.picture || p.sharp < sharp) && !(performance.now() < p.waitUntil) && onStage(p);
+const isStale = (p, sharp) => isSim(p.data) && isShown(p.data) && !painting.has(p) && (p.picture !== p.data.picture || p.sharp < sharp || (p.data.package && performance.now() - p.paintedAt > 1000)) && !(performance.now() < p.waitUntil) && onStage(p);
 function paintAll() {
   const sharp = sharpness();
   // The chosen one first, then whichever has waited longest.
@@ -569,7 +572,7 @@ async function paint(p, sharp) {
   const picture = p.data.picture;
   try {
     painter ??= WebAssembly.instantiateStreaming(fetch("/paint.wasm"), {}).then((made) => made.instance.exports).catch(() => null);
-    const full = (await drawList(p.data.id, await painter)) ?? (await fetchPicture(p.data.id));
+    const full = (!p.data.package && (await drawList(p.data.id, await painter))) || (await fetchPicture(p.data.id));
     p.canvas.width = Math.round(full.width * sharp);
     p.canvas.height = Math.round(full.height * sharp);
     const context = p.canvas.getContext("2d");
@@ -626,6 +629,16 @@ async function playExample(id) {
   }
   playing.delete(id);
   drawRight(true);
+}
+async function openPackage(file) {
+  toast(`Opening ${file.name}`);
+  try {
+    const reply = await ask("/builds", { method: "POST", headers: { "Content-Type": "application/octet-stream" }, body: file });
+    if (!reply.ok) throw new Error((await reply.json()).detail);
+  } catch (error) {
+    toast(error.message);
+  }
+  await refresh();
 }
 async function openSimulators(app, device, count, example) {
   let left = count;
@@ -837,11 +850,13 @@ const restart = (id) => api(`/devices/${id}/restart`, {}).then(refresh, (error) 
 
 // What a simulated screen does for the same touch or key.
 async function forSim(d, { type, x, y, name, dy, key, text, from, to }) {
+  if (d.package && type === "long_press") return { type, x, y };
   if (type === "tap" || type === "long_press") return { type: "tap", x, y, name };
   if (type === "swipe") return { type, from, to };
   if (type === "scroll") return { type: "swipe", from: [x, y], to: [x, y - dy] };
   if (type === "type") return { type, text, replace: false };
   if (type === "back") return { type };
+  if (d.package && type === "key") return { delete: { type: "backspace" }, enter: { type: "enter" } }[key] ?? null;
   if (type !== "key" || key !== "delete") return null;
   const field = flatten((await api(at(d) + "/tree"))).find((item) => item.focused && item.value);
   return field ? { type: "type", text: field.value.slice(0, -1), replace: true } : null;
@@ -1018,6 +1033,10 @@ function flatten(root) {
   return list;
 }
 
+// A web page's elements, which come as a plain list.
+const WEB_ROLES = { TextInput: "textbox", Button: "button", a: "button", img: "image", input: "textbox" };
+const webLayers = (got) => got.nodes.map(({ actionable, ...node }) => ({ ...node, parent: null, role: GLYPHS[node.role] ? node.role : WEB_ROLES[node.role] ?? "text", name: node.label.slice(0, 48) || node.testID || node.role, class: node.role, value: "", clickable: actionable, scrollable: false, enabled: true }));
+
 async function loadLayers() {
   const id = chosen, d = current();
   if (!d || loading || !isOn(d)) return;
@@ -1028,7 +1047,7 @@ async function loadLayers() {
     const got = await api(at(d) + "/tree");
     if (id === chosen) {
       const same = (item) => layer && item.role === layer.role && item.name === layer.name && item.testID === layer.testID;
-      layers = isSim(d) ? flatten(got) : got.layers;
+      layers = d.package ? webLayers(got) : isSim(d) ? flatten(got) : got.layers;
       layer = layers.filter(same).sort((a, b) => far(a) - far(b))[0] ?? null;
       layerProblem = "";
     }
@@ -1152,7 +1171,7 @@ function designPart(d) {
   const agent = h("div", { className: "part" }, h("h3", { textContent: "Agent" }),
     h("div", { className: "who" }, h("i", { className: "dot", style: d.agent ? { background: colorOf(d.agent) } : {} }), h("span", { className: d.agent ? "cut" : "soft", textContent: d.agent || "None yet" })), d.claimed_by && h("span", { className: "soft", textContent: `Claimed by ${d.claimed_by}` }));
   const facts = isSim(d)
-    ? [fact("App", d.app), fact("Showing", d.screen), fact("Device", d.model), fact("Screen", `${d.width} × ${d.height}`), fact("Mode", "Simulated")]
+    ? [fact("App", d.app), fact("Showing", d.screen), fact("Device", d.model), fact("Screen", `${d.width} × ${d.height}`), fact("Mode", d.package ? `${d.package.engine} from ${d.package.platform === "ios" ? "an IPA" : "an APK"}` : "Simulated"), d.package?.version && fact("Version", d.package.version)]
     : isIOS(d) ? [fact("App", d.app), fact("Device", d.model), fact("iOS", d.ios), fact("Screen", `${px(d.width)} × ${px(d.height)} pt`), fact("Pixels", `${d.width} × ${d.height} @${d.density}×`)]
     : [fact("App", d.app), fact("Device", d.model), fact("Android", d.android), fact("Screen", `${px(d.width)} × ${px(d.height)}`), fact("Mode", "Live phone")];
   const example = isSim(d) && apps.find((a) => a.name === d.app)?.example;
@@ -1542,6 +1561,9 @@ $("computer-make").onclick = () => {
 $("make").onclose = () => {
   if ($("make").returnValue !== "open") return;
   if (show === "phones") setShow("sims");
+  const [file] = $("make-file").files;
+  $("make-file").value = "";
+  if (file) return void openPackage(file);
   openSimulators($("make-app").value, $("make-size").value, $("make-count").valueAsNumber, !$("make-run").hidden && $("make-example").checked);
 };
 applyView();

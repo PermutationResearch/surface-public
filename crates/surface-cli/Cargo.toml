@@ -16,6 +16,7 @@ surface-android = { path = "../surface-android" }
 surface-core = { path = "../surface-core" }
 surface-optchat = { path = "../surface-optchat" }
 surface-runtime = { path = "../surface-runtime" }
+surface-webapp = { path = "../surface-webapp" }
 getrandom = "0.3"
 httparse = "1"
 tungstenite = "0.24"

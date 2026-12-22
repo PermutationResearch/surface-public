@@ -129,16 +129,19 @@ fn authorize(req: &Request, addr: SocketAddr, access: &Access) -> Result<usize> 
     };
     let media = media_type(req);
     let image = path.ends_with("/diff") && media == "image/png";
-    if req.method() == "POST" && !image && media != "application/json" {
+    let package = path == "/v1/builds" && media == "application/octet-stream";
+    if req.method() == "POST" && !image && !package && media != "application/json" {
         return Err(ApiError(
             415,
-            "expected application/json or PNG for diff".into(),
+            "expected application/json, PNG for diff or application/octet-stream for builds".into(),
         ));
     }
     if req.method() != "POST" && len > 0 {
         return Err(ApiError::bad("unexpected body"));
     }
-    let limit = if image || path.ends_with("/diff") || path.ends_with("/messages") {
+    let limit = if package {
+        surface_webapp::MAX_PACKAGE
+    } else if image || path.ends_with("/diff") || path.ends_with("/messages") {
         MAX_IMAGE
     } else {
         MAX_JSON
@@ -205,6 +208,13 @@ fn serve_request(
         if let Some(key) = &access.dashboard_key {
             return Ok(Some(server::dashboard(key)));
         }
+    }
+    if (req.method().as_str(), path) == ("POST", "/v1/builds") {
+        if media_type(&req) != "application/octet-stream" {
+            let reason = "send the APK or IPA as application/octet-stream";
+            return Err(ApiError(415, reason.into()));
+        }
+        return Ok(Some(server::ok(world.open_build(body)?)));
     }
     if path == "/v1/phones" {
         return phones::computer(phones, req.method().as_str(), &body).map(Some);

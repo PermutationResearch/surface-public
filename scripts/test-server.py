@@ -1,5 +1,6 @@
 """Run against a throwaway server, never the installed service."""
 import http.client
+import io
 import json
 import os
 from pathlib import Path
@@ -7,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import zipfile
 
 BINARY = Path(sys.argv.pop(1)).resolve()
 TOKEN = "isolated-test-control-credential"
@@ -125,6 +127,24 @@ class Server(unittest.TestCase):
         self.assertEqual(len(set(opened)), 32)
         for session in opened:
             self.request(session, method="DELETE")
+        self.assertEqual(self.request("sessions")["sessions"], [])
+
+    def test_packaged_apps(self):
+        """The app itself is tried in crates/surface-webapp, as that needs Chrome."""
+        kind = dict(AUTH, **{"Content-Type": "application/octet-stream"})
+        native = io.BytesIO()
+        with zipfile.ZipFile(native, "w") as package:
+            package.writestr("AndroidManifest.xml", "x")
+            package.writestr("classes.dex", "x")
+        self.request("builds", b"PK", {"Content-Type": kind["Content-Type"]}, status=401)
+        self.request("builds", b"PK", status=415)
+        self.request("builds", b"PK damaged", kind, status=400)
+        reply = self.request("builds", native.getvalue(), kind, status=422)
+        self.assertIn("not web pages", reply["detail"])
+        # Large packages are accepted there, and nowhere else.
+        large = b"PK" + bytes(2 << 20)
+        self.request("builds", large, kind, status=400)
+        self.request("sessions", large, kind, status=415)
         self.assertEqual(self.request("sessions")["sessions"], [])
 
     def test_restart_restores_history_and_session(self):

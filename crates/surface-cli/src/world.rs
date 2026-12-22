@@ -1,6 +1,9 @@
 //! The registry protects membership only. Each session owns its chat and has
 //! its own lock. A small cached summary keeps listing independent of log I/O.
-use crate::server::{ApiError, Result};
+use crate::{
+    builds::Builds,
+    server::{ApiError, Result},
+};
 use serde_json::{json, Value};
 use std::{
     collections::BTreeMap,
@@ -84,6 +87,7 @@ pub struct World {
     pub apps: BTreeMap<String, Arc<AppSpec>>,
     entries: Mutex<BTreeMap<String, Arc<Entry>>>,
     opened: AtomicU64,
+    pub builds: Builds,
     pub root: PathBuf,
 }
 impl World {
@@ -92,6 +96,7 @@ impl World {
             apps: BTreeMap::from([("condo".into(), Arc::new(condo_app()))]),
             entries: Mutex::default(),
             opened: AtomicU64::new(0),
+            builds: Builds::default(),
             root,
         }
     }
@@ -108,13 +113,23 @@ impl World {
         self.registry()
             .values()
             .map(|e| e.summary.lock().unwrap_or_else(|e| e.into_inner()).clone())
+            .chain(self.builds.summaries())
             .collect()
+    }
+    /// Open the app in an APK or IPA.
+    pub fn open_build(&self, package: Vec<u8>) -> Result<Value> {
+        let id = format!("s{}", random_id()?);
+        self.builds.open(id, self.next_number(), package)
+    }
+    fn next_number(&self) -> u64 {
+        self.opened.fetch_add(1, Ordering::Relaxed) + 1
     }
     pub fn close(&self, id: &str, state: &mut Instance) {
         state.closed = true;
         self.registry().remove(id);
     }
     pub fn tick(&self, now: Instant) {
+        self.builds.expire(now, IDLE);
         let entries: Vec<_> = self
             .registry()
             .iter()
@@ -256,7 +271,7 @@ impl World {
             chat,
             activity: Activity::default(),
             notes,
-            number: self.opened.fetch_add(1, Ordering::Relaxed) + 1,
+            number: self.next_number(),
             touched: Instant::now(),
             last_tick: Instant::now(),
             closed: false,

@@ -44,6 +44,8 @@ jobs:
           SURFACE_CHROME: ${{ runner.os == 'Linux' && 'google-chrome' || '' }}
         run: python scripts/check-standalone.py --at-least 160
       - run: cargo test --workspace --locked
+        env:
+          SURFACE_CHROME: ${{ runner.os == 'Linux' && 'google-chrome' || '' }}
       - run: cargo build --locked --release -p surface-cli
       - name: Run the program itself
         run: |

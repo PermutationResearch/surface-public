@@ -1,3 +1,4 @@
+mod builds;
 mod http;
 mod phone_command;
 mod phones;
@@ -13,9 +14,12 @@ use std::process::exit;
 use std::sync::Arc;
 use std::time::Instant;
 
-use serde_json::Value;
+use serde_json::{json, Value};
 use surface_android::{adb::Adb, sdk::Sdk, throwaway, Phones};
-use surface_runtime::{condo_app, condo_script, load_app_json, report_json, Session};
+use surface_runtime::{
+    condo_app, condo_script, load_app_json, report_json, spec::load_source, Session,
+};
+use surface_webapp::{Package, WebApp};
 
 use crate::world::World;
 
@@ -68,7 +72,7 @@ fn main() {
             eprintln!("usage: surface serve [--bind 127.0.0.1:8787] [--apps examples] [--adb path/to/adb|off] [--local-dashboard]");
             eprintln!("       surface phone list | start | run | stop | slim | unslim");
             eprintln!("       surface agent serve | customer | phone | key …");
-            eprintln!("       surface run [--script examples/condo/check-ticket.json]");
+            eprintln!("       surface run [--spec app.apk|app.ipa|app.json] [--script steps.json] [--device phone] [--png screen.png]");
             eprintln!("       surface render --spec app.json [--device phone] [--png screen.png]");
             eprintln!("       surface chat [--task \"check the lobby ticket\"]");
             eprintln!("       surface bench [--sessions 1..100000]");
@@ -170,25 +174,83 @@ fn adb_program(args: &[String]) -> String {
         .unwrap_or_else(|| "adb".into())
 }
 
+/// Opens an app or a screen, does what the script says and prints how it went.
+/// Without a script it prints what is on the screen.
 fn cmd_run(args: &[String]) {
-    let script = match flag(args, "--script") {
-        Some(path) => read_script(&path),
-        None if args.iter().any(|s| s == "--script") => fatal("--script requires a path"),
-        None => condo_script(),
+    let asked = |name: &str| {
+        let value = flag(args, name);
+        if value.is_none() && args.iter().any(|arg| arg == name) {
+            fatal(format!("{name} requires a value"))
+        }
+        value
     };
-    let device = flag(args, "--device").unwrap_or_else(|| "phone".into());
-    let mut session = Session::open(condo_app(), &device).unwrap_or_else(|err| {
-        eprintln!("{err}");
-        exit(1);
-    });
-    let report = session.run_script(&script);
-    println!(
-        "{}",
-        serde_json::to_string_pretty(&report_json(&report)).unwrap()
-    );
-    if !report.ok {
+    let (spec, png) = (asked("--spec"), asked("--png"));
+    let device = asked("--device").unwrap_or_else(|| "phone".into());
+    let script = asked("--script").map(|path| read_script(&path));
+    let (out, ok, picture) = match &spec {
+        Some(path) if is_package(path) => run_package(path, &device, script),
+        _ => {
+            let app = match &spec {
+                Some(path) => {
+                    let text = fs::read_to_string(path);
+                    let text = text.unwrap_or_else(|err| fatal(format!("{path}: {err}")));
+                    load_source(path, &text).unwrap_or_else(|err| fatal(format!("{path}: {err}")))
+                }
+                None => condo_app(),
+            };
+            let mut session = Session::open(app, &device).unwrap_or_else(fatal);
+            // The built-in app comes with a script of its own.
+            let script = script.or_else(|| spec.is_none().then(condo_script));
+            let (out, ok) = match script {
+                Some(script) => {
+                    let report = session.run_script(&script);
+                    (report_json(&report), report.ok)
+                }
+                None => {
+                    session.settle();
+                    (session.observation(), true)
+                }
+            };
+            let picture = png
+                .is_some()
+                .then(|| surface_core::encode_png(&session.screenshot()));
+            (out, ok, picture.unwrap_or_default())
+        }
+    };
+    if let Some(path) = png {
+        fs::write(&path, picture).unwrap_or_else(|err| fatal(format!("{path}: {err}")));
+    }
+    println!("{}", serde_json::to_string_pretty(&out).unwrap());
+    if !ok {
         exit(1);
     }
+}
+
+fn is_package(path: &str) -> bool {
+    let ending = Path::new(path).extension().unwrap_or_default();
+    ending.eq_ignore_ascii_case("apk") || ending.eq_ignore_ascii_case("ipa")
+}
+
+fn run_package(path: &str, device: &str, script: Option<Value>) -> (Value, bool, Vec<u8>) {
+    if !matches!(device, "phone" | "phone120" | "tablet" | "narrow") {
+        fatal(format!("unknown device {device}"))
+    }
+    let size = surface_runtime::spec::device(device);
+    let run = || {
+        let data = fs::read(path).map_err(|err| format!("{path}: {err}"))?;
+        let package = Package::detect(data).map_err(|err| err.to_string())?;
+        let package = package.ok_or("the screens of this app are not web pages")?;
+        let opened = WebApp::open(package, size.width as u32, size.height as u32);
+        let mut app = opened.map_err(|err| err.to_string())?;
+        let report = script.map_or(json!({"ok": true}), |script| app.act(&script));
+        let mut out = app.scene().map_err(|err| err.to_string())?;
+        let ok = report["ok"] == true;
+        out["package"] = app.info.clone();
+        out["report"] = report;
+        Ok::<_, String>((out, ok, app.screenshot().map_err(|err| err.to_string())?))
+    };
+    // The browser is closed by now, which `exit` would not do.
+    run().unwrap_or_else(fatal)
 }
 
 /// Lays out and paints one screen description, as `surface serve` would, and

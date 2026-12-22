@@ -29,7 +29,7 @@ impl ApiError {
         response
     }
 }
-fn ok(value: Value) -> Response {
+pub fn ok(value: Value) -> Response {
     (200, "application/json", value.to_string().into_bytes())
 }
 fn object(body: &[u8]) -> Result<Value> {
@@ -72,6 +72,14 @@ pub fn dispatch(
         ("POST", ["v1", kind @ ("sessions" | "chats")]) => {
             let value = object(body)?;
             Ok(ok(world.open(&value, *kind == "chats")?))
+        }
+        (_, ["v1", "sessions", key, rest @ ..]) if world.builds.has(key) => {
+            let value = if method == "POST" {
+                object(body)?
+            } else {
+                Value::Null
+            };
+            world.builds.route(key, method, rest, &value)
         }
         (_, ["v1", kind @ ("sessions" | "chats"), key, rest @ ..])
             if rest.len() <= 1 || rest.len() == 2 && rest[0] == "notes" =>
@@ -213,7 +221,8 @@ fn record(
     run: impl FnOnce(&mut Session) -> Value,
 ) -> Value {
     let out = run(&mut state.session);
-    let Some(doing) = doing(kind, input, &state.session) else {
+    let touched = state.session.touched.as_ref();
+    let Some(doing) = doing(kind, input, touched.map(|touch| touch.name.as_str())) else {
         return out;
     };
     let activity = &mut state.activity;
@@ -227,20 +236,23 @@ fn record(
     out
 }
 
-/// None for what only reads the screen.
-fn doing(kind: &str, input: &Value, session: &Session) -> Option<String> {
-    let on = |verb: &str| match session.touched.as_ref().map(|touch| touch.name.as_str()) {
+/// None for what only reads the screen. `touched` is the name of what was touched.
+pub fn doing(kind: &str, input: &Value, touched: Option<&str>) -> Option<String> {
+    let on = |verb: &str| match touched {
         None | Some("") => format!("{verb} the screen"),
         Some(name) => format!("{verb} {name}"),
     };
     Some(match kind {
         "tap" => on("Tapping"),
+        "long_press" => on("Holding"),
         "type" => on("Typing in"),
         "swipe" => "Swiping".into(),
         "scroll" if input["dy"].as_f64() < Some(0.0) => "Scrolling up".into(),
         "scroll" => "Scrolling down".into(),
         "back" => "Going back".into(),
-        "return" => "Pressing return".into(),
+        "return" | "enter" => "Pressing return".into(),
+        "backspace" => "Deleting a letter".into(),
+        "reload" => "Loading the app again".into(),
         "open" => format!("Opening {}", input["url"].as_str().unwrap_or("a link")),
         "assert" => "Checking the screen".into(),
         "wait" => "Waiting".into(),
