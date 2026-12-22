@@ -15,6 +15,67 @@ def styles(text):
     return props
 
 
+def starts_element(before, after):
+    """Whether a `<` in code opens an element. After a value it compares or names a type."""
+    before = before.rstrip()
+    return bool(re.match(r'[\w>]', after)) and (before.endswith('return') or not re.search(r'[\w$)\]}\'"`]$', before))
+
+
+def strip_comments(source, jsx):
+    """Remove comments. In JSX, quotes and slashes mean nothing in the text between two tags, so
+    this keeps track of where it is, as `strip_comments` in crates/surface-runtime/src/syntax.rs does."""
+    out, i = '', 0
+    # Each place is [kind, open braces or whether it is a closing tag, start in `out` between two tags].
+    places = [['code', 0, None]]
+    while i < len(source):
+        ch, here = source[i], places[-1]
+        if here[0] != 'text':
+            if source.startswith('//', i):
+                end = source.find('\n', i)
+                i = len(source) if end < 0 else end
+                continue
+            if source.startswith('/*', i):
+                end = source.find('*/', i+2)
+                if end < 0:
+                    raise ValueError('Unclosed comment')
+                out += ' '
+                i = end+2
+                continue
+            if ch in '"\'`':
+                # A quoted string in JavaScript ends with its line, so a lone quote hides no more than that.
+                stop = ch+'\n' if jsx and ch != '`' and here[0] == 'code' else ch
+                end = i+1
+                while end < len(source) and source[end] not in stop:
+                    end += 2 if source[end] == '\\' else 1
+                out += source[i:end+1]
+                i = end+1
+                continue
+        i += 1
+        if jsx:
+            if ch == '<' and (here[0] == 'text' or here[0] == 'code' and starts_element(out[-80:], source[i:i+1])):
+                places.append(['tag', source.startswith('/', i), None])
+            elif ch == '>' and here[0] == 'tag':
+                places.pop()
+                if here[1]:
+                    places.pop()
+                elif not out[-80:].rstrip().endswith('/'):
+                    places.append(['text', None, None])
+            elif ch == '{':
+                if here[0] == 'code':
+                    here[1] += 1
+                else:
+                    places.append(['code', 1, len(out) if here[0] == 'text' else None])
+            elif ch == '}' and here[0] == 'code':
+                here[1] = max(0, here[1]-1)
+                if not here[1] and len(places) > 1:
+                    places.pop()
+                    if here[2] is not None and not out[here[2]+1:].strip():
+                        out = out[:here[2]]  # `{/* a comment */}` puts nothing on the screen.
+                        continue
+        out += ch
+    return out
+
+
 class JSX(HTMLParser):
     def __init__(self, source):
         super().__init__()
@@ -99,9 +160,9 @@ def read_spec(path):
     if path.suffix == '.json':
         return json.loads(text)
     if path.suffix in ('.jsx', '.tsx'):
-        body = JSX(text).root
+        body = JSX(strip_comments(text, True)).root
     elif path.suffix == '.swift':
-        body = swiftui(text)
+        body = swiftui(strip_comments(text, False))
     elif path.suffix == '.kt':
         body = {'type':'Compose'}
     else:
