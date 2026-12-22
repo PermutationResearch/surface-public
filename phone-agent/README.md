@@ -137,11 +137,11 @@ Limits:
 
 These hold whatever the model answers:
 
-- **It asks before a step that counts.** A button such as Send, Post, Follow, Buy, Delete or Accept, and Enter outside a search field, waits for the owner, as does any tap or swipe the model calls weighty. The task shows the exact step, what was typed and a picture. The yes is for that one step on that screen: it is used up before the phone is touched, and dropped if the screen has changed.
+- **It asks before a step that counts.** A button such as Send, Post, Follow, Buy, Delete or Accept, and Enter outside a search field, waits for the owner, as does any tap or swipe the model calls weighty. So does a long name that starts with such a word, such as "Send message to Priya and Ana". Text to type cannot hold a new line, which would press Enter. The task shows the exact step, what was typed and a picture. The yes is for that one step on that screen: it is used up before the phone is touched, and dropped if anything the screen says has changed, even a counter or a clock in the app. The model then asks again. A picture alone is not compared: on an app that lists no lines, turn on a text reader (OCR), or a change there goes unseen.
 - **A program cannot agree for the owner.** That takes the `approve` key. Keep it out of the program that gives tasks.
 - **It stops for a person** at a password field, a check for robots, a code, or a notice that the account is locked. It never signs in or gets past a check. Do that part on the phone, then `resume`.
 
-The rules know English and French button names. A button with no name, or in another language, is left to the model's own judgement, which can be wrong.
+The rules know English and French button names. A button with no name, or in another language, or a long one that names its action later on, is left to the model's own judgement, which can be wrong.
 
 ## Tasks
 

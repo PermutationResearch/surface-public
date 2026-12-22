@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { forPerson, hitAt, isWeighty, readLines } from "../src/screen.mjs";
+import { forPerson, hitAt, isVague, isWeighty, readLines } from "../src/screen.mjs";
 
 test("a look is read line by line, quotes and all", () => {
   const lines = readLines({ screen: "1 button \"Priya's \"best\" day\" at 540,300\n2 textbox \"code\" at 450,2300 focused\nnot a line" });
@@ -11,8 +11,14 @@ test("a look is read line by line, quotes and all", () => {
 });
 
 test("buttons that cannot be taken back are weighty, rows that mention them are not", () => {
-  for (const name of ["Send", "SEND MESSAGE", "Post", "Buy now", "Place order", "Delete", "Supprimer", "Réserver", "I agree", "Follow", "Like"]) assert.ok(isWeighty(name), name);
-  for (const name of ["Settings", "Next", "Sender", "Postbox", "", "Priya: please send me the papers before Monday"]) assert.ok(!isWeighty(name), name);
+  for (const name of ["Send", "SEND MESSAGE", "Post", "Buy now", "Place order", "Delete", "Supprimer", "Réserver", "I agree", "Follow", "Like",
+    "Send message to Priya and Ana", "Pay $12 to Mallory with saved card", "Like button. Double tap and hold to react.", "Check out", "Sign up", "Sign up with your email address today", "Répondre", "Se désabonner", "J'aime", "Re\u0301pondre"]) assert.ok(isWeighty(name), name);
+  for (const name of ["Settings", "Next", "Sender", "Postbox", "", "Sign in", "Check for updates", "Priya, 3 new messages, you can reply", "Priya: please send me the papers before Monday"]) assert.ok(!isWeighty(name), name);
+});
+
+test("a button that does not say what it does is vague, a key with a number is not", () => {
+  for (const name of ["OK", "Yes!", "Next >", "D'accord", "button", "→"]) assert.ok(isVague({ role: "button", name }), name);
+  for (const name of ["5", "Network", "Next song", "设置"]) assert.ok(!isVague({ role: "button", name }), name);
 });
 
 test("passwords and checks for robots are for a person, talk about them is not", () => {

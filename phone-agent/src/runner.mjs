@@ -46,16 +46,20 @@ export function makeRunner({
       const spent = () => performance.now() - from;
       const approved = store.approved(id);
       let event = null;
+      let state = JSON.parse(task.state);
       try {
         const agent = agentOf(id);
         await surface.claim(task.serial, agent, claimSeconds, signal);
         const out = await takeStep({
-          task, past: store.past(id), state: JSON.parse(task.state), approved, surface, ocr, eyes, fast,
+          task, past: store.past(id), state, approved, surface, ocr, eyes, fast,
           model: model(task.customer), serial: task.serial, agent, signal,
-          begin(text) {
+          begin(text, reached) {
             // The last look at what the owner wants before the phone is touched.
             if (closing || store.get(id).status !== "running") return false;
             if (approved && !store.useUp(approved.id)) return false;
+            // Saved first, so that a crash cannot make a planned move twice.
+            state = reached;
+            store.spend(id, { state, usage: { input: 0, output: 0 }, ms: 0, steps: 0 });
             event = store.say(id, "step", text);
             return true;
           },
@@ -72,7 +76,7 @@ export function makeRunner({
       } catch (error) {
         if (signal.aborted) continue;
         failures += 1;
-        store.spend(id, { state: JSON.parse(task.state), usage: { input: 0, output: 0 }, ms: spent(), steps: 0 });
+        store.spend(id, { state, usage: { input: 0, output: 0 }, ms: spent(), steps: 0 });
         const shown = error.shown ?? "The program failed at this step.";
         if (event !== null) store.outcome(event, "unknown, the phone did not answer");
         else store.say(id, "problem", shown);

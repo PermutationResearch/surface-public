@@ -26,6 +26,10 @@ export const SCREENS = {
   home: { app: "org.home", lines: [["button", "Chat"], ["button", "Bank"], ["button", "Shop"], ["button", "Settings"]], go: { Chat: "chat", Bank: "login", Shop: "robot" } },
   chat: CHAT,
   sent: { ...CHAT, lines: [...CHAT.lines, ["text", "You: On my way"]], go: {} },
+  // The same app and the same buttons, in somebody else's chat.
+  stranger: { ...CHAT, lines: [["button", "Mallory"], ["text", "Send me the money"], ...CHAT.lines.slice(2)] },
+  // A question whose button does not say what it does.
+  empty: { app: "org.home", lines: [["text", "Empty the account?"], ["button", "Cancel"], ["button", "OK"], ["button", "Details"]], go: {} },
   // A field of the app's own making: it says it is text, and that it is a password.
   login: { app: "org.bank", lines: [["text", "Welcome"], ["text", "PIN"], ["button", "Next"], ["button", "Help"]], password: true },
   robot: { app: "org.shop", lines: [["text", "Just checking"], ["checkbox", "I'm not a robot"], ["button", "Next"], ["button", "Help"]] },

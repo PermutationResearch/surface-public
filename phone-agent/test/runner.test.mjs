@@ -97,6 +97,98 @@ test("what was agreed is not done on another screen", async (t) => {
   assert.equal(phones.phones.get("P1").acts.length, 1);
 });
 
+test("a yes does not carry over to other content behind the same button", async (t) => {
+  // Neither for a line, nor for Enter in a field of the same name.
+  for (const move of [tap(4), plan("enter")]) {
+    const model = scriptedModel(tap(1), move, plan("done"));
+    const { phones, store, ana, runner, add, reach, steps } = await setUp(t, { model });
+    const id = add("Tell Priya");
+    runner.start();
+    await reach(id, "waiting");
+    phones.phones.get("P1").screen = "stranger";
+    store.answer(ana.id, id, store.proposal(id).id, true, null);
+    await reach(id, "done");
+    assert.match(steps(id).at(-1), /not done, the screen had changed/);
+    assert.equal(phones.phones.get("P1").acts.length, 1, "nothing was sent to somebody else");
+    await runner.close();
+  }
+});
+
+const reply = { action: "type", target: "Message", text: "On my way", weighty: false };
+
+test("a planned move whose answer was lost is not made again unasked", async (t) => {
+  const model = scriptedModel(tap(1, { then: [reply, { ...reply, action: "scroll", target: "", text: "down" }] }), plan("done"));
+  const one = await setUp(t, { model });
+  const act = one.phones.surface.act;
+  one.phones.surface.act = async (serial, agent, acts, ...rest) => {
+    const answer = await act(serial, agent, acts, ...rest);
+    if (acts[0].type === "type") throw new Failure("the answer was lost");
+    return answer;
+  };
+  const id = one.add("Tell Priya");
+  one.runner.start();
+  await one.reach(id, "done");
+  assert.deepEqual(one.phones.phones.get("P1").acts.map((made) => made.type), ["tap", "type"]);
+  assert.match(model.asked[1].prompt, /type "On my way" \(planned\): unknown, the phone did not answer/);
+});
+
+test("a planned move cut off by a crash is not made again after a restart", async (t) => {
+  const model = scriptedModel(tap(1, { then: [reply] }));
+  const first = await setUp(t, { model });
+  let release;
+  first.phones.onAct = (act) => act.type === "type" && new Promise((go) => (release = go));
+  const id = first.add("Tell Priya");
+  first.runner.start();
+  await until(() => release, "the typing");
+  // As after a power cut: another program opens the same folder.
+  const store = openStore(first.folder);
+  const next = scriptedModel(plan("done"));
+  const runner = makeRunner({ ...first.options, store, modelFor: () => next });
+  runner.start();
+  try {
+    await first.reach(id, "done");
+    assert.equal(first.phones.phones.get("P1").acts.filter((act) => act.type === "type").length, 1);
+    assert.match(next.asked[0].prompt, /type "On my way" \(planned\): the program stopped here/);
+  } finally {
+    first.phones.onAct = null;
+    release();
+    await runner.close();
+    store.close();
+  }
+});
+
+test("text typed before the model failed is still shown when the owner is asked", async (t) => {
+  const model = scriptedModel(tap(1), plan("type", { text: "On my way" }), tap(4));
+  const ask = model.ask;
+  let turn = 0;
+  model.ask = async (request) => {
+    turn += 1;
+    const out = await ask(request);
+    if (turn !== 2) return out;
+    request.early(out.value);
+    await until(() => phones.phones.get("P1").acts.length === 2, "the typing");
+    throw new Failure("the model went away");
+  };
+  const { phones, store, runner, add, reach } = await setUp(t, { model });
+  const id = add("Tell Priya");
+  runner.start();
+  await reach(id, "waiting");
+  assert.deepEqual(store.proposal(id).proposal.typed, ["On my way"]);
+});
+
+test("typing cannot press Enter", async (t) => {
+  for (const action of ["type", "retype"])
+    for (const text of ["On my way\n", "a\rb", "a\tb", "a\u2028b"]) {
+      const { phones, runner, add, reach, steps } = await setUp(t, { model: scriptedModel(tap(1), plan(action, { text }), plan("done")) });
+      const id = add("Tell Priya");
+      runner.start();
+      await reach(id, "done");
+      assert.match(steps(id)[1], /refused, text cannot hold Enter/);
+      assert.equal(phones.phones.get("P1").acts.length, 1);
+      await runner.close();
+    }
+});
+
 test("Enter in a message and a step the model calls weighty also wait", async (t) => {
   for (const second of [plan("enter"), tap(5, { weighty: true }), plan("tap", { x: 500, y: 350 })]) {
     const { phones, runner, add, reach } = await setUp(t, { model: scriptedModel(tap(1), second) });
