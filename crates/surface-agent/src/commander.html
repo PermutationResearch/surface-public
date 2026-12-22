@@ -149,19 +149,19 @@ function picture(phone, path) {
 // with a few of the screens, and its phones are sent on together.
 const SHOWN = 6;
 function failures(now) {
-  const tasks = now.tasks.filter(({ status }) => status === "failed" || status === "needs_person");
+  const tasks = now.tasks.filter(({ status, reason }) => status === "failed" || status === "needs_person" || (status === "paused" && reason));
   const seen = now.order + tasks.map((task) => task.task + task.status + task.updated).join();
   if (seen === failed) return;
   failed = seen;
   const wanted = new Set(now.tasks.flatMap((task) => [task.approval?.picture, task.ending]));
   for (const [path, url] of pictures) if (!wanted.has(path)) { URL.revokeObjectURL(url); pictures.delete(path); }
   const same = Map.groupBy(tasks, ({ status, reason }) => JSON.stringify([status, reason]));
-  const groups = [...same.values()].sort((a, b) => b.length - a.length);
+  const groups = [...same.values()].sort((a, b) => (a[0].status === "paused") - (b[0].status === "paused") || b.length - a.length);
   $("failures").replaceChildren(...groups.map((group) => {
     const { status, reason } = group[0], count = group.length;
     const some = group.filter((task) => task.ending).slice(0, SHOWN);
     const again = attempt(async () => {
-      if (status === "needs_person") {
+      if (status !== "failed") {
         const out = await Promise.allSettled(group.map((task) => call("POST", `/v1/tasks/${task.task}/resume`, "{}")));
         show(await call("GET", "/v1/orders/" + now.order));
         const lost = out.find(({ status }) => status === "rejected");
@@ -173,7 +173,7 @@ function failures(now) {
       show(await call("POST", "/v1/orders", JSON.stringify({ goal: now.goal, phones: to })));
     });
     return make("div", { className: "question" },
-      make("b", {}, `${count === 1 ? group[0].phone : count + " phones"} ${status === "failed" ? "failed" : count === 1 ? "needs a person" : "need a person"}: ${reason ?? "no reason given"}`),
+      make("b", {}, `${count === 1 ? group[0].phone : count + " phones"} ${status === "failed" ? "failed" : status === "paused" ? "stopped" : count === 1 ? "needs a person" : "need a person"}: ${reason ?? "no reason given"}`),
       make("div", { className: "pictures" }, ...some.map((task) => make("figure", { style: "margin:8px 0" }, picture(task.phone, task.ending), make("figcaption", { className: "soft" }, task.phone)))),
       make("div", { className: "row" }, make("button", { onclick: again }, `${status === "failed" ? "Try again" : "Continue"} on ${count === 1 ? "this phone" : `these ${count}`}`)));
   }));

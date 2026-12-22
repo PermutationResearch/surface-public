@@ -399,3 +399,59 @@ fn only_so_many_requests_go_to_surface_at_once_and_one_that_is_stopped_gives_up_
         "no place was lost to the one that was stopped"
     );
 }
+
+/// Six phones, of which so many show a check for robots.
+fn with_checks(checks: usize, free: &Arc<AtomicUsize>) -> (Setup, Value) {
+    let free = Arc::clone(free);
+    let model = PerPhone(move |_: &mut Question| {
+        Ok(match free.load(Ordering::SeqCst) {
+            0 => plan("wait", json!({})),
+            _ => plan("done", json!({"text": "Fine"})),
+        })
+    });
+    let set = set_up(6, model, None, |options| Options {
+        parallel: 4,
+        ..options
+    });
+    for id in &set.serials[..checks] {
+        set.server.phones.show(id, "robot");
+    }
+    let (_, made) = set.tasks.post("/v1/orders", json!({"goal": "Look around"}));
+    (set, made["order"].clone())
+}
+
+#[test]
+fn the_same_warning_on_three_phones_pauses_the_rest_until_a_person_resumes() {
+    let free = Arc::new(AtomicUsize::new(0));
+    let (set, order) = with_checks(3, &free);
+    let body = set.settled(&order, |counts| {
+        counts["needs_person"] == 3 && counts["paused"] == 3
+    });
+    for task in body["tasks"].as_array().unwrap() {
+        if task["status"] == "paused" {
+            let reason = task["reason"].as_str().unwrap();
+            assert!(reason.contains("3 phones"), "{reason}");
+        }
+    }
+    until("the paused phones to be free", || {
+        let mut rest = set.serials[3..].iter();
+        rest.all(|id| set.server.phones.claim_of(id).is_none())
+            .then_some(())
+    });
+    for id in &set.serials {
+        set.server.phones.show(id, "home");
+    }
+    free.store(1, Ordering::SeqCst);
+    let path = format!("/v1/orders/{}/resume", order.as_str().unwrap());
+    set.tasks.post(&path, json!({}));
+    set.settled(&order, |counts| counts["done"] == 6);
+}
+
+#[test]
+fn a_warning_on_two_phones_leaves_the_others_at_work() {
+    let free = Arc::new(AtomicUsize::new(1));
+    let (set, order) = with_checks(2, &free);
+    set.settled(&order, |counts| {
+        counts["needs_person"] == 2 && counts["done"] == 4
+    });
+}

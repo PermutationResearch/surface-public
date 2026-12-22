@@ -1,6 +1,7 @@
 //! `surface agent …`: the service, and the few things its operator sets up.
 use crate::{
     model::{Model, Settings},
+    monitor::Monitor,
     runner::{models, Options, Runner},
     server::Server,
     sight::{make_eyes, make_reader},
@@ -212,6 +213,7 @@ fn serve(folder: &Path, tokens: &Path) -> Result<String, String> {
         fast,
         reader,
         eyes,
+        monitor: var("SURFACE_HEALTH_DB").map(Monitor::new),
         parallel: parallel as usize,
         hold: Duration::from_secs(hold * 60),
         ..Options::new(Arc::clone(&store), Arc::clone(&surface), models)

@@ -232,6 +232,12 @@ surface agent account list ana
 
 Send `{"goal":"Read the local fixture title","account":"qa-1"}` to `POST /v1/tasks`. Surface resolves the alias to its phone when it queues the task and checks the pairing again when the task starts. If you also supply `phone`, it must match. The customer’s `GET /v1/phones` and task responses include `account` when assigned.
 
+### Stop when an account is in trouble
+
+Set `SURFACE_HEALTH_DB` to the database of an account monitor, such as `rn-host/var/ban_signals.db`, and give the accounts there the same names as the aliases here. The database is only read. Before every step, a task on a phone with an account looks there. If the account is flagged with a warning of medium or high severity, the task stops, keeps a picture and waits for a person. After `resume` it goes on, and only a newer warning stops it again. If the monitor cannot be read, the task stops too, as nobody knows then whether the account is fine.
+
+When three phones of one order stop for the monitor or for a check inside the app, the rest of the order is paused before it runs into the same thing. **Continue** on the page, or `resume` for the order, sends them on.
+
 - An alias is unique within a customer. Use 1–64 case-sensitive ASCII letters, digits, dots, underscores or dashes, starting with a letter or digit. Only use opaque local names. Keep credentials and personal information out of aliases.
 - Omitting `account` limits the scheduler to unbound phones. A general job waits if none are available. Specifying a bound phone without its matching alias returns 409. A phone or alias outside the customer’s inventory returns 404.
 - Existing stores upgrade on first open. Existing phones and jobs begin unbound. Stop the previous server before upgrading so all schedulers enforce these rules. Restarting keeps the mappings and the task’s original phone.
@@ -246,6 +252,7 @@ The alias controls scheduling only. The service cannot verify who is signed into
 | `PHONE_AGENT_DIR` | `var/phone-agent`, for the database |
 | `PHONE_AGENT_PORT` | 8792 |
 | `PHONE_AGENT_PARALLEL` | 4 tasks at once |
+| `SURFACE_HEALTH_DB` | none; the database of an account monitor, see below |
 | `PHONE_AGENT_LANGUAGE` | `en-US`, for speech |
 | `PHONE_AGENT_MODEL`, `PHONE_AGENT_EYES`, `PHONE_AGENT_OCR` | Claude; none; none. See above. |
 | `SURFACE_URL` | `http://127.0.0.1:8787` |

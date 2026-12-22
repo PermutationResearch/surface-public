@@ -3,6 +3,7 @@
 //! through Surface's own HTTP service.
 pub mod command;
 pub mod model;
+pub mod monitor;
 pub mod resolve;
 pub mod runner;
 pub mod screen;

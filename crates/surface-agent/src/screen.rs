@@ -106,6 +106,9 @@ pub fn cut(text: &str, most: usize) -> &str {
         .map_or(text, |(at, _)| &text[..at])
 }
 
+/// How the reason starts when it is the app that wants to know who is there.
+pub const CHECKED: &str = "The app checks who is there";
+
 /// Why this screen is for a person. A task never gets past a check that is there
 /// to keep programs out, and never signs in.
 pub fn for_person<'a>(
@@ -117,10 +120,7 @@ pub fn for_person<'a>(
     }
     let mut labels = labels.into_iter().map(str::trim);
     let check = labels.find(|label| CHECKS.iter().any(|is| is.is_match(label)))?;
-    Some(format!(
-        "The app checks who is there: {}.",
-        quoted(cut(check, 80))
-    ))
+    Some(format!("{CHECKED}: {}.", quoted(cut(check, 80))))
 }
 
 const WEIGHTY: &str = " \

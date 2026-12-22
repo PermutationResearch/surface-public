@@ -1048,6 +1048,46 @@ impl Store {
         Ok(())
     }
 
+    /// When this task last stopped for exactly this reason.
+    pub fn last_stop(&self, id: &str, reason: &str) -> Result<Option<i64>> {
+        let sql = "SELECT MAX(at) FROM events WHERE task = ? AND kind = 'status' AND text = 'needs_person: ' || ?";
+        self.with(|db| db.one(sql, params![id, reason], |row| row.get(0)))
+            .map(Option::flatten)
+    }
+
+    /// Pause what is left of the order this task is part of, once so many of its
+    /// phones wait for a person with a reason that starts in one of these ways.
+    /// Gives back the tasks that were paused.
+    pub fn pause_rest(&self, id: &str, warnings: &[&str], enough: usize) -> Result<Vec<Task>> {
+        self.together(|db| {
+            let sql =
+                "SELECT * FROM tasks WHERE part_of = (SELECT part_of FROM tasks WHERE id = ?)";
+            let all = db.all(sql, params![id], task)?;
+            let warned = all.iter().filter(|task| {
+                let reason = task.reason.as_deref().unwrap_or_default();
+                task.status == "needs_person" && warnings.iter().any(|way| reason.starts_with(way))
+            });
+            let count = warned.count();
+            let mut paused = Vec::new();
+            if count < enough {
+                return Ok(paused);
+            }
+            let reason = format!(
+                "Paused, as {count} phones of this order got a warning. Look at those first."
+            );
+            for task in all {
+                let end = End {
+                    reason: Some(&reason),
+                    ..End::default()
+                };
+                if db.go(&task.id, &["queued", "running"], "paused", end)? {
+                    paused.push(task);
+                }
+            }
+            Ok(paused)
+        })
+    }
+
     /// The tasks a stopped program left behind go on from their last step.
     pub fn recover(&self) -> Result<()> {
         self.together(|db| {

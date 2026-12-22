@@ -3,6 +3,8 @@
 use crate::{
     lock,
     model::{Broken, Model, Settings},
+    monitor::{self, Monitor},
+    screen,
     sight::{Eyes, Reader},
     step::{step, ways_of, Context, Out, State, Status, Usage},
     stop::Stop,
@@ -30,6 +32,8 @@ pub struct Options {
     pub fast: Option<Arc<dyn Model>>,
     pub reader: Option<Reader>,
     pub eyes: Option<Eyes>,
+    /// Who says whether the account of a phone is in trouble.
+    pub monitor: Option<Monitor>,
     /// How many phones work at the same time.
     pub parallel: usize,
     /// How long a phone is kept for a person who has to do something on it.
@@ -49,6 +53,7 @@ impl Options {
             fast: None,
             reader: None,
             eyes: None,
+            monitor: None,
             parallel: 4,
             hold: Duration::from_secs(15 * 60),
             tick: Duration::from_secs(1),
@@ -103,6 +108,8 @@ fn agent_of(task: &str) -> String {
 const FAILED: &str = "The program failed at this step.";
 /// Surface keeps four pictures of each phone, and there are up to 100 phones.
 const ENDINGS: usize = 400;
+/// One warning can be about one phone. This many are about what the order does.
+const WARNINGS: usize = 3;
 const RUNNING: &[&str] = &["running"];
 
 impl Runner {
@@ -475,10 +482,46 @@ impl Inner {
             }
         }
         let moved = self.with.store.go(&task.id, RUNNING, to, end)?;
+        if moved && to == "needs_person" {
+            self.heed(&task.id)?;
+        }
         if let (Some(serial), true) = (&task.serial, !moved || !keep) {
             self.free(&task.id, serial);
         }
         Ok(())
+    }
+
+    /// Stop the other phones of an order before all of them run into the same
+    /// warning. Those at work let go of their phone themselves.
+    fn heed(&self, id: &str) -> Result<(), Fail> {
+        let warnings = [screen::CHECKED, monitor::FLAGGED];
+        let paused = self.with.store.pause_rest(id, &warnings, WARNINGS)?;
+        let now = lock(&self.now);
+        for task in &paused {
+            if let Some(stop) = now.working.get(&task.id) {
+                stop.stop();
+            }
+        }
+        Ok(())
+    }
+
+    /// Why the account of this task is for a person now. Whoever resumes the task
+    /// has looked at what was known when it stopped, so only something newer stops
+    /// it again.
+    fn account_trouble(&self, task: &Task) -> Result<Option<&'static str>, Fail> {
+        let (Some(monitor), Some(account)) = (&self.with.monitor, &task.account) else {
+            return Ok(None);
+        };
+        let (why, at) = match monitor.warning(account) {
+            Ok(None) => return Ok(None),
+            Ok(Some(at)) => (monitor::FLAGGED, at),
+            Err(error) => {
+                self.log(&format!("account monitor: {error}"));
+                (monitor::UNREADABLE, 0)
+            }
+        };
+        let seen = self.with.store.last_stop(&task.id, why)?;
+        Ok(seen.is_none_or(|seen| at > seen).then_some(why))
     }
 
     fn work(&self, id: &str, stop: &Stop) -> Result<(), Fail> {
@@ -559,6 +602,10 @@ impl Inner {
         if surface.claim(serial, &agent, self.claim_seconds(), stop)? {
             let why = "The phone is locked. Unlock it, then resume the task.";
             self.settle(task, Status::NeedsPerson, why, true)?;
+            return Ok(true);
+        }
+        if let Some(why) = self.account_trouble(task)? {
+            self.settle(task, Status::NeedsPerson, why, false)?;
             return Ok(true);
         }
         let device = lock(&self.devices).get(serial).cloned();
