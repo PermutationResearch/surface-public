@@ -6,7 +6,7 @@
 //! app says it talks to stay on, and one that somebody opens comes back.
 
 use std::collections::BTreeSet;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
@@ -15,6 +15,8 @@ use crate::{lock, Phone, QUICK};
 const RECORD: &str = "surface_slim";
 /// Android takes a while over two dozen apps on a busy computer.
 const LIMIT: Duration = Duration::from_secs(90);
+/// How often the phone is asked whether another program changed slim mode.
+const ASK_AGAIN: Duration = Duration::from_secs(30);
 
 struct Group {
     id: &'static str,
@@ -101,6 +103,8 @@ pub(crate) struct Slim {
     back: Vec<String>,
     /// The phone's own clock, up to which its log was read for apps to wake.
     read_to: String,
+    /// When the phone was asked, as another program can change it.
+    asked: Option<Instant>,
 }
 
 impl Slim {
@@ -170,6 +174,7 @@ impl Phone {
                 .collect(),
             off,
             read_to,
+            asked: Some(Instant::now()),
         })
     }
 
@@ -183,13 +188,35 @@ impl Phone {
         Ok(out)
     }
 
-    fn write_record(&self, off: &[String]) -> Result<(), String> {
-        let line = if off.is_empty() {
-            format!("settings delete global {RECORD}")
-        } else {
-            format!("settings put global {RECORD} {}", off.join(","))
-        };
-        self.shell(&line).map(|_| ())
+    /// Add names to the record on the phone and take others out, in one go: another
+    /// program that uses slim mode may have changed it since it was read.
+    fn edit_record(&self, add: &[String], remove: &[String]) -> Result<(), String> {
+        if add.is_empty() && remove.is_empty() {
+            return Ok(());
+        }
+        let (add, remove) = (add.join(" "), remove.join(" "));
+        self.shell(&format!(
+            "r=$(settings get global {RECORD}); [ \"$r\" = null ] && r=; n=; \
+             for p in $(echo \"$r\" | tr , ' ') {add}; do \
+             case \" {remove} \" in *\" $p \"*) continue;; esac; \
+             case \",$n,\" in *\",$p,\"*) ;; *) n=\"${{n:+$n,}}$p\";; esac; done; \
+             if [ -n \"$n\" ]; then settings put global {RECORD} \"$n\"; \
+             else settings delete global {RECORD}; fi"
+        ))
+        .map(|_| ())
+    }
+
+    /// Switch these on again and forget those that are. Returns what slim mode is
+    /// now: what Android kept off is still in it.
+    fn switch_on(&self, packages: &[String]) -> Result<Slim, String> {
+        self.switch("enable", packages)?;
+        let mut slim = self.ask_slim()?;
+        let on = |package: &String| packages.contains(package) && slim.back.contains(package);
+        let on: Vec<String> = slim.off.iter().filter(|p| on(p)).cloned().collect();
+        self.edit_record(&[], &on)?;
+        slim.off.retain(|package| !on.contains(package));
+        slim.back.retain(|package| !on.contains(package));
+        Ok(slim)
     }
 
     /// `keep` holds the ids of groups, or packages, that stay on. With `restart`
@@ -242,25 +269,19 @@ impl Phone {
                         .filter(group)
                         .any(|group| keep.iter().any(|name| name == group.id))
             };
-            let (wake, mut record): (Vec<String>, Vec<String>) =
-                before.off.iter().cloned().partition(kept);
-            self.switch("enable", &wake)?;
-            record.extend(
-                off.iter()
-                    .filter(|package| !before.off.contains(package))
-                    .cloned(),
-            );
-            if record.is_empty() {
+            let wake: Vec<String> = before.off.into_iter().filter(kept).collect();
+            let left = self.switch_on(&wake)?;
+            if off.is_empty() && left.off.is_empty() {
                 return Err("there is nothing to switch off on this phone".into());
             }
-            self.write_record(&record)?;
+            self.edit_record(&off, &[])?;
             self.switch("disable-user", &off)?;
             let mut after = self.ask_slim()?;
             // Whatever Android would not switch off is not ours to switch on.
-            let refused = |package: &String| after.back.contains(package) && off.contains(package);
-            if after.off.iter().any(refused) {
-                record.retain(|package| !refused(package));
-                self.write_record(&record)?;
+            let refused = |package: &&String| after.back.contains(package) && off.contains(package);
+            let refused: Vec<String> = after.off.iter().filter(refused).cloned().collect();
+            if !refused.is_empty() {
+                self.edit_record(&[], &refused)?;
                 after = self.ask_slim()?;
             }
             self.record(
@@ -283,16 +304,15 @@ impl Phone {
         self.android_only()?;
         let before = self.ask_slim()?;
         if !before.off.is_empty() {
-            self.switch("enable", &before.off)?;
-            let after = self.ask_slim()?;
-            let still = after.off.len() - after.back.len();
+            let after = self.switch_on(&before.off)?;
+            let still = after.off.iter().filter(|off| before.off.contains(off));
+            let still = still.count();
             if still > 0 {
                 *lock(&self.slim) = after;
                 return Err(format!(
                     "{still} apps did not switch on again. Try once more"
                 ));
             }
-            self.write_record(&[])?;
             self.record(
                 "Slim mode off",
                 true,
@@ -319,25 +339,45 @@ impl Phone {
 
     /// Wake an app that was switched off, because an agent opens it.
     pub(crate) fn wake(&self, package: &str) -> Result<(), String> {
-        let mut slim = lock(&self.slim).clone();
-        if !slim.off.iter().any(|off| off == package) {
+        if !all().any(|known| known == package) {
             return Ok(());
         }
-        self.switch("enable", &[package.to_string()])?;
-        slim.off.retain(|off| off != package);
-        slim.back.retain(|back| back != package);
-        self.write_record(&slim.off)?;
-        self.record(
-            &format!("Switched {} on again", crate::app_name(package)),
-            true,
-            "it was opened",
-        );
-        *lock(&self.slim) = slim;
+        let mut slim = self.ask_slim()?;
+        let listed = slim.off.iter().any(|off| off == package);
+        let was_off = listed && !slim.back.iter().any(|back| back == package);
+        if listed {
+            slim = self.switch_on(&[package.to_string()])?;
+        }
+        let still = slim.off.iter().any(|off| off == package);
+        self.keep_slim(slim);
+        let name = crate::app_name(package);
+        if still {
+            return Err(format!("Android did not switch {name} on again"));
+        }
+        if was_off {
+            let doing = format!("Switched {name} on again");
+            self.record(&doing, true, "it was opened");
+        }
         Ok(())
+    }
+
+    /// Remember what the phone said, but not that its log was read up to now.
+    fn keep_slim(&self, mut slim: Slim) {
+        let mut held = lock(&self.slim);
+        if !held.off.is_empty() {
+            slim.read_to = std::mem::take(&mut held.read_to);
+        }
+        *held = slim;
     }
 
     /// Wake what an app on the phone tried to open since the last look.
     pub(crate) fn wake_wanted(&self) {
+        let recent = |at: Instant| at.elapsed() < ASK_AGAIN;
+        if !lock(&self.slim).asked.is_some_and(recent) {
+            if let Ok(slim) = self.ask_slim() {
+                self.keep_slim(slim);
+            }
+        }
         let slim = lock(&self.slim).clone();
         if slim.off.is_empty() || slim.read_to.is_empty() {
             return;
