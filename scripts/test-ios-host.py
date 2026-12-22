@@ -14,6 +14,7 @@ from surface_app.application import Application
 from surface_app.httpd import Failure
 from surface_app.ios_host import IOSHost
 from surface_app.machines import vm_socket
+from surface_app.releases import FOLDER
 
 
 class LaunchTests(unittest.TestCase):
@@ -58,6 +59,7 @@ class LaunchTests(unittest.TestCase):
             self.app.route('POST',['ios','start'],{})
         self.assertEqual((self.machine/'Disk.img').read_bytes(),b'unchanged')
 
+    @unittest.skipUnless(FOLDER.is_dir(),'Missing cached releases')
     def test_native_apk_and_ipas_do_not_boot_guest(self):
         self.prepared()
         with patch('subprocess.Popen') as spawn:
