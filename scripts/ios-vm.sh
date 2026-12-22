@@ -51,6 +51,29 @@ export VPHONE_ROOT="$root" VPHONE_LIBRARY_ROOT="$root/library"
 export SURFACE_IOS_VM_SOCKET="$VPHONE_LIBRARY_ROOT/$name/vphone.sock"
 export SURFACE_IOS_SIMULATORS=""
 
+# Whether the VM runs. A host that crashed leaves its socket behind, which goes
+# away here once nothing answers on it and nothing uses the disk.
+running() {
+  [[ -S "$SURFACE_IOS_VM_SOCKET" ]] || return 1
+  local answer=0
+  python3 -B -c 'import sys; from pathlib import Path; from surface_app.machines import running
+sys.exit(0 if running(Path(sys.argv[1])) else 3)' "$VPHONE_LIBRARY_ROOT/$name" || answer=$?
+  [[ $answer == 3 ]] || return 0
+  rm -f "$SURFACE_IOS_VM_SOCKET"
+  return 1
+}
+# Held until this script and the programs it runs have ended, however they end.
+lock_setup() {
+  mkdir -p "$root"
+  exec 9>> "$root/$name.setup.lock"
+  python3 -c 'import fcntl, sys, time
+for _ in range(20):
+    try:
+        sys.exit(fcntl.flock(9, fcntl.LOCK_EX | fcntl.LOCK_NB))
+    except BlockingIOError:
+        time.sleep(.1)
+sys.exit(1)' || fail "Setup of $name is already in progress."
+}
 prepare() {
   mkdir -p "$root/tmp" "$root/cache" "$VPHONE_LIBRARY_ROOT"
   export TMPDIR="$root/tmp/" XDG_CACHE_HOME="$root/cache"
@@ -115,7 +138,7 @@ install_restored() {
   [[ -s "$vm/Disk.img" && -s "$vm/PatchReceipt.plist" && -s "$vm/nvram.bin" && -s "$vm/SEPStorage" ]] &&
     grep -Fxq 'DONE' "$root/$name.restore.log" ||
     fail "A completed restore and saved VM state are required for installation."
-  [[ ! -S "$SURFACE_IOS_VM_SOCKET" ]] || fail "Stop $name before installation."
+  ! running || fail "Stop $name before installation."
   echo '=== CFW install (host-mount) ===' >> "$log"
   if ! run_cli cfw install "$name" >> "$root/$name.install.log" 2>&1; then
     echo "Error: installation failed. See $root/$name.install.log" | tee -a "$log" >&2
@@ -124,7 +147,7 @@ install_restored() {
   echo 'CFW VM created. Run the launcher with start.' | tee -a "$log"
 }
 start() {
-  if [[ ! -S "$SURFACE_IOS_VM_SOCKET" ]]; then
+  if ! running; then
     run_cli vm launch "$name" --detach
   fi
 }
@@ -179,11 +202,12 @@ case ${1:-help} in
     fi
     ;;
   dfu-check) run_cli dfu-check ;;
-  restore-prepared) restore_prepared ;;
-  install) install_restored ;;
+  restore-prepared) lock_setup; restore_prepared ;;
+  install) lock_setup; install_restored ;;
   create|create-cached)
     [[ ! -e "$VPHONE_LIBRARY_ROOT/$name" ]] || fail "$name already exists. Use status or start."
     [[ "$cache" = /* ]] || fail "Set SURFACE_IOS_IPSWS to an absolute directory."
+    lock_setup
     run_cli host preflight
     if [[ "$1" == create-cached ]]; then
       archives=$(python3 scripts/ios-preflight.py archives "$cache")
@@ -212,7 +236,7 @@ case ${1:-help} in
     ;;
   status) run_cli vm list ;;
   check)
-    [[ -S "$SURFACE_IOS_VM_SOCKET" ]] || fail "Start $name before checking it."
+    running || fail "Start $name before checking it."
     [[ -x "$bin" ]] || fail "Run $0 build first."
     if [[ "$bin" == ./surface ]]; then
       exec "$bin" ios check

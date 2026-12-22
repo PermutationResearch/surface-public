@@ -3,9 +3,12 @@ import json
 import os
 from pathlib import Path
 import re
+import socket
 import subprocess
 import time
 import zipfile
+
+from .httpd import Failure
 
 
 def ios_home():
@@ -23,6 +26,62 @@ def machine():
 
 def vm_socket():
     return os.getenv('SURFACE_IOS_VM_SOCKET', str(machine() / 'vphone.sock'))
+
+
+def listening(path):
+    """Whether a host answers. The socket's file outlives a host that crashed."""
+    for attempt in range(3):
+        with socket.socket(socket.AF_UNIX) as probe:
+            probe.settimeout(1)
+            try:
+                probe.connect(str(path))
+                return True
+            except FileNotFoundError:
+                return False
+            except ConnectionRefusedError:
+                # On macOS a host with a full queue refuses as well.
+                time.sleep(.1)
+            except OSError:
+                return Path(path).is_socket()
+    return False
+
+
+def disk_users(vm):
+    query = subprocess.run(['/usr/sbin/lsof','-nP','-Fpc',vm/'Disk.img'],
+                           capture_output=True,text=True)
+    if query.returncode not in (0,1) or (query.returncode and query.stderr):
+        raise Failure(409,'Could not verify iPhone disk ownership')
+    return query.stdout.splitlines()
+
+
+def running(vm):
+    """A host that refuses is only taken for dead when nothing uses its disk."""
+    path = vm/'vphone.sock'
+    if not path.is_socket():
+        return False
+    if listening(path):
+        return True
+    try:
+        return bool(disk_users(vm))
+    except (OSError,Failure):
+        return True
+
+
+def setup_lock(vm):
+    return vm.parent.parent/(vm.name+'.setup.lock')
+
+
+def setting_up(vm):
+    """scripts/ios-vm.sh holds this lock. The system drops it however setup ends."""
+    import fcntl
+    try:
+        with setup_lock(vm).open('rb') as lock:
+            fcntl.flock(lock,fcntl.LOCK_SH|fcntl.LOCK_NB)
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
+    return False
 
 
 def stage(log):
@@ -184,13 +243,14 @@ def start_android(name):
 
 def resume_ios():
     """Finish a saved install without invoking any firmware preparation commands."""
+    import fcntl
     vm = machine()
     home = vm.parent.parent
     log = home / (vm.name + '.log')
     launcher = Path(__file__).resolve().parents[1] / 'scripts' / 'ios-vm.sh'
-    if (vm / 'vphone.sock').is_socket():
+    if running(vm):
         return subprocess.run([launcher, 'check']).returncode
-    if stage(log) in ('install', 'patch', 'restore', 'cloud', 'boot'):
+    if setting_up(vm):
         raise ValueError('Setup is already in progress. Check the local dashboard.')
     if not (home / (vm.name + '.restore.log')).is_file():
         raise ValueError('A completed restore is required. No firmware was changed.')
@@ -204,7 +264,8 @@ def resume_ios():
         result = subprocess.run([launcher, 'install'])
         if result.returncode:
             return result.returncode
-    with log.open('a') as f:
+    with log.open('a') as f, setup_lock(vm).open('a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
         print('=== First boot check ===', file=f, flush=True)
         for step in ('start', 'check'):
             result = subprocess.run([launcher, step])

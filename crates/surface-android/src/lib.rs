@@ -101,6 +101,8 @@ struct State {
     app: String,
     /// The lock screen asks for a PIN or the like, as of the last claim.
     locked: bool,
+    /// How wide and high the screen is as the phone is held now, once it said so.
+    size: Option<(f32, f32)>,
     busy: bool,
     /// Since when the phone has not answered, as a frozen one still looks connected.
     silent: Option<Instant>,
@@ -382,6 +384,15 @@ impl Phone {
             && self.emulator.is_none()
     }
 
+    /// Touches, the picture and the layers all follow the phone when it turns.
+    fn size(&self) -> (f32, f32) {
+        self.size_in(&lock(&self.state))
+    }
+
+    fn size_in(&self, state: &State) -> (f32, f32) {
+        state.size.unwrap_or((self.info.width, self.info.height))
+    }
+
     /// See which app is in front. True while the phone is still switching to it.
     fn see_app(&self) -> bool {
         if let Some(sim) = &self.sim {
@@ -397,7 +408,7 @@ impl Phone {
             }
             return false;
         }
-        let ask = "head -3 /proc/meminfo; cat /proc/loadavg; dumpsys window displays | grep -E 'mCurrentFocus|mFocusedApp'";
+        let ask = "head -3 /proc/meminfo; cat /proc/loadavg; dumpsys window displays | grep -E 'mCurrentFocus|mFocusedApp| cur='";
         // dm2q parks its CPUs during slow external disk I/O. Give the
         // foreground query the same allowance as other ADB commands.
         let limit = if self.is_dm2q() { QUICK } else { PROBE };
@@ -419,6 +430,9 @@ impl Phone {
         state.misses = 0;
         if let Some(app) = focused_app(&out) {
             state.app = app;
+        }
+        if let Some(size) = turned_size(&out) {
+            state.size = Some(size);
         }
         switching(&out)
     }
@@ -720,13 +734,14 @@ impl Phone {
         let (health, slim) = (lock(&self.stats).json(), lock(&self.slim).json());
         let state = lock(&self.state);
         let activity = &state.activity;
+        let (width, height) = self.size_in(&state);
         json!({
             "power": power, "stopped": stopped, "health": health, "slim": slim,
             "emulated": self.emulator.is_some(), "claimed_by": state.claimed_by(),
             "id": self.serial, "name": self.info.name, "model": self.info.model, "android": self.info.android,
             "platform": if self.sim.is_some() { "ios" } else { "android" },
             "ios": self.sim.as_ref().map(|sim| sim.version()),
-            "width": self.info.width, "height": self.info.height, "density": self.info.density,
+            "width": width, "height": height, "density": self.info.density,
             "app": state.app, "locked": state.locked, "agent": activity.agent, "actor": activity.actor,
             "doing": activity.doing, "failed": activity.failed, "busy": state.busy, "answering": power == "on" && state.silent.is_none(),
             "cursor": activity.cursor_json(),
@@ -762,12 +777,13 @@ impl Phone {
         if self.sim.is_some() {
             return Err("Use screenshot.png for iOS devices".into());
         }
-        let scale = (720.0 / self.info.width.min(self.info.height)).min(1.0);
+        let (width, height) = self.size();
+        let scale = (720.0 / width.min(height)).min(1.0);
         let even = |value: f32| (value * scale / 8.0).round() as u32 * 8;
         let line = format!(
             "screenrecord --output-format=h264 --bit-rate 6000000 --time-limit 175 --size {}x{} -",
-            even(self.info.width),
-            even(self.info.height)
+            even(width),
+            even(height)
         );
         self.adb.stream(&self.serial, &line)
     }
@@ -843,9 +859,11 @@ impl Phone {
             layers = self.layers()?;
             (targets, text) = layers.targets();
         }
-        // The app may have changed after the touch was done with.
+        // The phone may have turned by itself. dm2q is slow to say so, and is
+        // asked every few seconds anyway, or when a touch brought another app.
         let front = layers.all.first().map(|layer| layer.package.as_str());
-        if self.sim.is_none() && moved.is_some() && front != Some(lock(&self.state).app.as_str()) {
+        let changed = moved.is_some() && front != Some(lock(&self.state).app.as_str());
+        if self.sim.is_none() && (!self.is_dm2q() || changed) {
             self.see_app();
         }
         let mut state = lock(&self.state);
@@ -865,8 +883,9 @@ impl Phone {
             text: text.clone(),
             moved: None,
         };
+        let (width, height) = self.size_in(&state);
         Ok(
-            json!({"look": state.look.number, "app": state.app, "platform": if self.sim.is_some() { "ios" } else { "android" }, "width": self.info.width, "height": self.info.height, "screen": text}),
+            json!({"look": state.look.number, "app": state.app, "platform": if self.sim.is_some() { "ios" } else { "android" }, "width": width, "height": height, "screen": text}),
         )
     }
 
@@ -1103,8 +1122,9 @@ impl Phone {
         let (Some(x), Some(y)) = (number("x"), number("y")) else {
             return Err("needs a query, or x and y".into());
         };
-        // Either side can be the long one, as the phone may be turned.
-        let long = self.info.width.max(self.info.height);
+        // Either side can be the long one, as the phone may just have turned.
+        let (width, height) = self.size();
+        let long = width.max(height);
         if !(0.0..=long).contains(&x) || !(0.0..=long).contains(&y) {
             return Err(format!("{x}, {y} is outside the screen"));
         }
@@ -1200,8 +1220,9 @@ impl Phone {
             "Scrolling up"
         });
         let given = |name: &str| value.get(name).and_then(Value::as_f64).map(|n| n as f32);
+        let (width, height) = self.size();
         let (x, y, room) = if let (Some(x), Some(y)) = (given("x"), given("y")) {
-            (x, y, self.info.height * 0.5)
+            (x, y, height * 0.5)
         } else {
             let layers = self.layers()?;
             let found = if query.is_set() {
@@ -1214,17 +1235,13 @@ impl Phone {
                 (x, y, layer.h * 0.7)
             } else if self.sim.is_some() && !query.is_set() {
                 // The flat iOS accessibility tree can omit the scroll container.
-                (
-                    self.info.width * 0.5,
-                    self.info.height * 0.5,
-                    self.info.height * 0.5,
-                )
+                (width * 0.5, height * 0.5, height * 0.5)
             } else {
                 return Err("nothing here scrolls".into());
             }
         };
         let move_by = dy.clamp(-room, room) * 0.5;
-        let keep = |y: f32| y.clamp(1.0, self.info.height.max(self.info.width) - 1.0);
+        let keep = |y: f32| y.clamp(1.0, height - 1.0);
         self.swipe((x, keep(y + move_by)), (x, keep(y - move_by)), 350)?;
         Ok("scrolled".into())
     }
@@ -1433,6 +1450,15 @@ fn focused_app(out: &str) -> Option<String> {
             .map(str::to_string)
     };
     out.lines().find_map(package)
+}
+
+/// The size of the phone's own screen, which comes first, in the way it is turned:
+/// `init=1080x2400 420dpi cur=2400x1080 app=2400x1080`.
+fn turned_size(out: &str) -> Option<(f32, f32)> {
+    let (_, after) = out.split_once(" cur=")?;
+    let (width, height) = after.split_whitespace().next()?.split_once('x')?;
+    let side = |text: &str| text.parse().ok().filter(|side: &f32| *side >= 1.0);
+    Some((side(width)?, side(height)?))
 }
 
 /// An app was started and its screen is not there yet.
@@ -2471,6 +2497,49 @@ printf '%s\n' "$0" /bin/sh 4 sh "$0/emulator" "$0" -no-window > avd/emu-launch-p
             sleep(Duration::from_millis(20));
         }
         panic!("never {power}: {}", phone.summary());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_turned_phone_is_as_wide_as_it_is_seen() {
+        let dir = pretend_dir("turned");
+        let phones = pretend(&dir);
+        change_adb(
+            &dir,
+            &[(
+                r#"  *"dumpsys window"*)"#,
+                r#"  *"uiautomator dump"*) echo '<hierarchy rotation="1"><node text="Go" clickable="true" class="android.widget.Button" bounds="[2200,900][2300,1000]"/></hierarchy>';;
+  *screenrecord*) echo "$*";;
+  *"input swipe"*) echo "$*" >> swiped;;
+  *"dumpsys window"*) echo "    init=1080x2400 420dpi mMinSizeOfResizeableTaskDp=220 cur=$(cat turned 2>/dev/null || echo 1080x2400) app=1080x2400 rng=1080x1017-2400x2337";"#,
+            )],
+        );
+        let phone = phones.get("emulator-5554").expect("the phone");
+        let size = |value: Value| (value["width"].as_f64(), value["height"].as_f64());
+        let video = || {
+            let out = phone.video().unwrap().wait_with_output().unwrap();
+            String::from_utf8(out.stdout).unwrap()
+        };
+        assert_eq!(size(phone.summary()), (Some(1080.0), Some(2400.0)));
+        assert!(video().contains("--size 720x1600"), "{}", video());
+
+        fs::write(dir.join("turned"), "2400x1080").unwrap();
+        phones.look();
+        assert_eq!(size(phone.summary()), (Some(2400.0), Some(1080.0)));
+        assert_eq!(size(phone.look().unwrap()), (Some(2400.0), Some(1080.0)));
+        assert!(video().contains("--size 1600x720"), "{}", video());
+        let out = phone.act(&json!({"type": "scroll", "dy": 5000, "x": 1200, "y": 540}));
+        assert_eq!(out["ok"], true, "{out}");
+        let swiped = fs::read_to_string(dir.join("swiped")).unwrap();
+        assert!(swiped.contains("swipe 1200 810 1200 270 "), "{swiped}");
+
+        fs::remove_file(dir.join("turned")).unwrap();
+        phones.look();
+        assert_eq!(size(phone.summary()), (Some(1080.0), Some(2400.0)));
+        fs::write(dir.join("turned"), "2400x1080").unwrap();
+        let look = phone.look().unwrap();
+        assert_eq!(size(look), (Some(2400.0), Some(1080.0)), "it just turned");
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[cfg(unix)]

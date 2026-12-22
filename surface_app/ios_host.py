@@ -13,7 +13,7 @@ import subprocess
 import time
 
 from .httpd import Failure
-from .machines import machine, stage, vm_socket
+from .machines import disk_users, listening, machine, running, setting_up, stage, vm_socket
 from .transports import IPhone, geometry
 
 
@@ -61,7 +61,12 @@ class IOSHost:
             pid = int(self.pidfile.read_text())
             if pid > 1:
                 os.kill(pid,0)
-                return pid
+                # After a restart the number can belong to any other program.
+                if self.child and self.child.pid==pid:
+                    return pid
+                name = subprocess.run(['/bin/ps','-p',str(pid),'-o','comm='],capture_output=True,text=True).stdout
+                if Path(name.strip()).name=='vphone-hv':
+                    return pid
         except (OSError,ValueError):
             pass
         return None
@@ -77,12 +82,16 @@ class IOSHost:
         if info.is_file():
             result['version'] = json.loads(info.read_text()).get('ios',{}).get('version')
         phase = stage(self.home/(vm.name+'.log'))
-        if self.socket.is_socket():
+        if running(vm):
             result['state'] = 'connecting'
         elif self.process():
             result['state'] = 'starting'
         elif phase in ('install','restore','patch','cloud'):
-            result['state'] = phase
+            if setting_up(vm):
+                result['state'] = phase
+            else:
+                result['state'] = 'incomplete'
+                result['problem'] = 'Setup was interrupted. After a completed restore, run ./surface ios resume.'
         elif not (vm/'hv-fw/boot-manifest-hash.txt').is_file() or (
                 phase=='failed' and 'installation failed' in tail(self.home/(vm.name+'.log')).split('===')[-1]):
             result['state'] = 'incomplete'
@@ -107,8 +116,10 @@ class IOSHost:
                 return dict(info,reused=True)
             if info['state'] != 'offline':
                 raise Failure(409,info.get('problem','iPhone is not ready: '+info['state']))
-            if self.disk_users():
+            if disk_users(self.vm):
                 raise Failure(409,'iPhone disk already in use')
+            # Left by a host that crashed.
+            self.socket.unlink(missing_ok=True)
             config = self.vm/'config.plist'
             args = [self.binary,'--config',config,'--headless']
             daemon = self.host/'Resources/guest-resources/vphoned'
@@ -124,21 +135,14 @@ class IOSHost:
             info.pop('problem',None)
             return dict(info,state='starting',reused=False)
 
-    def disk_users(self):
-        query = subprocess.run(['/usr/sbin/lsof','-nP','-Fpc',self.vm/'Disk.img'],
-                               capture_output=True,text=True)
-        if query.returncode not in (0,1) or (query.returncode and query.stderr):
-            raise Failure(409,'Could not verify iPhone disk ownership')
-        return query.stdout.splitlines()
-
     def stop(self):
         pid = self.process()
-        users = self.disk_users()
+        users = disk_users(self.vm)
         if not pid or not any(a==f'p{pid}' and b=='cvphone-hv' for a,b in zip(users,users[1:])):
             raise Failure(409,'No Surface host confirmed on this disk')
         os.kill(pid,signal.SIGINT)
         for _ in range(60):
-            if not self.process() and not self.socket.is_socket():
+            if not self.process() and not listening(self.socket):
                 self.pidfile.unlink(missing_ok=True)
                 return self.status()
             time.sleep(.5)
