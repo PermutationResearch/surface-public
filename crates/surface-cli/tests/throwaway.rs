@@ -202,18 +202,45 @@ ls | wc -l"#,
         computer.0.join("on").display(),
         ready.display()
     );
-    let one = computer.run(&["--force"], &script).spawn().unwrap();
-    let two = computer.run(&["--force"], &script).spawn().unwrap();
-    let names = [one, two].map(|run| {
-        let (printed, errors) = said(&run.wait_with_output().unwrap());
+    // Into files, so that a failure can tell what the other run was doing.
+    let file = |run: &str, kind: &str| computer.0.join(format!("{run}.{kind}"));
+    let runs = ["one", "two"];
+    let mut started = runs.map(|run| {
+        let to = |kind| Stdio::from(fs::File::create(file(run, kind)).unwrap());
+        let mut command = computer.run(&["--force"], &script);
+        command.stdout(to("out")).stderr(to("err")).spawn().unwrap()
+    });
+    // One that waits in vain ends after a minute, and the other may never.
+    for _ in 0..900 {
+        if started
+            .iter_mut()
+            .all(|run| run.try_wait().unwrap().is_some())
+        {
+            break;
+        }
+        sleep(Duration::from_millis(100));
+    }
+    let state = format!(
+        "phones on: {:?}, ready: {:?}, made: {:?}, started: {:?}",
+        computer.names("on"),
+        computer.names("ready"),
+        computer.names("avd"),
+        fs::read_to_string(computer.0.join("started")),
+    );
+    let ends = started.each_mut().map(|run| {
+        let end = run.try_wait().unwrap();
+        let _ = run.kill();
+        let _ = run.wait();
+        end
+    });
+    let said = runs.map(|run| {
+        ["out", "err"].map(|kind| fs::read_to_string(file(run, kind)).unwrap_or_default())
+    });
+    let names = said.each_ref().map(|[printed, _]| {
         let mut lines = printed.lines();
         let name = lines.next().unwrap_or_default().to_string();
         let count = lines.next().map(str::trim);
-        assert_eq!(
-            count,
-            Some("2"),
-            "expected 2 phones, got {count:?}\nstdout:\n{printed}\nstderr:\n{errors}"
-        );
+        assert_eq!(count, Some("2"), "{ends:?}\n{said:#?}\n{state}");
         name
     });
     assert_ne!(names[0], names[1]);
