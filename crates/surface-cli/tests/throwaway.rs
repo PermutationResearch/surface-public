@@ -33,11 +33,13 @@ root=$(cd "$(dirname "$0")/../.." && pwd)
 [ "$1" = -list-avds ] && { for f in "$root"/avd/*.ini; do [ -e "$f" ] && basename "$f" .ini; done; exit 0; }
 echo "$*" >> "$root/started"
 port=5554
-until mkdir "$root/on/emulator-$port" 2>/dev/null; do port=$((port + 2)); done
+# Only one can make this file. Not every mkdir fails for the second of two.
+until (set -C; : > "$root/port-$port") 2>/dev/null; do port=$((port + 2)); done
 on="$root/on/emulator-$port"
-trap 'rm -rf "$on"; exit 0' TERM
-mkdir -p "$root/avd/$2.avd/hardware-qemu.ini.lock"
-echo $$ > "$on/pid"; echo "$2" > "$on/name"
+trap 'rm -rf "$on" "$root/port-$port"; exit 0' TERM
+mkdir -p "$on" "$root/avd/$2.avd/hardware-qemu.ini.lock"
+# The name comes whole, as adb lists the phone from then on.
+echo $$ > "$on/pid"; echo "$2" > "$on/name.new"; mv "$on/name.new" "$on/name"
 while :; do sleep 0.1; done
 END
 chmod +x platform-tools/adb emulator/emulator"#;
@@ -186,30 +188,60 @@ fn a_run_that_cannot_begin_leaves_nothing() {
 #[test]
 fn two_runs_at_once_have_two_phones() {
     let computer = Computer::new("two");
-    // Each stays until the other has its phone too, so they do run at once.
-    // Longer timeout + explicit count so a slow second start is not mistaken for failure.
+    // Each stays until the other's phone is ready too, so they do run at once.
+    // It says so in a file that stays, as the first to see both may be gone with
+    // its phone before the other looks again.
+    let ready = computer.0.join("ready");
+    fs::create_dir(&ready).unwrap();
     let script = format!(
-        r#"cd '{}' && cat $ANDROID_SERIAL/name && n=0
+        r#"cd '{}' && cat $ANDROID_SERIAL/name && cd '{}' && : > $ANDROID_SERIAL && n=0
 until [ "$(ls | wc -l)" -ge 2 ] || [ "$n" -ge 600 ]; do
   sleep 0.1
   n=$((n + 1))
 done
-ls | wc -l
-sleep 1"#,
-        computer.0.join("on").display()
+ls | wc -l"#,
+        computer.0.join("on").display(),
+        ready.display()
     );
-    let one = computer.run(&["--force"], &script).spawn().unwrap();
-    let two = computer.run(&["--force"], &script).spawn().unwrap();
-    let names = [one, two].map(|run| {
-        let (printed, errors) = said(&run.wait_with_output().unwrap());
+    // Into files, so that a failure can tell what the other run was doing.
+    let file = |run: &str, kind: &str| computer.0.join(format!("{run}.{kind}"));
+    let runs = ["one", "two"];
+    let mut started = runs.map(|run| {
+        let to = |kind| Stdio::from(fs::File::create(file(run, kind)).unwrap());
+        let mut command = computer.run(&["--force"], &script);
+        command.stdout(to("out")).stderr(to("err")).spawn().unwrap()
+    });
+    // One that waits in vain ends after a minute, and the other may never.
+    for _ in 0..900 {
+        if started
+            .iter_mut()
+            .all(|run| run.try_wait().unwrap().is_some())
+        {
+            break;
+        }
+        sleep(Duration::from_millis(100));
+    }
+    let state = format!(
+        "phones on: {:?}, ready: {:?}, made: {:?}, started: {:?}",
+        computer.names("on"),
+        computer.names("ready"),
+        computer.names("avd"),
+        fs::read_to_string(computer.0.join("started")),
+    );
+    let ends = started.each_mut().map(|run| {
+        let end = run.try_wait().unwrap();
+        let _ = run.kill();
+        let _ = run.wait();
+        end
+    });
+    let said = runs.map(|run| {
+        ["out", "err"].map(|kind| fs::read_to_string(file(run, kind)).unwrap_or_default())
+    });
+    let names = said.each_ref().map(|[printed, _]| {
         let mut lines = printed.lines();
         let name = lines.next().unwrap_or_default().to_string();
         let count = lines.next().map(str::trim);
-        assert_eq!(
-            count,
-            Some("2"),
-            "expected 2 phones, got {count:?}\nstdout:\n{printed}\nstderr:\n{errors}"
-        );
+        assert_eq!(count, Some("2"), "{ends:?}\n{said:#?}\n{state}");
         name
     });
     assert_ne!(names[0], names[1]);
