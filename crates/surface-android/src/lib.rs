@@ -2455,13 +2455,14 @@ case "\$*" in
 esac
 [ -e frozen ] && { echo "device offline" >&2; exit 1; }
 [ -e on ] || { echo "device not found" >&2; exit 1; }
+settings() { case "\$1" in get) cat slim 2>/dev/null || echo null;; put) echo "\$4" > slim;; delete) rm -f slim;; esac; }
+for line; do :; done
 case "\$*" in
+  *"r=\\\$(settings get global surface_slim"*) eval "\$line";;
   *"getprop sys.boot_completed; getprop ro.boot"*) printf '1\nPixel_A\nSdk\n14\nPhysical size: 1080x2400\nPhysical density: 420\n';;
   *"dumpsys window"*) echo "mCurrentFocus=Window{1 u0 org.chat/org.chat.Main}";;
   *monkey*) echo "\$*" >> opened; echo "Events injected: 1";;
   *"settings get global surface_slim"*) cat slim 2>/dev/null || echo null; echo '12-16 10:00:00.000'; sed 's/^/package:/' disabled;;
-  *"settings put global surface_slim "*) echo "\$*" | sed 's/.* //' > slim;;
-  *"settings delete global surface_slim"*) rm -f slim;;
   *"pm list packages -e"*) for p in com.google.android.gm com.google.android.youtube com.google.android.apps.maps org.chat; do grep -qx \$p disabled || echo package:\$p; done;;
   *" shell") while IFS= read -r l; do
     case "\$l" in
@@ -2803,6 +2804,69 @@ printf '%s\n' "$0" /bin/sh 4 sh "$0/emulator" "$0" -no-window > avd/emu-launch-p
         assert!(phones
             .metrics()
             .contains("surface_phone_freezes_total{id=\"emulator-5554\"} 1"));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The server and `surface phone slim` each know the phone by themselves.
+    #[cfg(unix)]
+    #[test]
+    fn slim_mode_changed_by_two_programs_can_be_undone() {
+        let dir = pretend_dir("slim-two");
+        let server = pretend(&dir);
+        let phone = server.get("emulator-5554").expect("the phone");
+        let disabled = || fs::read_to_string(dir.join("disabled")).unwrap();
+        phone.slim(&json!({"keep": ["office"]})).unwrap();
+        assert_eq!(disabled(), "com.google.android.youtube\n");
+
+        let command = Phones::new(
+            Adb::new(dir.join("adb").to_string_lossy()),
+            Some(dir.join("other-store")),
+        );
+        let same = command.get("emulator-5554").expect("the same phone");
+        same.slim(&Value::Null).unwrap();
+        assert!(disabled().contains("android.gm"));
+
+        let open = |app: &str| phone.act(&json!({"type": "open", "app": app}));
+        let out = open("com.google.android.youtube");
+        assert_eq!(out["ok"], true, "{out}");
+        assert_eq!(disabled(), "com.google.android.gm\n");
+        let left = fs::read_to_string(dir.join("slim")).unwrap();
+        assert_eq!(left, "com.google.android.gm\n", "it is still remembered");
+        open("com.google.android.gm");
+        assert_eq!(
+            disabled(),
+            "",
+            "the server wakes what the other one put off"
+        );
+
+        same.slim(&Value::Null).unwrap();
+        assert_eq!(phone.unslim().unwrap()["on"], false);
+        assert_eq!(disabled(), "");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_app_that_android_keeps_off_is_not_forgotten() {
+        let dir = pretend_dir("slim-refused");
+        let phones = pretend(&dir);
+        let phone = phones.get("emulator-5554").expect("the phone");
+        phone.slim(&Value::Null).unwrap();
+        change_adb(
+            &dir,
+            &[(
+                r#"*"pm enable"*) for"#,
+                r#"*"pm enable"*) [ -e refuses ] && exit 0; for"#,
+            )],
+        );
+        fs::write(dir.join("refuses"), "").unwrap();
+        let open = json!({"type": "open", "app": "com.google.android.youtube"});
+        assert_eq!(phone.act(&open)["ok"], false, "it is still off");
+        phone.slim(&json!({"keep": ["media"]})).unwrap();
+        assert!(phone.unslim().is_err());
+        fs::remove_file(dir.join("refuses")).unwrap();
+        assert_eq!(phone.unslim().unwrap()["on"], false);
+        assert_eq!(fs::read_to_string(dir.join("disabled")).unwrap(), "");
         fs::remove_dir_all(&dir).unwrap();
     }
 
