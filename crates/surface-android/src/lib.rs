@@ -6,6 +6,7 @@
 //! is started again; one that somebody closed is left closed.
 
 pub mod adb;
+mod apps;
 mod controls;
 pub mod emulator;
 pub mod fingerprint;
@@ -21,6 +22,7 @@ mod session;
 pub mod simulator;
 mod slim;
 mod stats;
+mod still;
 pub mod throwaway;
 #[cfg(unix)]
 mod vphone;
@@ -50,8 +52,13 @@ const SLOW: Duration = Duration::from_secs(25);
 const SWITCH_LIMIT: Duration = Duration::from_secs(3);
 /// The longest wait for an app to fill its window. Some, such as a game, never do.
 const EMPTY_LIMIT: Duration = Duration::from_millis(1500);
+/// The longest wait after a touch for a screen that is not the one from before.
+/// A touch that changes nothing costs this once.
+const SAME_LIMIT: Duration = Duration::from_millis(2000);
 /// A healthy phone answers this in well under a tenth of a second.
 const PROBE: Duration = Duration::from_secs(4);
+/// The longest wait for a window, as after a phone wakes.
+const WINDOW_LIMIT: Duration = Duration::from_secs(8);
 
 /// `adb` loses sight of every phone for a moment when it restarts itself.
 const REALLY_GONE: Duration = Duration::from_secs(3);
@@ -75,6 +82,9 @@ const STARTS_WITHIN: Duration = Duration::from_secs(600);
 /// How often the phones that wait for memory are tried again. Memory comes
 /// free without telling anybody.
 const WAITING_RETRY: Duration = Duration::from_secs(3);
+/// A claim on a known phone trusts a look at the list this recent. `watch`
+/// lets no more than this go by between two looks.
+const FRESH: Duration = Duration::from_secs(5);
 
 #[derive(Clone, Debug)]
 struct Info {
@@ -89,6 +99,8 @@ struct Info {
 #[derive(Default)]
 struct State {
     app: String,
+    /// The lock screen asks for a PIN or the like, as of the last claim.
+    locked: bool,
     busy: bool,
     /// Since when the phone has not answered, as a frozen one still looks connected.
     silent: Option<Instant>,
@@ -114,6 +126,10 @@ struct Look {
     targets: Vec<((f32, f32), String, bool)>,
     /// Cleared by anything that may show another screen.
     holds: bool,
+    /// The lines as they were given.
+    text: String,
+    /// When something was done since that should show something else.
+    moved: Option<Instant>,
 }
 
 /// One agent has the phone to itself until this ends.
@@ -157,6 +173,7 @@ pub struct Phone {
     turn: Mutex<()>,
     state: Mutex<State>,
     slim: Mutex<Slim>,
+    still: Mutex<still::Still>,
     stats: Mutex<Stats>,
     /// One shell for touches and one to look around, so neither waits for the other.
     hands: Mutex<Shell>,
@@ -243,6 +260,7 @@ impl Phone {
                 ..State::default()
             }),
             slim: Mutex::default(),
+            still: Mutex::default(),
             stats: Mutex::default(),
             hands: Mutex::default(),
             eyes: Mutex::default(),
@@ -279,6 +297,7 @@ impl Phone {
                 ..State::default()
             }),
             slim: Mutex::default(),
+            still: Mutex::default(),
             stats: Mutex::default(),
             hands: Mutex::default(),
             eyes: Mutex::default(),
@@ -309,7 +328,24 @@ impl Phone {
                 "the connection to the phone broke, look at the screen before you try again".into(),
             ),
             Err(Fail::Late) => Err(late(limit)),
+            // Only the reader looks for windows.
+            Err(Fail::Nothing) => Err("nothing is in front on the phone".into()),
         }
+    }
+
+    /// Turn a dark screen on and put a lock screen without a code aside. Touches
+    /// on a sleeping phone go nowhere, and Android calls them done all the same.
+    /// With a code, Android then asks for it, which an agent leaves to a person.
+    fn wake_screen(&self) {
+        if self.sim.is_some() {
+            return;
+        }
+        // Then until an app is in front, which takes a slow phone seconds. The
+        // lock screen has no app in its name. One with a PIN or the like is for a
+        // person, so nothing is waited for there.
+        let ask = "w=; dumpsys power | grep -q mWakefulness=Awake || { input keyevent WAKEUP; w=1; }; dumpsys window | grep -q isKeyguardShowing=true && w=2; if [ \"$w\" ] && dumpsys trust | grep '(current)' | grep -q deviceLocked=1; then echo locked; w=; fi; [ \"$w\" = 2 ] && wm dismiss-keyguard; i=0; while [ \"$w\" ] && [ $i -lt 50 ]; do dumpsys window displays | grep mCurrentFocus | grep -q / && break; i=$((i+1)); sleep 0.1; done; true";
+        let out = self.quick(&self.eyes, ask, SLOW, true);
+        lock(&self.state).locked = out.is_ok_and(|out| out.contains("locked"));
     }
 
     /// Send a touch, a key or text.
@@ -691,7 +727,7 @@ impl Phone {
             "platform": if self.sim.is_some() { "ios" } else { "android" },
             "ios": self.sim.as_ref().map(|sim| sim.version()),
             "width": self.info.width, "height": self.info.height, "density": self.info.density,
-            "app": state.app, "agent": activity.agent, "actor": activity.actor,
+            "app": state.app, "locked": state.locked, "agent": activity.agent, "actor": activity.actor,
             "doing": activity.doing, "failed": activity.failed, "busy": state.busy, "answering": power == "on" && state.silent.is_none(),
             "cursor": activity.cursor_json(),
             "idle_ms": activity.acted.map(|at| at.elapsed().as_millis() as u64),
@@ -762,6 +798,16 @@ impl Phone {
                     return Ok(layers);
                 }
                 Err(Fail::Late) => return Err(late(QUICK)),
+                Err(Fail::Nothing) if began.elapsed() < WINDOW_LIMIT => {
+                    sleep(Duration::from_millis(100));
+                }
+                // An app that never opened its window. Whoever looks can still
+                // go home. Android's own tool could not say more: it cannot
+                // read the screen while the reader is there.
+                Err(Fail::Nothing) => {
+                    lock(&self.stats).read(began.elapsed());
+                    return Ok(Layers::default());
+                }
                 _ => break,
             }
         }
@@ -786,8 +832,22 @@ impl Phone {
     /// The screen as a short numbered list. An agent acts on a line with
     /// `{"type": "tap", "n": 3, "look": 7}`.
     pub fn look(&self) -> Result<Value, String> {
-        let layers = self.layers()?;
-        let (targets, text) = layers.targets();
+        let moved = lock(&self.state).look.moved;
+        let mut layers = self.layers()?;
+        let (mut targets, mut text) = layers.targets();
+        // A slow phone still shows the screen from before a touch, at rest.
+        while moved.is_some_and(|at| at.elapsed() < SAME_LIMIT)
+            && text == lock(&self.state).look.text
+        {
+            sleep(Duration::from_millis(100));
+            layers = self.layers()?;
+            (targets, text) = layers.targets();
+        }
+        // The app may have changed after the touch was done with.
+        let front = layers.all.first().map(|layer| layer.package.as_str());
+        if self.sim.is_none() && moved.is_some() && front != Some(lock(&self.state).app.as_str()) {
+            self.see_app();
+        }
         let mut state = lock(&self.state);
         state.look = Look {
             number: state.look.number + 1,
@@ -802,6 +862,8 @@ impl Phone {
                 })
                 .collect(),
             holds: true,
+            text: text.clone(),
+            moved: None,
         };
         Ok(
             json!({"look": state.look.number, "app": state.app, "platform": if self.sim.is_some() { "ios" } else { "android" }, "width": self.info.width, "height": self.info.height, "screen": text}),
@@ -874,6 +936,10 @@ impl Phone {
                 .and_then(|n| state.look.targets.get(n - 1))
                 .is_some_and(|target| target.2);
             state.look.holds &= field && word(value, "type") == "tap";
+            // What is typed is never in the lines, so it changes none of them.
+            if result.is_ok() && !state.look.holds && word(value, "type") != "type" {
+                state.look.moved = Some(Instant::now());
+            }
         }
         if result.is_ok() {
             self.settle();
@@ -1196,6 +1262,14 @@ impl Phone {
         Ok("pressed".into())
     }
 
+    /// The package of the app with this name on the phone.
+    fn find_app(&self, name: &str) -> Result<String, String> {
+        let list = lock(&self.reader)
+            .apps(&self.adb, &self.serial, QUICK)
+            .map_err(|_| "the names of the apps cannot be read, use the package name")?;
+        apps::find(&apps::parse(&list), name).map(str::to_string)
+    }
+
     fn open(&self, value: &Value) -> Result<String, String> {
         let (app, url) = (word(value, "app"), word(value, "url"));
         if let Some(sim) = &self.sim {
@@ -1211,9 +1285,24 @@ impl Phone {
             return Ok("opened".into());
         }
         if !app.is_empty() {
-            self.say(format!("Opening {}", app_name(app)));
-            self.wake(app)?;
-            return self.launch(app);
+            let start = |package: &str| {
+                self.say(format!("Opening {}", app_name(package)));
+                self.wake(package)?;
+                self.launch(package)
+            };
+            // A package always has a dot. A name can have one too, as Booking.com.
+            let missing = if app.contains('.') && !app.contains(' ') {
+                match start(app) {
+                    Err(why) => Some(why),
+                    opened => return opened,
+                }
+            } else {
+                None
+            };
+            return match self.find_app(app) {
+                Ok(package) => start(&package),
+                Err(why) => Err(missing.unwrap_or(why)),
+            };
         }
         if url.is_empty() {
             return Err("open needs an app or a url".into());
@@ -1237,8 +1326,10 @@ impl Phone {
             "a=$(cmd package resolve-activity --brief {main} {name} 2>/dev/null | tail -n 1); case \"$a\" in {name}/*) am start -n \"$a\" {main} -f 0x10200000;; *) monkey -p {name} -c android.intent.category.LAUNCHER 1;; esac"
         ));
         match out {
-            Ok(out) if out.contains("Events injected: 1") => Ok("opened".into()),
-            Ok(out) if out.contains("Starting:") && !out.contains("Error") => Ok("opened".into()),
+            Ok(out) if out.contains("Events injected: 1") => Ok(format!("opened {app}")),
+            Ok(out) if out.contains("Starting:") && !out.contains("Error") => {
+                Ok(format!("opened {app}"))
+            }
             _ => Err(format!("{app} is not installed on this phone")),
         }
     }
@@ -1852,7 +1943,13 @@ impl Phones {
         let seconds = value.get("seconds").and_then(Value::as_u64).unwrap_or(60);
         let length = Duration::from_secs(seconds.clamp(5, 3600));
         let wants = word(value, "id");
-        self.look();
+        // An agent claims its phone before every step. Looking at all the others
+        // each time would cost a hundred phones a hundred looks per step, and
+        // `watch` looks at them every few seconds anyway.
+        let fresh = lock(&self.looked).is_some_and(|at| at.elapsed() < FRESH);
+        if !(fresh && lock(&self.list).contains_key(wants)) {
+            self.look();
+        }
         let mut phones: Vec<Arc<Phone>> = lock(&self.list).values().cloned().collect();
         phones.retain(|phone| {
             (wants.is_empty() || phone.serial == wants) && phone.check_on().is_ok()
@@ -1889,6 +1986,8 @@ impl Phones {
             });
             drop(state);
             drop(list);
+            phone.wake_screen();
+            phone.match_claim();
             return Ok(phone.summary());
         }
         Err("every phone is taken or off".into())
@@ -1898,6 +1997,7 @@ impl Phones {
     pub fn release(&self, serial: &str, agent: &str) -> bool {
         if let Some(phone) = self.get(serial) {
             phone.release(agent);
+            phone.match_claim();
             return true;
         }
         let mut away = lock(&self.away);
@@ -1939,6 +2039,13 @@ impl Phones {
         if due && lock(&self.waiting).iter().any(|held| held.failed.is_none()) {
             self.start_waiting();
         }
+        let known: Vec<Arc<Phone>> = lock(&self.list).values().cloned().collect();
+        // All at once, so that a slow phone holds up no other.
+        thread::scope(|scope| {
+            for phone in known.iter().filter(|phone| phone.claim_changed()) {
+                scope.spawn(|| phone.match_claim());
+            }
+        });
         let within = |at: &Mutex<Option<Instant>>, seconds| {
             lock(at).is_some_and(|at| at.elapsed() < Duration::from_secs(seconds))
         };
@@ -2215,6 +2322,7 @@ mod tests {
             turn: Mutex::new(()),
             state: Mutex::default(),
             slim: Mutex::default(),
+            still: Mutex::default(),
             stats: Mutex::default(),
             hands: Mutex::default(),
             eyes: Mutex::default(),
@@ -2534,6 +2642,368 @@ printf '%s\n' "$0" /bin/sh 4 sh "$0/emulator" "$0" -no-window > avd/emu-launch-p
     /// `adb` stops listing a phone when its cable or its connection drops.
     #[cfg(unix)]
     #[test]
+    fn a_claimed_phone_is_awake() {
+        let dir = pretend_dir("asleep");
+        let phones = pretend(&dir);
+        let wake = "*mWakefulness*WAKEUP*) [ -e asleep ] && { rm asleep; echo woke; }; exit 0;;";
+        change_adb(
+            &dir,
+            &[(
+                "  *\"dumpsys window\"*)",
+                &format!("  {wake}\n  *\"dumpsys window\"*)"),
+            )],
+        );
+        let ask = json!({"agent": "A", "id": "emulator-5554", "seconds": 60});
+        phones.claim(&ask).unwrap();
+        // The screen goes dark by itself between two steps too.
+        for _ in 0..2 {
+            fs::write(dir.join("asleep"), "").unwrap();
+            phones.claim(&ask).unwrap();
+            assert!(!dir.join("asleep").exists());
+        }
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_phone_with_a_pin_is_told_at_once_and_left_alone() {
+        let dir = pretend_dir("pin");
+        let phones = pretend(&dir);
+        let lock_screen = r#"*mWakefulness*WAKEUP*)
+    input() { :; }
+    wm() { echo x >> dismissed; rm showing; }
+    dumpsys() { case "$*" in
+      power) echo mWakefulness=Awake;;
+      trust) echo ' User "Owner" (id=0) (current): trusted=0, deviceLocked='$([ -e pin ] && echo 1 || echo 0)
+        echo ' User "Work" (id=10): trusted=0, deviceLocked=1';;
+      window) echo isKeyguardShowing=$([ -e showing ] && echo true);;
+      *) echo x >> tries; [ -e showing ] || echo "mCurrentFocus=Window{1 u0 org.chat/org.chat.Main}";;
+    esac; }
+    line="$*"; eval "${line#* shell }"; exit 0;;"#;
+        change_adb(
+            &dir,
+            &[(
+                "  *\"dumpsys window\"*)",
+                &format!("  {lock_screen}\n  *\"dumpsys window\"*)"),
+            )],
+        );
+        let ask = json!({"agent": "A", "id": "emulator-5554", "seconds": 60});
+        for name in ["pin", "showing"] {
+            fs::write(dir.join(name), "").unwrap();
+        }
+        assert_eq!(phones.claim(&ask).unwrap()["locked"], true);
+        assert!(!dir.join("tries").exists(), "nothing is waited for");
+        assert!(!dir.join("dismissed").exists());
+
+        // A lock screen that is only swiped away is no lock.
+        fs::remove_file(dir.join("pin")).unwrap();
+        assert_eq!(phones.claim(&ask).unwrap()["locked"], false);
+        assert!(dir.join("dismissed").exists());
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_slow_phone_does_not_hold_up_the_animations_of_others() {
+        let dir = pretend_dir("still-many");
+        let phones = pretend(&dir);
+        change_adb(
+            &dir,
+            &[
+                (
+                    r"printf 'emulator-5554\tdevice\n'",
+                    r"printf 'A\tdevice\nB\tdevice\nC\tdevice\n'",
+                ),
+                (
+                    "  *\"dumpsys window\"*)",
+                    "  *surface_still*) echo x >> asks; sleep 1; echo moving;;\n  *\"dumpsys window\"*)",
+                ),
+            ],
+        );
+        phones.look();
+        let began = Instant::now();
+        phones.watch();
+        let took = began.elapsed();
+        let asks = || fs::read_to_string(dir.join("asks")).map_or(0, |text| text.lines().count());
+        assert_eq!(asks(), 3);
+        assert!(took < Duration::from_millis(2500), "one by one: {took:?}");
+        phones.watch();
+        assert_eq!(asks(), 3, "and each only once");
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    /// The stand-in keeps Android's settings in files and runs the real commands.
+    #[cfg(unix)]
+    fn give_settings(dir: &std::path::Path) {
+        let settings = r#"*surface_still*) echo x >> asks
+    settings() { case $1 in
+      get) cat "set-$3" 2>/dev/null || echo null;;
+      put) echo "$4" > "set-$3";;
+      delete) rm -f "set-$3";;
+    esac; }
+    line="$*"; eval "${line#* shell }"; exit $?;;"#;
+        change_adb(
+            dir,
+            &[(
+                "  *\"dumpsys window\"*)",
+                &format!("  {settings}\n  *\"dumpsys window\"*)"),
+            )],
+        );
+        fs::write(dir.join("set-window_animation_scale"), "1.0\n").unwrap();
+        fs::write(dir.join("set-transition_animation_scale"), "0.5\n").unwrap();
+    }
+
+    /// Windows, transitions, animators, and what is written down of them.
+    #[cfg(unix)]
+    fn motion(dir: &std::path::Path) -> [String; 4] {
+        [
+            "window_animation_scale",
+            "transition_animation_scale",
+            "animator_duration_scale",
+            "surface_still",
+        ]
+        .map(|name| {
+            fs::read_to_string(dir.join(format!("set-{name}")))
+                .map_or("null".into(), |text| text.trim().to_string())
+        })
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn animations_are_off_while_a_phone_is_claimed_and_then_as_they_were() {
+        let dir = pretend_dir("still");
+        let phones = pretend(&dir);
+        give_settings(&dir);
+        let asks = || fs::read_to_string(dir.join("asks")).map_or(0, |text| text.lines().count());
+        let ask = json!({"agent": "A", "id": "emulator-5554", "seconds": 60});
+        phones.claim(&ask).unwrap();
+        assert_eq!(motion(&dir), ["0", "0", "0", "1.0,0.5,null"]);
+        let before = asks();
+        phones.claim(&ask).unwrap();
+        assert_eq!(asks(), before, "every later step costs nothing");
+        phones.release("emulator-5554", "B");
+        assert_eq!(motion(&dir)[0], "0", "only its holder lets it go");
+        phones.release("emulator-5554", "A");
+        assert_eq!(motion(&dir), ["1.0", "0.5", "null", "null"]);
+
+        // What a person changes while an agent works is theirs.
+        phones.claim(&ask).unwrap();
+        fs::write(dir.join("set-window_animation_scale"), "2.0\n").unwrap();
+        phones.release("emulator-5554", "A");
+        assert_eq!(motion(&dir), ["2.0", "0.5", "null", "null"]);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn animations_come_back_when_nobody_lets_the_phone_go() {
+        let dir = pretend_dir("still-lost");
+        let phones = pretend(&dir);
+        give_settings(&dir);
+        let was = ["1.0", "0.5", "null", "null"];
+        let ask = json!({"agent": "A", "id": "emulator-5554", "seconds": 60});
+        phones.claim(&ask).unwrap();
+        phones.watch();
+        assert_eq!(motion(&dir)[0], "0", "the claim still runs");
+        let phone = phones.get("emulator-5554").expect("the phone");
+        lock(&phone.state).claim.as_mut().unwrap().until = Instant::now();
+        phones.watch();
+        assert_eq!(motion(&dir), was, "the claim ran out");
+
+        // Surface itself stops in the middle, and another one starts.
+        phones.claim(&ask).unwrap();
+        drop((phone, phones));
+        let again = Phones::new(
+            Adb::new(dir.join("adb").to_string_lossy()),
+            Some(dir.join("store")),
+        );
+        again.look();
+        again.watch();
+        assert_eq!(motion(&dir), was, "from what is written on the phone");
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    /// A phone that slides its lock screen away, run by the real command.
+    #[cfg(unix)]
+    #[test]
+    fn a_woken_phone_is_claimed_once_an_app_is_in_front() {
+        let dir = pretend_dir("lock-screen");
+        let phones = pretend(&dir);
+        let wake = r#"*mWakefulness*WAKEUP*)
+    input() { rm asleep; }
+    wm() { :; }
+    dumpsys() { case "$*" in
+      power) [ -e asleep ] || echo mWakefulness=Awake;;
+      "window displays") echo x >> tries
+        if [ $(wc -l < tries) -lt 4 ]; then echo "mCurrentFocus=Window{1 u0 NotificationShade}"
+        else echo "mCurrentFocus=Window{1 u0 org.chat/org.chat.Main}"; fi;;
+    esac; }
+    line="$*"; eval "${line#* shell }"; exit 0;;"#;
+        change_adb(
+            &dir,
+            &[(
+                "  *\"dumpsys window\"*)",
+                &format!("  {wake}\n  *\"dumpsys window\"*)"),
+            )],
+        );
+        let ask = json!({"agent": "A", "id": "emulator-5554", "seconds": 60});
+        let tries = || fs::read_to_string(dir.join("tries")).map_or(0, |text| text.lines().count());
+        phones.claim(&ask).unwrap();
+        assert_eq!(tries(), 0, "a phone that is awake is not waited for");
+        fs::write(dir.join("asleep"), "").unwrap();
+        phones.claim(&ask).unwrap();
+        assert_eq!(tries(), 4, "until the lock screen is gone, and no longer");
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    /// Change the stand-in to have a reader that answers each line it is sent.
+    #[cfg(unix)]
+    fn give_reader(dir: &std::path::Path, answers: &str) {
+        let reader = format!(
+            "*app_process*) echo 'surface ready'; while IFS= read -r q; do case \"$q\" in\n{answers}\nesac; done;;"
+        );
+        change_adb(dir, &[("*app_process*) exit 1;;", &reader)]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_screen_is_read_as_soon_as_a_window_is_in_front() {
+        let dir = pretend_dir("no-window");
+        let phones = pretend(&dir);
+        give_reader(
+            &dir,
+            r#"tree) echo x >> asked; if [ $(wc -l < asked) -lt 4 ] || [ -e hangs ]; then echo "surface none"
+  else echo 'surface ok <hierarchy><node text="Chats" enabled="true" bounds="[0,0][9,9]"></node></hierarchy>'; fi;;"#,
+        );
+        change_adb(
+            &dir,
+            &[(
+                "  *monkey*)",
+                "  *\"uiautomator dump\"*) echo x >> dumped;;\n  *monkey*)",
+            )],
+        );
+        let phone = phones.get("emulator-5554").expect("the phone");
+        assert!(phone.layers().unwrap().json().to_string().contains("Chats"));
+        assert!(!dir.join("dumped").exists(), "the slow way is not taken");
+
+        // An app that hangs as it starts never opens one.
+        fs::write(dir.join("hangs"), "").unwrap();
+        assert!(phone.layers().unwrap().all.is_empty());
+        assert!(!dir.join("dumped").exists());
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_look_after_a_touch_waits_for_another_screen() {
+        let dir = pretend_dir("same-screen");
+        let phones = pretend(&dir);
+        // The old page stays for a while after a touch, as on a slow phone.
+        give_reader(
+            &dir,
+            r#"tree) echo x >> trees; page=Old; [ -e turned ] && [ $(wc -l < trees) -gt 5 ] && page=New
+  echo "surface ok <hierarchy><node package='org.chat' text='$page' enabled='true' bounds='[0,0][90,90]'></node></hierarchy>";;
+  rest) echo "surface ok ";;"#,
+        );
+        let phone = phones.get("emulator-5554").expect("the phone");
+        let look = || {
+            phone.look().unwrap()["screen"]
+                .as_str()
+                .unwrap()
+                .to_string()
+        };
+        let trees = || {
+            fs::read_to_string(dir.join("trees"))
+                .unwrap()
+                .lines()
+                .count()
+        };
+        assert!(look().contains("Old"));
+        assert!(
+            look().contains("Old"),
+            "nothing was done, so nothing is awaited"
+        );
+        assert_eq!(trees(), 2);
+        assert_eq!(phone.act(&json!({"type": "back"}))["ok"], true);
+        fs::write(dir.join("turned"), "").unwrap();
+        assert!(look().contains("New"));
+
+        // A touch that changes nothing is waited for once, and not for ever.
+        assert_eq!(phone.act(&json!({"type": "back"}))["ok"], true);
+        let began = Instant::now();
+        assert!(look().contains("New"));
+        assert!(began.elapsed() < SAME_LIMIT * 2);
+        let before = trees();
+        assert!(look().contains("New"));
+        assert_eq!(trees(), before + 1);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_app_opens_by_its_name() {
+        let dir = pretend_dir("by-name");
+        let phones = pretend(&dir);
+        give_reader(
+            &dir,
+            r#"apps) printf 'surface ok org.chat\tWhats Chat\tcom.google.android.gm\tGmail\ta.mail\tMail\tb.mail\tMail\t\n';;"#,
+        );
+        let phone = phones.get("emulator-5554").expect("the phone");
+        let open = |app: &str| {
+            let out = phone.act(&json!({"type": "open", "app": app}));
+            let detail = out["detail"].as_str().unwrap_or_default().to_string();
+            if out["ok"] == true {
+                Ok(detail)
+            } else {
+                Err(detail)
+            }
+        };
+        let opened = || fs::read_to_string(dir.join("opened")).unwrap_or_default();
+        assert_eq!(open("whatschat").unwrap(), "opened org.chat");
+        assert!(opened().contains("org.chat"), "{}", opened());
+        let before = opened();
+        assert!(open("Mail").unwrap_err().contains("more than one app"));
+        assert!(open("Bank").unwrap_err().contains("no app on this phone"));
+        assert_eq!(opened(), before, "nothing is opened on a guess");
+        open("com.google.android.gm").unwrap();
+        assert!(opened().contains("com.google.android.gm"));
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn claiming_a_known_phone_again_does_not_look_at_every_phone() {
+        let dir = pretend_dir("reclaim");
+        let phones = pretend(&dir);
+        change_adb(
+            &dir,
+            &[(
+                "devices) echo List;",
+                "devices) echo x >> looks; echo List;",
+            )],
+        );
+        let looks = || fs::read_to_string(dir.join("looks")).map_or(0, |text| text.lines().count());
+        let ask = json!({"agent": "A", "id": "emulator-5554", "seconds": 60});
+        phones.claim(&ask).unwrap();
+        let first = looks();
+        assert!(first > 0, "an unknown phone is looked for");
+        // However slow this computer is, that look was just now.
+        *lock(&phones.looked) = Some(Instant::now());
+        phones.claim(&ask).unwrap();
+        assert_eq!(looks(), first);
+        phones
+            .claim(&json!({"agent": "A", "id": "gone"}))
+            .unwrap_err();
+        assert!(looks() > first, "so is another unknown one");
+        let before = looks();
+        *lock(&phones.looked) = Instant::now().checked_sub(Duration::from_secs(6));
+        phones.claim(&ask).unwrap();
+        assert!(looks() > before, "an old list is not trusted");
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn a_claim_outlasts_a_lost_connection() {
         for real in [true, false] {
             let dir = pretend_dir(&format!("lost-{real}"));
@@ -2713,6 +3183,7 @@ printf '%s\n' "$0" /bin/sh 4 sh "$0/emulator" "$0" -no-window > avd/emu-launch-p
                 ((30.0, 40.0), "Send".into(), false),
             ],
             holds: true,
+            ..Look::default()
         };
         let tap = |n: u64, look: u64| phone.act(&json!({"type": "tap", "n": n, "look": look}));
         assert_eq!(tap(1, 7)["ok"], false, "there was no look yet");
