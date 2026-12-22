@@ -2,7 +2,7 @@
 //! elements use a structural path. Supply the observed revision for stale checks.
 use crate::session::{Query, Session};
 use serde_json::{json, Value};
-use surface_core::{hit_test, role_name, Widget};
+use surface_core::{hit_test, role_name, Color, Widget};
 
 impl Session {
     pub fn observation(&self) -> Value {
@@ -31,10 +31,31 @@ impl Session {
         })
     }
 
+    /// Whether a person looking at the screen sees it.
     pub(crate) fn visible(&self, id: usize) -> bool {
         let node = &self.surface.nodes[id];
+        let top = node.frame.intersect(node.clip).y;
+        let covered = self.keyboard.up != Some(id)
+            && self.keyboard_top().is_some_and(|keys| top + 0.5 >= keys);
+        self.shown(id) && !covered
+    }
+
+    /// Whether it is drawn, though the keyboard may cover it.
+    pub(crate) fn shown(&self, id: usize) -> bool {
+        let node = &self.surface.nodes[id];
         let area = node.frame.intersect(node.clip);
-        area.w > 0.5 && area.h > 0.5 && self.clock.opacity > 0.0
+        // A view fades all that is in it.
+        let mut opacity = self.clock.opacity;
+        let mut at = Some(id);
+        while let Some(id) = at {
+            opacity *= self.surface.nodes[id].style.opacity;
+            at = self.surface.nodes[id].parent;
+        }
+        let ink = match node.widget {
+            Widget::Text(_) => node.style.color,
+            _ => Color::rgb(0, 0, 0),
+        };
+        area.w > 0.5 && area.h > 0.5 && ink.scale_alpha(opacity).a > 0
     }
 
     pub(crate) fn action_owner(&self, mut id: usize) -> Option<usize> {
