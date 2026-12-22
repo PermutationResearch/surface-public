@@ -1,7 +1,7 @@
 // One step of a task: look at the phone, ask the model, check its answer
 // against the rules, act. Nothing is kept here. All a step needs is in `task`,
 // `state` and `past`, so any step can be the first one after a restart.
-import { forPerson, hitAt, isSearch, isWeighty, readLines, textAt } from "./screen.mjs";
+import { forPerson, hitAt, isSearch, isVague, isWeighty, readLines, textAt } from "./screen.mjs";
 
 const ACTIONS = [
   "tap", "long_press", "type", "retype", "enter", "scroll", "swipe", "back", "home", "open", "wait", "look_closer", "done", "ask_person",
@@ -25,7 +25,7 @@ const ahead = (then) =>
   (Array.isArray(then) ? then : [])
     .filter((next) => AHEAD.includes(next?.action) && typeof next.target === "string" && typeof next.text === "string")
     .slice(0, MOST_AHEAD)
-    .map(({ action, target, text }) => ({ action, target: target.slice(0, 300), text: text.slice(0, 2000) }));
+    .map(({ action, target, text, weighty }) => ({ action, target: target.slice(0, 300), text: text.slice(0, 2000), weighty: weighty !== false }));
 
 const object = (properties) => ({
   type: "object",
@@ -51,6 +51,7 @@ export const PLAN = object({
       action: { type: "string", enum: AHEAD },
       target: { type: "string", description: "The exact text of the line to act on, on the screen this move is made on, or empty." },
       text: { type: "string", description: "The text or direction the action needs, or empty." },
+      weighty: { type: "boolean", description: "As above, for this move." },
     }),
   },
 });
@@ -71,7 +72,7 @@ Each screen line is: its number, its kind, its text, where it is, and then "on" 
 
 Actions:
 - tap, long_press: a screen line by its number in "line". When no line fits, set line to 0 and give x and y on the picture.
-- type: adds "text" to the focused field, or to the field in "line". retype replaces what the field holds.${ios ? "" : " Plain English letters, digits and signs only."}
+- type: adds "text" to the focused field, or to the field in "line". retype replaces what the field holds.${ios ? "" : " Plain English letters, digits and signs only."} One line at a time, as a new line would press Enter.
 - enter: presses Enter.
 - scroll: "text" is down or up. down shows what is further down.
 - swipe: "text" is left or right, the way the finger moves.
@@ -157,6 +158,8 @@ export function resolve(plan, { lines, look, place, at }) {
     case "retype":
       if (!text) throw Error("there was no text to type");
       if (text.length > 2000) throw Error("type at most 2000 characters in a step");
+      // Typed out, a new line is the Enter key and a tab leaves the field.
+      if (/[\p{Cc}\p{Zl}\p{Zp}]/u.test(text)) throw Error("text cannot hold Enter, a new line or a tab: type one line, and use enter to press Enter");
       // Some fields, such as Android's own for addresses, pass for plain text.
       if (line && !["textbox", "text"].includes(line.role)) throw Error(`line ${line.n} is not a field`);
       return { act: { type: "type", text, ...on, ...(plan.action === "retype" && { replace: true }) }, name: `${plan.action} ${JSON.stringify(text)}`, typed: text };
@@ -239,15 +242,22 @@ async function see({ surface, model, ocr, eyes, serial, signal, settle = 400 }) 
   return { look, lines, picture, read, told, layers };
 }
 
-// The approved step, if the screen still offers exactly that.
-export function renew(approved, { look, lines }) {
-  const { act, app, target, screen } = approved;
-  if (look.app !== app) return null;
-  if (act.type === "key")
-    return (lines.find((line) => line.focused)?.name ?? "") === target.name ? act : null;
-  if (act.n === undefined) return look.screen === screen ? act : null;
-  const same = lines.filter((line) => line.role === target.role && line.name === target.name);
-  return same.length === 1 ? { ...act, n: same[0].n, look: look.look } : null;
+// What a screen says, whatever the places of its lines, which move when the
+// keyboard opens or closes.
+const saying = (screen) => screen.replace(/ at -?\d+,-?\d+(?=( \w+)*$)/gm, "");
+
+// The approved step, if the screen still says all that it said when the owner
+// was asked. The same button can stand under another amount or another name.
+// The lines are cut short and leave out what a field holds, so the whole text
+// of every layer is compared too.
+export function renew(approved, { look, read, layers }) {
+  const { act, app, screen } = approved;
+  const same = (now, then = []) => JSON.stringify(now) === JSON.stringify(then);
+  if (look.app !== app || !same(read.map((r) => r.text), approved.read) || !same(layers.map((layer) => layer.label), approved.labels)) return null;
+  // A place on the picture is only the same place when nothing has moved.
+  if (act.x !== undefined) return look.screen === screen ? act : null;
+  if (saying(look.screen) !== saying(screen)) return null;
+  return act.n === undefined ? act : { ...act, look: look.look };
 }
 
 // What comes back is one of
@@ -255,7 +265,8 @@ export function renew(approved, { look, lines }) {
 //   { proposal, picture }         a person must agree first
 //   { text, outcome }             a step was taken, or refused
 // each with the new `state` and the `usage` of the model.
-// `begin(text)` is called right before the phone is touched and may refuse.
+// `begin(text, state)` is called right before the phone is touched and may
+// refuse. Its state is the one to go on from when no answer comes back.
 export async function step(context) {
   const { task, past, approved, surface, model, ocr, eyes, serial, agent, signal, begin, fast = null } = context;
   const state = { memory: "", typed: [], doubts: 0, repeats: 0, last: "", queue: [], after: null, note: "", calls: { fast: 0, strong: 0 }, strong: false, ...context.state };
@@ -266,7 +277,9 @@ export async function step(context) {
     usage.output += used.output;
   };
   const touch = async (act, text) => {
-    if (!begin(text)) return end({ stopped: true });
+    // Nobody knows then whether the touch happened, so the moves planned after
+    // it are dropped and the model looks for itself.
+    if (!begin(text, { ...state, queue: [] })) return end({ stopped: true });
     const answer = await surface.act(serial, agent, [act]);
     return end({ text, outcome: answer.ok ? "done" : "failed, " + answer.detail });
   };
@@ -295,8 +308,9 @@ export async function step(context) {
         if (line && line.length !== 1) why = line.length ? `there are ${line.length} lines named ${JSON.stringify(next.target)}` : `no line is named ${JSON.stringify(next.target)}`;
         else {
           try {
-            move = resolve({ action: next.action, line: line ? line[0].n : 0, x: 0, y: 0, text: next.text, weighty: false }, { lines, look, place: () => { throw Error("a planned move needs a line"); }, at: () => ({ name: "" }) });
-            if (move.weighty) [move, why] = [null, "the owner must agree to it first"];
+            move = resolve({ action: next.action, line: line ? line[0].n : 0, x: 0, y: 0, text: next.text }, { lines, look, place: () => { throw Error("a planned move needs a line"); }, at: () => ({ name: "" }) });
+            if (move.weighty || (next.weighty !== false && COMMITS.has(next.action))) [move, why] = [null, "the owner must agree to it first"];
+            else if (move.target && next.action !== "enter" && isVague(line[0])) [move, why] = [null, "its name does not say what it agrees to"];
           } catch (error) {
             if (error.name !== "Error" || error.fatal !== undefined) throw error;
             why = error.message;
@@ -469,7 +483,7 @@ export async function step(context) {
       return end({ text: move.name, outcome: "not done yet, the step needs the owner, so the strong model decides it" });
     }
     const proposal = {
-      act: move.act, name: move.name, app: look.app, screen: look.screen, typed: state.typed,
+      act: move.act, name: move.name, app: look.app, screen: look.screen, read: read.map((r) => r.text), labels: seen.layers.map((layer) => layer.label), typed: state.typed,
       target: { name: "", role: "", ...move.target }, seen: plan.seen.slice(0, 500),
     };
     return end({ proposal, picture: (picture ?? (await surface.picture(serial, signal)))?.png ?? null });
