@@ -39,6 +39,9 @@ jobs:
         if: runner.os != 'Windows'
         # Suites that need sample apps or a GPU skip themselves, so a count
         # makes sure that the rest did run.
+        env:
+          # The runner also has a plain Chromium, which exits at once there.
+          SURFACE_CHROME: ${{ runner.os == 'Linux' && 'google-chrome' || '' }}
         run: python scripts/check-standalone.py --at-least 160
       - run: cargo test --workspace --locked
       - run: cargo build --locked --release -p surface-cli

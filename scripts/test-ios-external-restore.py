@@ -3,6 +3,7 @@ import os
 from pathlib import Path
 import plistlib
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -75,6 +76,7 @@ class ExternalRestore(unittest.TestCase):
         return subprocess.run(["python3", "scripts/ios-external-restore.py", "TestPhone"],
                               env=env, timeout=25, capture_output=True, text=True)
 
+    @unittest.skipUnless(sys.platform == 'darwin', 'the restore keeps its state in /private/tmp')
     def test_copy_state_after_shutdown(self):
         result = self.restore()
         self.assertEqual(result.returncode, 0, result.stderr)
