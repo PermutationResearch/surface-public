@@ -66,15 +66,22 @@ pub(crate) fn append(dir: &Path, date: &str, line: &str, tree: &str) -> Result<B
         .map_err(|e| e.to_string())?;
     let offset = main.metadata().map_err(|e| e.to_string())?.len();
     // Commit the authoritative record last. Never acknowledge a failed write.
-    export
-        .write_all(tree.as_bytes())
-        .map_err(|e| e.to_string())?;
-    main.write_all(format!("{line}\n").as_bytes())
-        .map_err(|e| e.to_string())?;
+    add(&mut export, tree)?;
+    add(&mut main, &format!("{line}\n"))?;
     Ok(Body::Disk {
         file: path,
         offset,
         bytes: line.len(),
+    })
+}
+
+/// Write all of it or, as on a full disk, leave the file as it was. The next
+/// record would otherwise be glued to a part of this one.
+fn add(file: &mut File, text: &str) -> Result<(), String> {
+    let before = file.metadata().map_err(|e| e.to_string())?.len();
+    file.write_all(text.as_bytes()).map_err(|e| {
+        let _ = file.set_len(before);
+        e.to_string()
     })
 }
 
@@ -91,23 +98,41 @@ pub(crate) fn recover(
         .collect::<Result<Vec<_>, _>>()
         .map_err(|e| e.to_string())?;
     files.sort();
+    files.retain(|file| file.extension().and_then(|s| s.to_str()) == Some("jsonl"));
+    let last = files.last().cloned();
     for file in files {
-        if file.extension().and_then(|s| s.to_str()) != Some("jsonl") {
-            continue;
-        }
         let mut reader = BufReader::new(File::open(&file).map_err(|e| e.to_string())?);
         let mut offset = 0;
-        let mut buf = String::new();
+        let mut buf = Vec::new();
         loop {
             buf.clear();
-            let bytes = reader.read_line(&mut buf).map_err(|e| e.to_string())?;
+            let bytes = reader
+                .read_until(b'\n', &mut buf)
+                .map_err(|e| e.to_string())?;
             if bytes == 0 {
                 break;
             }
-            if !buf.ends_with('\n') {
-                return Err(format!("incomplete chat record at byte {offset}"));
+            if !buf.ends_with(b"\n") {
+                if last.as_ref() != Some(&file) {
+                    return Err(format!("incomplete chat record at byte {offset}"));
+                }
+                // Surface was stopped while it wrote this, so nobody was told that
+                // it is saved. It must not stay in the way of all that was.
+                let mut file = OpenOptions::new()
+                    .append(true)
+                    .open(&file)
+                    .map_err(|e| e.to_string())?;
+                if serde_json::from_slice::<Record>(&buf).is_err() {
+                    file.set_len(offset).map_err(|e| e.to_string())?;
+                    break;
+                }
+                // Only the end of its line is missing.
+                file.write_all(b"\n").map_err(|e| e.to_string())?;
+                reader
+                    .read_until(b'\n', &mut buf)
+                    .map_err(|e| e.to_string())?;
             }
-            let record = serde_json::from_str(&buf)
+            let record = serde_json::from_slice(&buf)
                 .map_err(|e| format!("invalid chat record at byte {offset}: {e}"))?;
             visit(
                 record,
@@ -117,7 +142,7 @@ pub(crate) fn recover(
                     bytes,
                 },
             )?;
-            offset += bytes as u64;
+            offset += buf.len() as u64;
         }
     }
     Ok(())

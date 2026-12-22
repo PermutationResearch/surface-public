@@ -217,12 +217,24 @@ class Android:
 
     def empty(self):
         """Delete what the focused field holds. Android gives a password as dots, so
-        its length is known here, but nobody else is told."""
-        field = next((item for item in self.nodes() if item.get('focused') == 'true'), None)
-        length = 0 if field is None else len(field.get('text', ''))
-        if length:
-            # To the end first, as deleting goes backwards from the cursor.
-            self.shell('input', 'keyevent', 123, *[67] * min(length, 500))
+        its length is known here, but nobody else is told. A field that keeps
+        something of its own, such as the $ of an amount, is left with that."""
+        def held():
+            field = next((item for item in self.nodes() if item.get('focused') == 'true'), None)
+            return 0 if field is None else len(field.get('text', ''))
+        left = held()
+        for _ in range(40):
+            before = left
+            # To the end first, as deleting goes backwards from the cursor. That is
+            # the end of a line only, so what follows it is deleted as well.
+            for first, key in (([123], 67), ([], 112)):
+                if not left:
+                    return
+                self.shell('input', 'keyevent', *first, *[key] * min(left, 500))
+                left = held()
+            if left >= before:
+                return
+        raise Failure(409, 'There is too much text in this field to replace it')
 
     def tree(self):
         layers = []

@@ -1,6 +1,22 @@
-import { test } from "node:test";
+import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
-const base = "http://127.0.0.1:8791";
+import { spawn } from "node:child_process";
+import { fileURLToPath } from "node:url";
+const port = 18794;
+const base = "http://127.0.0.1:" + port;
+let server;
+before(async () => {
+  server = spawn(process.execPath, [fileURLToPath(new URL("../server.mjs", import.meta.url))], {
+    // No phone of this computer is asked for anything.
+    env: { ...process.env, SOCIAL_VISION_PORT: String(port), SOCIAL_VISION_ADB: fileURLToPath(new URL("fake-adb.mjs", import.meta.url)) },
+    stdio: ["ignore", "pipe", "inherit"],
+  });
+  await new Promise((ready, fail) => {
+    server.stdout.once("data", ready);
+    server.once("exit", () => fail(Error("server exited before it was ready")));
+  });
+});
+after(() => server.kill());
 const headers = {
   "Sec-Fetch-Site": "cross-site",
   "Sec-Fetch-Mode": "navigate",

@@ -1,7 +1,7 @@
 // One step of a task: look at the phone, ask the model, check its answer
 // against the rules, act. Nothing is kept here. All a step needs is in `task`,
 // `state` and `past`, so any step can be the first one after a restart.
-import { forPerson, hitAt, isSearch, isVague, isWeighty, readLines, steady, textAt } from "./screen.mjs";
+import { forPerson, hitAt, isSearch, isVague, isWeighty, namesAlong, readLines, steady, textAt } from "./screen.mjs";
 
 const ACTIONS = [
   "tap", "long_press", "type", "retype", "enter", "scroll", "swipe", "back", "home", "open", "wait", "look_closer", "done", "ask_person",
@@ -9,7 +9,7 @@ const ACTIONS = [
 
 // Only these can commit to something. A model that is careful about waiting or
 // scrolling must not wake the owner for it.
-const COMMITS = new Set(["tap", "long_press", "enter", "swipe"]);
+const COMMITS = new Set(["tap", "long_press", "enter", "swipe", "open"]);
 
 // Moves the model can plan ahead. Each is made without asking it again, on the
 // screen that the move before leads to, only when that screen lists the line
@@ -156,13 +156,17 @@ export function instant(goal, platform = "android") {
   return platform === "ios" || (the && !called) || !NAME.test(app) || MORE.test(app) ? null : { action: "open", text: app };
 }
 
+// A page's address can carry what the phone shows to somebody else, or do
+// something by being opened. The front page of a site says little more than its name.
+const isPlainSite = (address) => /^https?:\/\/[a-z0-9.-]+\/?$/i.test(address);
+
 const MORE = /\b(and|then|to|with|in|on|from|for|about|et|puis|avec|dans|sur|pour)\b/i;
 const PACKAGE = /^[A-Za-z]\w*(\.\w+)+$/;
 const NAME = /^[\p{L}\p{N}][\p{L}\p{N}\p{M} .&+'’!()-]{0,59}$/u;
 
 // The model's answer as actions for the phone, with a name for people to read.
 // Throws a plain sentence, which the model reads as the outcome of its step.
-export function resolve(plan, { lines, look, place, at }) {
+export function resolve(plan, { lines, look, place, at, layers = [], goal = "" }) {
   const line = plan.line > 0 ? lines.find((line) => line.n === plan.line) : null;
   if (plan.line > 0 && !line) throw Error(`there is no line ${plan.line} on the screen`);
   const on = line ? { n: line.n, look: look.look } : null;
@@ -198,13 +202,15 @@ export function resolve(plan, { lines, look, place, at }) {
       if (text !== "left" && text !== "right") throw Error("swipe needs left or right");
       const ends = [0.85, 0.15].map((part) => [Math.round(look.width * part), Math.round(look.height * 0.5)]);
       const [from, to] = text === "left" ? ends : ends.reverse();
-      return { act: { type: "swipe", from, to, ms: 250 }, name: "swipe " + text };
+      // The words of a "slide to pay" can be anywhere on its way.
+      const name = namesAlong(layers, from, to).find(isWeighty);
+      return { act: { type: "swipe", from, to, ms: 250 }, name: "swipe " + text, weighty: Boolean(name), ...(name && { target: { name, role: "" } }) };
     }
     case "back":
     case "home":
       return { act: { type: plan.action }, name: `go ${plan.action}` };
     case "open":
-      if (/^https?:\/\/\S+$/.test(text)) return { act: { type: "open", url: text }, name: "open " + text };
+      if (/^https?:\/\/\S+$/.test(text)) return { act: { type: "open", url: text }, name: "open " + text, weighty: !isPlainSite(text) && !goal.includes(text) };
       if (PACKAGE.test(text) || (look.platform !== "ios" && NAME.test(text))) return { act: { type: "open", app: text }, name: "open " + text };
       throw Error(look.platform === "ios" ? "open needs an app's bundle id, or an https address" : "open needs an app's name or package name, or an https address");
     case "wait":
@@ -383,7 +389,7 @@ export async function step(context) {
       if (last.outcome === "done" && missing()) return end(stop("failed", `${last.text}: the app did not stay open`));
       return end(last.outcome === "done" ? { status: "done", result: `Done: ${last.text}.` } : stop("failed", `${last.text}: ${last.outcome ?? "it may not have happened"}`));
     }
-    const move = resolve({ ...command, line: 0, x: 0, y: 0, weighty: false }, { lines, look, place: () => [0, 0], at: () => ({ name: "" }) });
+    const move = resolve({ ...command, line: 0, x: 0, y: 0, weighty: false }, { lines, look, place: () => [0, 0], at: () => ({ name: "" }), goal: task.goal });
     return touch(move.act, move.name);
   }
 
@@ -432,7 +438,7 @@ export async function step(context) {
     if (early || !EARLY.has(part?.action) || (part.weighty && COMMITS.has(part.action))) return;
     let move;
     try {
-      move = resolve(part, { lines, look, place, at });
+      move = resolve(part, { lines, look, place, at, layers: seen.layers, goal: task.goal });
     } catch {
       return;
     }
@@ -510,7 +516,7 @@ export async function step(context) {
 
   let move;
   try {
-    move = resolve(plan, { lines, look, place, at });
+    move = resolve(plan, { lines, look, place, at, layers: seen.layers, goal: task.goal });
   } catch (error) {
     if (error.name !== "Error" || error.fatal !== undefined) throw error;
     return end({ text: plan.action, outcome: "refused, " + error.message });

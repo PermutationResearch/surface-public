@@ -109,7 +109,8 @@ export function checkGoal(input) {
 
 // Why the owner must agree to an action first, or null. The model is not asked:
 // a small one cannot be trusted to say so.
-export function needsYes(act, { elements }) {
+// `seen` is the text read off the picture of a screen that lists little.
+export function needsYes(act, { elements }, seen = []) {
   if (act.type === "key" && act.key === "enter") {
     const field = elements.find((e) => e.focused && e.editable);
     return field && isSearch(field.purpose) ? null : "Enter can send what was typed.";
@@ -125,7 +126,15 @@ export function needsYes(act, { elements }) {
   // A button without a name is known by the text on it.
   let own = target?.label ? [target.label] : labels(under.slice(under.indexOf(target) + 1));
   if (!own.length && target) own = labels(elements.filter((e) => within(e, target.box)));
-  if ([...labels(under), ...own].some(isWeighty)) return "It sends, buys, deletes or agrees to something, or others will see it.";
+  const weighty = "It sends, buys, deletes or agrees to something, or others will see it.";
+  if ([...labels(under), ...own].some(isWeighty)) return weighty;
+  // An app that draws its own buttons does not list them, and nobody says where
+  // on the picture such a text is. So any of them can be the one touched, unless
+  // the finger is on something too small to hold more than itself.
+  const size = ([x1, y1, x2, y2]) => (x2 - x1) * (y2 - y1);
+  const drawn = !target || size(target.box) * 4 >= Math.max(...elements.map((e) => size(e.box)));
+  const listed = new Set(elements.map((e) => e.label));
+  if (drawn && seen.some((text) => !listed.has(text) && isWeighty(text))) return weighty;
   return own.every((name) => isVague({ name })) ? "Its name does not say what it does." : null;
 }
 
@@ -153,7 +162,7 @@ export async function step(phones, serial, input, signal, ask = askModel, read =
   const plan = parsePlan(await ask(planPrompt(goal, screen, history, seen), signal), screen);
   const out = { done: Boolean(plan.done), note: plan.note, log: plan.log ?? plan.note };
   if (plan.done) return out;
-  const why = needsYes(plan.act, screen);
+  const why = needsYes(plan.act, screen, seen);
   if (why) {
     const id = randomUUID();
     open.set(serial, { id, act: plan.act, note: out.note, log: out.log, mark: screen.mark, seen: steady(seen) });

@@ -65,6 +65,32 @@ test("an agent can mount a live screen and drive it over HTTP", async (t) => {
   assert.equal((await fetch(`${base}/sessions/${created.id}`, { headers: { Host: host } })).status, 404);
 });
 
+test("a web page of another site cannot open a screen", async (t) => {
+  process.env.SURFACE_RN_ROOT = root;
+  const server = createRnServer();
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  t.after(() => server.close());
+  const { port } = server.address();
+  const status = (headers, body = '{"path":"examples/Tickets.jsx"}') =>
+    new Promise((resolve, reject) => {
+      const req = request({ host: "127.0.0.1", port, method: "POST", path: "/sessions", headers }, (res) => {
+        res.resume();
+        resolve(res.statusCode);
+      });
+      req.on("error", reject);
+      req.end(body);
+    });
+  const json = { "Content-Type": "application/json; charset=utf-8" };
+  assert.equal(await status(json), 200);
+  assert.equal(await status({ ...json, Origin: "http://localhost:8787" }), 200);
+  // A page can send this one without asking the server first.
+  assert.equal(await status({ "Content-Type": "text/plain;x=application/json" }), 415);
+  for (const Origin of ["https://evil.example", "http://localhost.evil.example", "null"]) assert.equal(await status({ ...json, Origin }), 403, Origin);
+  assert.equal(await status({ ...json, "Sec-Fetch-Site": "cross-site" }), 403);
+  const long = JSON.stringify({ path: "examples/Tickets.jsx", more: "x".repeat(200_000) });
+  assert.notEqual(await status({ ...json, "Transfer-Encoding": "chunked" }, long), 200, "a long body without a length");
+});
+
 async function freePort() {
   const probe = createServer().listen(0, "127.0.0.1");
   await once(probe, "listening");

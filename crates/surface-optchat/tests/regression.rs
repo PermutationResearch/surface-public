@@ -102,6 +102,43 @@ fn history_recovers_zoom_and_summary_without_rewriting_messages() {
 }
 
 #[test]
+fn a_record_that_was_cut_off_does_not_lose_the_chat() {
+    let dir = std::env::temp_dir().join(format!("surface-chat-torn-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let open = || {
+        let mut chat = Chat::new("test", 4);
+        chat.attach_log_dir(&dir).map(|()| chat)
+    };
+    std::fs::create_dir(&dir).unwrap();
+    let mut chat = open().unwrap();
+    for text in ["one", "two \u{e9}"] {
+        chat.append("agent", text, Facts::excerpt(text)).unwrap();
+    }
+    drop(chat);
+    let file = std::fs::read_dir(dir.join("main")).unwrap().next();
+    let file = file.unwrap().unwrap().path();
+    let whole = std::fs::read(&file).unwrap();
+    let first = whole.iter().position(|b| *b == b'\n').unwrap() + 1;
+    // Also in the middle of a letter, and right before the end of the line.
+    let letter = whole.iter().rposition(|b| *b == 0xa9).unwrap();
+    for (end, kept) in [(first + 1, 1), (letter, 1), (whole.len() - 1, 2)] {
+        std::fs::write(&file, &whole[..end]).unwrap();
+        let mut chat = open().unwrap_or_else(|why| panic!("cut at {end}: {why}"));
+        assert_eq!(chat.len(), kept, "cut at {end}");
+        chat.append("agent", "after", Facts::empty()).unwrap();
+        drop(chat);
+        assert_eq!(open().unwrap().len(), kept + 1, "cut at {end}");
+    }
+    // One in the middle is not something that a stop explains.
+    let mut broken = whole.clone();
+    broken[first - 2] = b'x';
+    std::fs::write(&file, &broken).unwrap();
+    assert!(open().is_err());
+    assert_eq!(std::fs::read(&file).unwrap(), broken, "it is left alone");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
 fn failed_write_is_reported_without_adding_a_message() {
     let path = std::env::temp_dir().join(format!("surface-io-failure-{}", std::process::id()));
     std::fs::create_dir(&path).unwrap();

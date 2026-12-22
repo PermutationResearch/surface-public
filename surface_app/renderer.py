@@ -42,7 +42,11 @@ class Renderer:
                 '--disable-default-apps', '--disable-dev-shm-usage', '--disable-notifications',
                 '--disable-breakpad', '--disable-features=MediaRouter,Translate',
                 '--proxy-server=http://127.0.0.1:0', '--proxy-bypass-list=<-loopback>',
-                '--host-resolver-rules=MAP * ~NOTFOUND', '--mute-audio', 'about:blank']
+                '--host-resolver-rules=MAP * ~NOTFOUND',
+                # Calls between browsers go around the proxy otherwise. Older ones know
+                # only the second name.
+                '--webrtc-ip-handling-policy=disable_non_proxied_udp',
+                '--force-webrtc-ip-handling-policy=disable_non_proxied_udp', '--mute-audio', 'about:blank']
         incoming, outgoing = os.pipe()
         replies, events = os.pipe()
         # dup2(fd, fd) leaves Python's close-on-exec flag set on macOS.
@@ -112,6 +116,8 @@ class Renderer:
                             self.responses.put(msg)
                         elif msg.get('method') == 'Fetch.requestPaused':
                             self.respond(msg)
+                        elif msg.get('method') == 'Page.javascriptDialogOpening':
+                            self.dismiss(msg)
                         elif msg.get('method') == 'Runtime.exceptionThrown':
                             detail = msg['params']['exceptionDetails']
                             self.log.append(detail.get('exception',{}).get('description',detail['text'])[:180])
@@ -119,6 +125,14 @@ class Renderer:
             pass
         finally:
             self.responses.put(None)
+
+    def dismiss(self, msg):
+        """The page stands still until its dialog is closed, and nobody sees one here.
+        Nothing is agreed to but leaving the page, which is what was asked for."""
+        kind, text = (msg['params'].get(key, '') for key in ('type', 'message'))
+        self.log.append(f'Closed the {kind} dialog: {text}'[:180])
+        self.send(dict(id=0, sessionId=msg['sessionId'], method='Page.handleJavaScriptDialog',
+                       params=dict(accept=kind in ('alert', 'beforeunload'))))
 
     def respond(self, msg):
         params = msg['params']

@@ -51,7 +51,7 @@ Agents and scripts use the same bridge from the command line:
     node phones.mjs screen <phone> out.png
     node phones.mjs act <phone> '{"type":"tap","x":540,"y":1200}'
 
-Actions are `tap`, `swipe`, `key`, `text` and `open` (an app package). These do what they are told and ask nobody, as do your own taps on the page. Only the agent's steps wait for a yes. The rules know English and French button names, and do not cover swipes: in an app where a swipe likes or deletes, stay with the phone.
+Actions are `tap`, `swipe`, `key`, `text` and `open` (an app package). These do what they are told and ask nobody, as do your own taps on the page. Only the agent's steps wait for a yes. The rules know English and French button names, also when they are only drawn on the picture, and do not cover swipes: in an app where a swipe likes or deletes, stay with the phone.
 
 Every action and agent step is appended to a Surface chat for that phone (`var/phone-chats.json` maps phones to chat IDs), so the history survives restarts; typed text is logged by length only. The wall is reachable from this Mac only, like the rest of the dashboard.
 

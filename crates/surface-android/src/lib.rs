@@ -135,6 +135,9 @@ struct Look {
     targets: Vec<((f32, f32), String, bool)>,
     /// Cleared by anything that may show another screen.
     holds: bool,
+    /// The text field that was touched last, as long as nothing else was done.
+    /// The keyboard it brings up can move every line, but it takes what is typed.
+    tapped: Option<usize>,
     /// The lines as they were given.
     text: String,
     /// When something was done since that should show something else.
@@ -146,6 +149,21 @@ struct Claim {
     agent: String,
     length: Duration,
     until: Instant,
+    /// Its agent has the phone do something now, which can outlast `until`.
+    working: bool,
+}
+
+impl Claim {
+    fn holds(&self) -> bool {
+        self.working || self.until > Instant::now()
+    }
+
+    /// What its agent asked for is over, so its time starts again.
+    fn rest(&mut self) {
+        if std::mem::take(&mut self.working) {
+            self.until = Instant::now() + self.length;
+        }
+    }
 }
 
 #[derive(Debug, Default)]
@@ -704,6 +722,7 @@ impl Phone {
             state.misses = 0;
             state.replaced = false;
             state.look.holds = false;
+            state.look.tapped = None;
             state.app.clone()
         };
         let took = since.map(|since| format!("started in {} s", since.elapsed().as_secs()));
@@ -746,7 +765,8 @@ impl Phone {
         // one that runs is somebody else's, and stays.
         if let Some(mut program) = power.program.take() {
             if matches!(program.try_wait(), Ok(None)) {
-                let _ = self.close(QUICK);
+                // It is ended right after, so it gets no long time to answer.
+                let _ = self.close(PROBE);
                 let _ = program.kill();
                 let _ = program.wait();
             }
@@ -907,7 +927,13 @@ impl Phone {
     /// The screen as a short numbered list. An agent acts on a line with
     /// `{"type": "tap", "n": 3, "look": 7}`.
     pub fn look(&self) -> Result<Value, String> {
-        let moved = lock(&self.state).look.moved;
+        let (moved, before) = {
+            let state = lock(&self.state);
+            (
+                state.look.moved,
+                (!state.busy).then_some(state.activity.count),
+            )
+        };
         let mut layers = self.layers()?;
         let (mut targets, mut text) = layers.targets();
         // A slow phone still shows the screen from before a touch, at rest.
@@ -926,6 +952,8 @@ impl Phone {
             self.see_app();
         }
         let mut state = lock(&self.state);
+        // Whatever was done while the screen was read may show another by now.
+        let still = !state.busy && before == Some(state.activity.count);
         state.look = Look {
             number: state.look.number + 1,
             targets: targets
@@ -938,9 +966,10 @@ impl Phone {
                     )
                 })
                 .collect(),
-            holds: true,
+            holds: still,
+            tapped: None,
             text: text.clone(),
-            moved: None,
+            moved: state.look.moved.filter(|_| !still),
         };
         let (width, height) = self.size_in(&state);
         Ok(
@@ -1011,11 +1040,13 @@ impl Phone {
         if !matches!(word(value, "type"), "wait" | "assert") {
             let mut state = lock(&self.state);
             let field = line(value)
-                .and_then(|n| state.look.targets.get(n - 1))
-                .is_some_and(|target| target.2);
-            state.look.holds &= field && word(value, "type") == "tap";
-            // What is typed is never in the lines, so it changes none of them.
-            if result.is_ok() && !state.look.holds && word(value, "type") != "type" {
+                .filter(|_| result.is_ok() && word(value, "type") == "tap")
+                .filter(|n| state.look.targets.get(n - 1).is_some_and(|to| to.2));
+            state.look.holds = false;
+            state.look.tapped = field;
+            // What is typed is never in the lines, so it changes none of them, and
+            // a field that is touched may well leave them as they were.
+            if result.is_ok() && field.is_none() && word(value, "type") != "type" {
                 state.look.moved = Some(Instant::now());
             }
         }
@@ -1028,6 +1059,9 @@ impl Phone {
             Err(detail) => (false, detail.clone()),
         };
         state.busy = false;
+        if let Some(claim) = &mut state.claim {
+            claim.rest();
+        }
         state.activity.end(ok, &detail);
         let open = state.notes.waiting();
         json!({"ok": ok, "detail": detail, "app": state.app, "open_notes": open})
@@ -1197,10 +1231,49 @@ impl Phone {
         Ok((x, y))
     }
 
+    /// The name of the line this action is about, when it is the text field that
+    /// was touched just before and so has the focus.
+    fn tapped(&self, value: &Value) -> Option<String> {
+        let state = lock(&self.state);
+        let given = value.get("look").and_then(Value::as_u64);
+        let n = line(value).filter(|n| state.look.tapped == Some(*n))?;
+        (given.is_none_or(|given| given == state.look.number))
+            .then(|| state.look.targets[n - 1].1.clone())
+    }
+
+    /// Delete what the field with the focus holds. A field of several lines only
+    /// goes to the end of one, so what follows is deleted as well. One that keeps
+    /// something of its own, such as the $ of an amount, is left with that.
+    fn empty(&self) -> Result<(), String> {
+        let held = || {
+            let layers = self.layers()?;
+            let field = layers.all.iter().find(|layer| layer.focused);
+            Ok::<_, String>(field.map_or(0, layers::Layer::held))
+        };
+        let mut left = held()?;
+        for _ in 0..40 {
+            let before = left;
+            for (first, key) in [("MOVE_END ", "DEL "), ("", "FORWARD_DEL ")] {
+                if left == 0 {
+                    return Ok(());
+                }
+                let keys = key.repeat(left.min(500));
+                self.hand(&format!("input keyevent {first}{keys}"))?;
+                left = held()?;
+            }
+            if left >= before {
+                return Ok(());
+            }
+        }
+        Err("there is too much text in this field to replace it".into())
+    }
+
     fn type_text(&self, value: &Value, query: &Query) -> Result<String, String> {
         let text = word(value, "text");
         if let Some(sim) = &self.sim {
-            if query.is_set() || value.get("n").is_some() {
+            if let Some(name) = self.tapped(value) {
+                self.say(format!("Typing in {name}"));
+            } else if query.is_set() || value.get("n").is_some() {
                 let at = self.aim(value, query, "Typing in")?;
                 sim.tap(at)?;
                 sleep(Duration::from_millis(400));
@@ -1219,7 +1292,9 @@ impl Phone {
         if let Some(odd) = text.chars().find(|ch| !matches!(ch, ' '..='~')) {
             return Err(format!("the phone's keyboard command cannot type {odd:?}, only plain English letters, digits and signs"));
         }
-        if query.is_set() || value.get("n").is_some() {
+        if let Some(name) = self.tapped(value) {
+            self.say(format!("Typing in {name}"));
+        } else if query.is_set() || value.get("n").is_some() {
             self.aim(value, query, "Typing in")
                 .and_then(|(x, y)| self.hand(&format!("input tap {x:.0} {y:.0}")))?;
             sleep(Duration::from_millis(400));
@@ -1227,18 +1302,7 @@ impl Phone {
             self.say("Typing");
         }
         if value.get("replace").and_then(Value::as_bool) == Some(true) {
-            let layers = self.layers()?;
-            let length = layers
-                .all
-                .iter()
-                .find(|layer| layer.focused)
-                .map_or(0, |layer| layer.length);
-            if length > 0 {
-                self.hand(&format!(
-                    "input keyevent MOVE_END {}",
-                    "DEL ".repeat(length.min(500))
-                ))?;
-            }
+            self.empty()?;
         }
         // `input text` reads %s as a space. A % before an s is sent on its own.
         for piece in text.split_inclusive('%') {
@@ -1399,14 +1463,13 @@ impl Phone {
         let name = quote(app);
         let main = "-a android.intent.action.MAIN -c android.intent.category.LAUNCHER";
         let out = self.hand(&format!(
-            "a=$(cmd package resolve-activity --brief {main} {name} 2>/dev/null | tail -n 1); case \"$a\" in {name}/*) am start -n \"$a\" {main} -f 0x10200000;; *) monkey -p {name} -c android.intent.category.LAUNCHER 1;; esac"
-        ));
-        match out {
-            Ok(out) if out.contains("Events injected: 1") => Ok(format!("opened {app}")),
-            Ok(out) if out.contains("Starting:") && !out.contains("Error") => {
-                Ok(format!("opened {app}"))
-            }
-            _ => Err(format!("{app} is not installed on this phone")),
+            "a=$(cmd package resolve-activity --brief {main} {name} 2>/dev/null | tail -n 1); case \"$a\" in {name}/*) am start -n \"$a\" {main} -f 0x10200000;; *) monkey -p {name} -c android.intent.category.LAUNCHER 1;; esac 2>&1; true"
+        ))?;
+        if out.contains("Events injected: 1") || out.contains("Starting:") && !out.contains("Error")
+        {
+            Ok(format!("opened {app}"))
+        } else {
+            Err(format!("{app} is not installed on this phone"))
         }
     }
 
@@ -1419,12 +1482,16 @@ impl Phone {
         }
     }
 
-    /// End an agent's claim.
-    pub fn release(&self, agent: &str) {
+    /// End an agent's claim. False when another agent has the phone.
+    pub fn release(&self, agent: &str) -> bool {
         let mut state = lock(&self.state);
-        if state.claimed_by() == Some(agent) {
+        let free = state
+            .claimed_by()
+            .is_none_or(|holder| holder == clip(agent, 60));
+        if free {
             state.claim = None;
         }
+        free
     }
 
     pub fn notes(&self) -> Value {
@@ -1446,7 +1513,7 @@ impl Phone {
 impl State {
     fn claimed_by(&self) -> Option<&str> {
         let claim = self.claim.as_ref()?;
-        (claim.until > Instant::now()).then_some(claim.agent.as_str())
+        claim.holds().then_some(claim.agent.as_str())
     }
 
     /// A claim keeps other agents away. A person at the page may always step in.
@@ -1460,6 +1527,7 @@ impl State {
         }
         if let Some(claim) = &mut self.claim {
             claim.until = Instant::now() + claim.length;
+            claim.working = true;
         }
         Ok(())
     }
@@ -2040,16 +2108,11 @@ impl Phones {
             (wants.is_empty() || phone.serial == wants) && phone.check_on().is_ok()
         });
         // Its own first, then the one that has rested longest.
-        phones.sort_by_key(|phone| {
+        // Each is asked once, as others act on these phones meanwhile.
+        phones.sort_by_cached_key(|phone| {
             let state = lock(&phone.state);
-            let rested = state
-                .activity
-                .acted
-                .map_or(Duration::MAX, |at| at.elapsed());
-            (
-                state.claimed_by() != Some(agent.as_str()),
-                std::cmp::Reverse(rested),
-            )
+            let others = state.claimed_by() != Some(agent.as_str());
+            (others, state.activity.acted)
         });
         for phone in phones {
             let list = lock(&self.list);
@@ -2068,6 +2131,7 @@ impl Phones {
                 agent,
                 length,
                 until: Instant::now() + length,
+                working: state.claim.as_ref().is_some_and(|claim| claim.working),
             });
             drop(state);
             drop(list);
@@ -2078,13 +2142,15 @@ impl Phones {
         Err("every phone is taken or off".into())
     }
 
-    /// End an agent's claim, also while its phone is away. False without such a phone.
+    /// End an agent's claim, also while its phone is away. False without such a
+    /// phone, or when another agent has it.
     pub fn release(&self, serial: &str, agent: &str) -> bool {
         if let Some(phone) = self.get(serial) {
-            phone.release(agent);
+            let free = phone.release(agent);
             phone.match_claim();
-            return true;
+            return free;
         }
+        let agent = clip(agent, 60);
         let mut away = lock(&self.away);
         let before = away.len();
         away.retain(|_, held| held.serial != serial || held.claim.agent != agent);
@@ -2109,9 +2175,11 @@ impl Phones {
             return;
         };
         let mut away = lock(&self.away);
-        away.retain(|_, held| held.claim.until > Instant::now());
+        away.retain(|_, held| held.claim.holds());
         let claim = lock(&phone.state).claim.take();
-        if let Some(claim) = claim {
+        if let Some(mut claim) = claim {
+            // Nothing tells it here when that is over.
+            claim.rest();
             let serial = serial.into();
             away.insert(phone.identity(), Away { serial, claim });
         }
@@ -2331,10 +2399,9 @@ impl Phones {
     /// The same numbers for a monitoring program, in Prometheus's text form.
     pub fn metrics(&self) -> String {
         *lock(&self.asked) = Some(Instant::now());
-        let phones: Vec<Value> = lock(&self.list)
-            .values()
-            .map(|phone| phone.summary())
-            .collect();
+        // A phone can take a while to answer, and the list is for all of them.
+        let phones: Vec<Arc<Phone>> = lock(&self.list).values().cloned().collect();
+        let phones: Vec<Value> = phones.iter().map(|phone| phone.summary()).collect();
         let mut out = String::new();
         let mut add = |name: &str, kind: &str, get: &dyn Fn(&Value) -> Value| {
             out += &format!("# TYPE surface_phone_{name} {kind}\n");
@@ -2941,6 +3008,103 @@ printf '%s\n' "$0" /bin/sh 4 sh "$0/emulator" "$0" -no-window > avd/emu-launch-p
         fs::remove_dir_all(&dir).unwrap();
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn a_claim_lasts_as_long_as_the_action_it_is_for() {
+        let dir = pretend_dir("long-action");
+        let phones = pretend(&dir);
+        phones.claim(&json!({"agent": "A", "seconds": 5})).unwrap();
+        let phone = phones.get("emulator-5554").unwrap();
+        let other = || phones.claim(&json!({"agent": "B"}));
+        thread::scope(|scope| {
+            let long =
+                scope.spawn(|| phone.act(&json!({"type": "wait", "ms": 1500, "agent": "A"})));
+            while !lock(&phone.state).busy {
+                sleep(Duration::from_millis(5));
+            }
+            lock(&phone.state).claim.as_mut().unwrap().until = Instant::now();
+            assert!(other().is_err(), "A still works on it");
+            assert_eq!(long.join().unwrap()["ok"], true);
+        });
+        assert!(other().is_err(), "its time starts when the action ends");
+        lock(&phone.state).claim.as_mut().unwrap().until = Instant::now();
+        assert!(other().is_ok());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn only_the_agent_that_has_a_phone_lets_it_go() {
+        let dir = pretend_dir("let-go");
+        let phones = pretend(&dir);
+        let long = "a".repeat(70) + " ";
+        phones.claim(&json!({"agent": long})).unwrap();
+        assert!(!phones.release("emulator-5554", "B"));
+        assert!(phones.claim(&json!({"agent": "B"})).is_err());
+        assert!(phones.release("emulator-5554", &long), "as it was claimed");
+        assert!(phones.claim(&json!({"agent": "B"})).is_ok());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A person at the page touches the phone while an agent's look is read.
+    #[cfg(unix)]
+    #[test]
+    fn a_look_that_something_was_done_during_holds_no_lines() {
+        let dir = pretend_dir("look-race");
+        let phones = pretend(&dir);
+        give_reader(
+            &dir,
+            r#"tree) touch reading; while [ -e slow ]; do sleep 0.05; done
+  echo "surface ok <hierarchy><node package='org.chat' text='Old' clickable='true' enabled='true' bounds='[0,0][90,90]'></node></hierarchy>";;
+  rest) echo "surface ok ";;"#,
+        );
+        let phone = phones.get("emulator-5554").unwrap();
+        fs::write(dir.join("slow"), "").unwrap();
+        let look = thread::scope(|scope| {
+            let look = scope.spawn(|| phone.look().unwrap());
+            while !dir.join("reading").exists() {
+                sleep(Duration::from_millis(5));
+            }
+            let mut state = lock(&phone.state);
+            state.activity.begin(&json!({"by": "You"}));
+            state.activity.end(true, "tapped");
+            drop(state);
+            fs::remove_file(dir.join("slow")).unwrap();
+            look.join().unwrap()
+        });
+        let tap = |look: &Value| phone.act(&json!({"type": "tap", "n": 1, "look": look["look"]}));
+        let refused = tap(&look);
+        assert!(
+            refused["detail"].as_str().unwrap().contains("look again"),
+            "{refused}"
+        );
+        assert_eq!(tap(&phone.look().unwrap())["ok"], true);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_app_is_only_missing_when_the_phone_says_so() {
+        let dir = pretend_dir("missing-app");
+        let phones = pretend(&dir);
+        change_adb(
+            &dir,
+            &[(
+                r#"  *monkey*)"#,
+                r#"  *monkey*) [ -e broken-line ] && { echo "error: closed" >&2; exit 1; }; [ -e none ] && { echo "** No activities found to run, monkey aborted."; exit 0; };"#,
+            )],
+        );
+        let phone = phones.get("emulator-5554").unwrap();
+        let open = || phone.act(&json!({"type": "open", "app": "org.chat"}))["detail"].to_string();
+        assert!(open().contains("opened"));
+        fs::write(dir.join("none"), "").unwrap();
+        assert!(open().contains("not installed"));
+        fs::write(dir.join("broken-line"), "").unwrap();
+        let why = open();
+        assert!(!why.contains("not installed"), "{why}");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
     /// `adb` stops listing a phone when its cable or its connection drops.
     #[cfg(unix)]
     #[test]
@@ -3494,8 +3658,23 @@ printf '%s\n' "$0" /bin/sh 4 sh "$0/emulator" "$0" -no-window > avd/emu-launch-p
         lock(&phone.state).look = look();
         assert_eq!(tap(1, 7)["ok"], true);
         assert_eq!(phone.summary()["doing"], "Tapping Message");
-        assert_eq!(tap(2, 7)["ok"], true, "a text field moves nothing");
-        assert!(tap(2, 7)["detail"].as_str().unwrap().contains("look again"));
+        let moved = tap(2, 7);
+        assert!(
+            moved["detail"].as_str().unwrap().contains("look again"),
+            "its keyboard can move every line: {moved}"
+        );
+        let write = |n: u64, look: u64| {
+            phone.act(&json!({"type": "type", "n": n, "look": look, "text": "hi"}))
+        };
+        lock(&phone.state).look = look();
+        assert_eq!(tap(1, 7)["ok"], true);
+        assert_eq!(write(1, 7)["ok"], true, "it has the focus");
+        assert_eq!(write(1, 7)["ok"], false, "only right after the touch");
+        for wrong in [(1, 6), (2, 7)] {
+            lock(&phone.state).look = look();
+            assert_eq!(tap(1, 7)["ok"], true);
+            assert_eq!(write(wrong.0, wrong.1)["ok"], false, "{wrong:?}");
+        }
         lock(&phone.state).look = look();
         assert_eq!(tap(3, 7)["ok"], false);
         assert_eq!(tap(0, 7)["ok"], false);
@@ -3575,6 +3754,14 @@ printf '%s\n' "$0" /bin/sh 4 sh "$0/emulator" "$0" -no-window > avd/emu-launch-p
             )],
         );
         let phone = phones.get("emulator-5554").unwrap();
+        // Deleting empties it at once.
+        change_adb(
+            &dir,
+            &[(
+                r#"  *"input "*) echo "$*" >> inputs;;"#,
+                r#"  *"input "*) echo "$*" >> inputs; case "$*" in *DEL*) sed 's/•//g' screen > left; cat left > screen;; esac;;"#,
+            )],
+        );
         for (held, deletes) in [("•••", 3), ("", 0)] {
             let field = format!(
                 r#"<hierarchy><node text="{held}" class="android.widget.EditText" password="true" clickable="true" enabled="true" focused="true" bounds="[0,100][900,200]" /></hierarchy>"#
@@ -3588,6 +3775,38 @@ printf '%s\n' "$0" /bin/sh 4 sh "$0/emulator" "$0" -no-window > avd/emu-launch-p
             assert_eq!(sent[..typed].matches("DEL").count(), deletes, "{sent}");
             let shown = phone.layers().unwrap().json().to_string();
             assert!(!shown.contains('•'), "its length is nobody's business");
+        }
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The stand-in has a field of `before` characters in front of its cursor's
+    /// line end and `after` characters behind it.
+    #[cfg(unix)]
+    #[test]
+    fn a_long_text_of_several_lines_is_replaced_whole() {
+        let dir = pretend_dir("long-text");
+        let phones = pretend(&dir);
+        change_adb(
+            &dir,
+            &[(
+                r#"  *"dumpsys window"*)"#,
+                r#"  *uiautomator*) n=$(($(cat before) + $(cat after))); t=$(printf "%${n}s" | tr ' ' x); h=; [ $n = 0 ] && t=Note h=Note
+    echo "<hierarchy><node text='$t' hint='$h' class='android.widget.EditText' clickable='true' enabled='true' focused='true' bounds='[0,100][900,200]' /></hierarchy>";;
+  *"input text"*) cat before after > typed_over;;
+  *"input keyevent"*) f=before; case "$*" in *FORWARD_DEL*) f=after;; esac
+    n=$(($(cat $f) - $(echo "$*" | tr ' ' '\n' | grep -c DEL))); [ $n -lt 0 ] && n=0; echo $n > $f;;
+  *"dumpsys window"*)"#,
+            )],
+        );
+        let phone = phones.get("emulator-5554").unwrap();
+        for (before, after) in [("800", "0"), ("5", "700"), ("0", "0")] {
+            fs::write(dir.join("before"), before).unwrap();
+            fs::write(dir.join("after"), after).unwrap();
+            let out = phone.act(&json!({"type": "type", "text": "new", "replace": true}));
+            assert_eq!(out["ok"], true, "{out}");
+            let left = fs::read_to_string(dir.join("typed_over")).unwrap();
+            let left: Vec<_> = left.split_whitespace().collect();
+            assert!(left.concat().trim_matches('0').is_empty(), "{left:?}");
         }
         fs::remove_dir_all(&dir).unwrap();
     }

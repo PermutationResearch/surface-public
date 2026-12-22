@@ -14,7 +14,10 @@ from .httpd import Failure
 def ios_home():
     if os.getenv('SURFACE_IOS_HOME'):
         return Path(os.environ['SURFACE_IOS_HOME'])
-    return Path('/Volumes/SurfaceIOS/surface-vphone')
+    own, shared = (Path('/Volumes')/name/'surface-vphone' for name in ('SurfaceIOS', 'SurfaceAndroid'))
+    # As in scripts/ios-vm.sh, which asks to mount a volume of its own first.
+    unmounted = Path('/Volumes/LaCie/SurfaceIOS.sparsebundle').is_dir()
+    return own if own.is_dir() or unmounted or not shared.is_dir() else shared
 
 
 def machine():

@@ -62,6 +62,8 @@ jobs:
           npm install --prefix "$RUNNER_TEMP/playwright" --no-audit --no-fund playwright@1.65.2
           "$NODE_PATH/.bin/playwright" install --with-deps --only-shell chromium
           node scripts/test-canvas.cjs target/release/surface
+          node scripts/test-workspace.cjs
+          node scripts/test-ios-vm.cjs ./surface --browser
       - uses: actions/upload-artifact@v4
         with:
           name: surface-${{ runner.os }}-${{ runner.arch }}

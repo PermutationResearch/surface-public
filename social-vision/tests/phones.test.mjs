@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { bridge, checkSerial, command, parseDevices, parseTree } from "../phones.mjs";
-import { answer, parsePlan, planPrompt, step } from "../phone-agent.mjs";
+import { answer, needsYes, parsePlan, planPrompt, step } from "../phone-agent.mjs";
 
 const fake = fileURLToPath(new URL("./fake-adb.mjs", import.meta.url));
 const log = join(mkdtempSync(join(tmpdir(), "phones-")), "adb.log");
@@ -101,13 +101,13 @@ test("an agent step acts once and reads the pixels when the screen lists little"
   };
   let prompt = "";
   const ask = async (text) => ((prompt = text), '{"action":"tap","id":0}');
-  const read = async (bytes) => ({ text: ["Subscribe", bytes.toString()], labels: [] });
+  const read = async (bytes) => ({ text: ["Latest video", bytes.toString()], labels: [] });
   const result = await step(phones, "FAKE1", { goal: "Subscribe to the channel", history: ["1. open com.app"] }, null, ask, read);
   assert.deepEqual(result, { done: false, note: 'tap "Channel"', log: 'tap "Channel"' });
   assert.deepEqual(acted, [["FAKE1", { type: "tap", x: 500, y: 1000 }]]);
   assert.match(prompt, /Goal: Subscribe to the channel/);
   assert.match(prompt, /1\. open com\.app/);
-  assert.match(prompt, /\["Subscribe","png"\]/);
+  assert.match(prompt, /\["Latest video","png"\]/);
   await assert.rejects(step(phones, "FAKE1", { goal: "" }, null, ask, read), /Give a goal/);
   assert.equal(acted.length, 1, "a refused goal must not touch the phone");
 });
@@ -161,6 +161,19 @@ test("a button is known by the text inside it, or around the finger", async () =
   assert.match((await plan(inside, { action: "tap", id: 6 })).ask.why, /buys/);
   const around = pretend(chat("Priya", node("Pay now", "[0,900][1000,1000]") + '<node text="$12" class="a.TextView" clickable="false" bounds="[400,910][600,990]" />'));
   assert.match((await plan(around, { action: "tap", id: 7 })).ask.why, /buys/);
+});
+
+test("a button that is only drawn on the picture is asked about too", () => {
+  const screen = { elements: [{ id: 0, label: "Game view", clickable: true, editable: false, box: [0, 0, 1000, 2000] }] };
+  const tap = { type: "tap", x: 500, y: 900 };
+  assert.match(needsYes(tap, screen, ["Level 4", "Delete"]) ?? "", /deletes/);
+  assert.equal(needsYes(tap, screen, ["Level 4", "Play"]), null);
+  // One that the screen does list has its own place, which was not touched.
+  screen.elements.push({ id: 1, label: "Delete", clickable: true, editable: false, box: [0, 1900, 100, 2000] });
+  assert.equal(needsYes(tap, screen, ["Level 4", "Delete"]), null);
+  // A small button is not what the rest of the picture is drawn on.
+  screen.elements.push({ id: 2, label: "Rules", clickable: true, editable: false, box: [400, 800, 600, 1000] });
+  assert.equal(needsYes(tap, screen, ["Subscribe"]), null);
 });
 
 test("a yes acts once, a no never", async () => {

@@ -2,8 +2,10 @@ package surface;
 
 import android.app.ActivityThread;
 import android.app.UiAutomation;
+import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.ActivityInfo;
 import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
 import android.graphics.Rect;
@@ -104,11 +106,21 @@ public final class Helper {
         }
         StringBuilder all = new StringBuilder();
         Intent home = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER);
-        for (ResolveInfo app : packages.queryIntentActivities(home, 0)) {
+        // Also those that slim mode switched off, as opening one switches it on
+        // again. A part that an app keeps off itself is not one of its icons.
+        for (ResolveInfo app : packages.queryIntentActivities(home, PackageManager.MATCH_DISABLED_COMPONENTS)) {
+            boolean on = app.activityInfo.applicationInfo.enabled;
+            if (on ? !shown(app.activityInfo) : !app.activityInfo.enabled) continue;
             all.append(app.activityInfo.packageName).append('\t')
                     .append(String.valueOf(app.loadLabel(packages)).replaceAll("\\s+", " ")).append('\t');
         }
         return all.toString();
+    }
+
+    private static boolean shown(ActivityInfo part) {
+        int set = packages.getComponentEnabledSetting(new ComponentName(part.packageName, part.name));
+        return set == PackageManager.COMPONENT_ENABLED_STATE_DEFAULT
+                ? part.enabled : set == PackageManager.COMPONENT_ENABLED_STATE_ENABLED;
     }
 
     private static void answer(FileOutputStream out, String text) throws Exception {

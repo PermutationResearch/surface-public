@@ -92,6 +92,13 @@ async function checkBrowser(url) {
     assert.ok(readFileSync(await (await save).path()).equals(png));
     await page.click("#mode-control");
     assert.equal(await page.getByRole("button",{name:"Recent apps"}).count(),0);
+    const typing = page.getByPlaceholder("Type on the device");
+    await typing.pressSequentially("half a sent");
+    // The list changes under it, as when another app comes to the front.
+    await page.evaluate(() => { previousList = null; return refresh().then(renderPanel); });
+    assert.equal(await typing.inputValue(),"half a sent","the draft is gone");
+    await page.keyboard.type("ence");
+    assert.equal(await typing.inputValue(),"half a sentence","the cursor left the field");
     await page.click("#fit");
     await page.waitForFunction(() => document.querySelector(".phone.on canvas").getBoundingClientRect().height < 1200);
     assert.deepEqual(errors,[]);

@@ -40,6 +40,9 @@ pub fn route(phones: &Phones, method: &str, parts: &[&str], body: &[u8]) -> Resu
         let agent = value["agent"].as_str().unwrap_or_default();
         return match phones.release(serial, agent) {
             true => Ok(ok(json!({"ok": true}))),
+            false if phones.get(serial).is_some() => {
+                Err(ApiError(409, "another agent has this phone".into()))
+            }
             false => Err(ApiError::missing()),
         };
     }

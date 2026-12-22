@@ -2,6 +2,7 @@
 import json,os,subprocess,sys,tempfile,unittest
 from pathlib import Path
 
+MEASURE=Path(__file__).resolve().parent/'cloud-phones'/'measure.sh'
 SCRIPT=Path(__file__).resolve().parent/'cloud-phones'/'phones.sh'
 # Keeps containers and volumes in a file. As with Docker's own, a name filter
 # matches any part of a name, a named volume outlives its container, and a
@@ -40,6 +41,19 @@ if a[0]=='run':
     box[name]=dict(labels=labels(),volume=used)
     end('id')
 if a[0]=='ps':end(listed(box))
+if a[0]=='exec':
+    name=a[2] if a[1]=='-d' else a[1]
+    if name not in box:end('No such container: '+name,1)
+    if 'rm' in a:
+        box[name].pop('took',None)
+        end()
+    if a[1]=='-d':
+        # A phone that is never up leaves its shell waiting.
+        if name not in s.get('hangs',[]):box[name]['took']=41+len(name)
+        end()
+    if 'took' not in box[name]:end('No such file',1)
+    end(str(box[name]['took']))
+if a[0]=='stats':end('1.5GiB,12%%')
 if a[0]=='stop' or a[0]=='rm':
     if a[-1] not in box:end('No such container: '+a[-1],1)
     if a[-1] in s.get('stuck',[]):end('cannot stop '+a[-1],1)
@@ -73,7 +87,8 @@ class Phones(unittest.TestCase):
         self.dir=Path(tmp.name)
         self.state=self.dir/'state.json'
         self.save(containers={},volumes={})
-        for name,text in dict(docker=DOCKER%(sys.executable,str(self.state)),sleep='#!/bin/sh\n').items():
+        for name,text in dict(docker=DOCKER%(sys.executable,str(self.state)),sleep='#!/bin/sh\n',
+                              nproc='#!/bin/sh\necho 8\n',free='#!/bin/sh\necho Mem: 9 5\n').items():
             (self.dir/name).write_text(text)
             (self.dir/name).chmod(0o755)
     def save(self,**fields):
@@ -82,7 +97,7 @@ class Phones(unittest.TestCase):
     def names(self,kind):
         return sorted(json.loads(self.state.read_text())[kind])
     def run_script(self,*args):
-        env={**os.environ,'PATH':str(self.dir)+os.pathsep+os.environ['PATH']}
+        env={**os.environ,'PHONE_START_LIMIT':'3','PATH':str(self.dir)+os.pathsep+os.environ['PATH']}
         return subprocess.run(['sh',str(SCRIPT),*args],env=env,capture_output=True,text=True,timeout=60)
     def other(self,name):
         s=json.loads(self.state.read_text())
@@ -94,6 +109,18 @@ class Phones(unittest.TestCase):
         out=self.run_script('stop')
         self.assertEqual((out.returncode,self.names('containers'),self.names('volumes')),(0,[],[]),out)
         self.assertIn('phone-1',out.stdout)
+    def test_the_time_to_start_is_kept_from_the_start(self):
+        out=self.run_script('start','2')
+        self.assertEqual(out.returncode,0,out)
+        self.assertIn('phone-1 started in 48 s',out.stdout)
+        env={**os.environ,'PATH':str(self.dir)+os.pathsep+os.environ['PATH']}
+        out=subprocess.run(['sh',str(MEASURE)],env=env,capture_output=True,text=True,timeout=60)
+        self.assertIn('phone-0,48,1.5GiB,12%',out.stdout.splitlines(),out)
+    def test_a_phone_that_never_starts_is_an_error(self):
+        self.save(hangs=['phone-1'])
+        out=self.run_script('start','2')
+        self.assertNotEqual(out.returncode,0)
+        self.assertIn('phone-1',out.stderr)
     def test_what_others_run_is_left_alone(self):
         for name in ['headphone-api','phone-shop','phone-7']:self.other(name)
         self.run_script('start','1')
