@@ -1,7 +1,7 @@
 //! One HTTP request per connection. WebSockets send coalesced snapshots and
 //! never enqueue frames for a client that is behind.
 use crate::{
-    phones,
+    apps, phones,
     server::{self, ApiError, Response, Result},
     world::World,
 };
@@ -129,17 +129,20 @@ fn authorize(req: &Request, addr: SocketAddr, access: &Access) -> Result<usize> 
     };
     let media = media_type(req);
     let image = path.ends_with("/diff") && media == "image/png";
-    let package = path == "/v1/builds" && media == "application/octet-stream";
-    if req.method() == "POST" && !image && !package && media != "application/json" {
+    let bytes = media == "application/octet-stream";
+    let (package, app) = (path == "/v1/builds" && bytes, path == apps::PATH && bytes);
+    if req.method() == "POST" && !image && !package && !app && media != "application/json" {
         return Err(ApiError(
             415,
-            "expected application/json, PNG for diff or application/octet-stream for builds".into(),
+            "expected application/json, PNG for diff or application/octet-stream for builds and android-apps".into(),
         ));
     }
     if req.method() != "POST" && len > 0 {
         return Err(ApiError::bad("unexpected body"));
     }
-    let limit = if package {
+    let limit = if app {
+        apps::MAX_APP
+    } else if package {
         surface_webapp::MAX_PACKAGE
     } else if image || path.ends_with("/diff") || path.ends_with("/messages") {
         MAX_IMAGE
@@ -174,6 +177,24 @@ fn serve_request(
     )?;
     if body.len() > len {
         return Err(ApiError::bad("unexpected trailing data"));
+    }
+    if req.uri().path() == apps::PATH && req.method() == "POST" {
+        if media_type(&req) != "application/octet-stream" {
+            return Err(ApiError(
+                415,
+                "send the APK as application/octet-stream".into(),
+            ));
+        }
+        // Its size has no use for a limit on the whole, only on each wait.
+        stream
+            .set_read_timeout(Some(TIMEOUT))
+            .map_err(ApiError::internal)?;
+        let left = (len - body.len()) as u64;
+        let saved = world.android_apps.save(|file| {
+            file.write_all(&body).map_err(ApiError::storage)?;
+            apps::copy(&mut *stream, file, left)
+        })?;
+        return Ok(Some(server::ok(saved)));
     }
     let mut filled = body.len();
     body.resize(len, 0);
@@ -215,6 +236,13 @@ fn serve_request(
             return Err(ApiError(415, reason.into()));
         }
         return Ok(Some(server::ok(world.open_build(body)?)));
+    }
+    if let Some(rest) = path.strip_prefix(apps::PATH) {
+        let method = req.method().as_str();
+        return world
+            .android_apps
+            .route(phones, method, rest, &body)
+            .map(Some);
     }
     if path == "/v1/phones" {
         return phones::computer(phones, req.method().as_str(), &body).map(Some);

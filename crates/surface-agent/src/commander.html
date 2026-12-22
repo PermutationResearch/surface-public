@@ -48,8 +48,9 @@
   <p id="problem" class="problem" role="alert"></p>
   <section id="order" hidden>
     <h2 id="title"></h2>
-    <div class="row"><span id="counts" role="status"></span><button id="stop" class="stop" type="button">Stop all phones</button></div>
+    <div class="row"><span id="counts" role="status"></span><span id="used" class="soft"></span><button id="stop" class="stop" type="button">Stop all phones</button></div>
     <div id="questions"></div>
+    <div id="failures"></div>
     <div id="phones" class="phones"></div>
   </section>
 </main>
@@ -57,7 +58,7 @@
 <script>
 const $ = (id) => document.getElementById(id);
 const keys = JSON.parse(sessionStorage.getItem("keys") ?? "null") ?? {};
-let phones = [], order = null, busy = false, asked = "";
+let phones = [], atOnce = 0, order = null, busy = false, asked = "", failed = "";
 const pictures = new Map();
 
 function make(tag, props = {}, ...inside) {
@@ -85,7 +86,7 @@ function ready() {
   const count = $("few").checked ? Math.min(1, targets().length) : targets().length;
   $("send").textContent = `Send to ${count} ${count === 1 ? "phone" : "phones"}`;
   $("send").disabled = busy || !count || !$("goal").value.trim();
-  $("on").textContent = `${targets().length} of ${phones.length} phones are on.`;
+  $("on").textContent = `${targets().length} of ${phones.length} phones are on.` + (targets().length > atOnce ? ` ${atOnce} work at the same time, set by PHONE_AGENT_PARALLEL.` : "");
 }
 $("goal").oninput = $("few").onchange = ready;
 $("send").onclick = attempt(async () => {
@@ -107,7 +108,10 @@ function show(now) {
   $("phones").replaceChildren(...now.tasks.map((task) =>
     make("div", { className: "phone " + task.status }, make("b", {}, task.phone), NAMES[task.status],
       make("small", { className: "soft" }, task.result ?? task.reason ?? task.doing ?? ""))));
+  const used = now.tasks.reduce((sum, { tokens }) => sum + tokens.input + tokens.output, 0);
+  $("used").textContent = used ? `${used.toLocaleString("en")} tokens used` : "";
   questions(now.tasks.filter((task) => task.approval));
+  failures(now);
 }
 
 // Phones that ask the very same thing are answered together.
@@ -115,7 +119,6 @@ function questions(tasks) {
   const ids = tasks.map((task) => task.approval.id).join();
   if (ids === asked) return;
   asked = ids;
-  for (const [id, url] of pictures) if (!ids.includes(id)) { URL.revokeObjectURL(url); pictures.delete(id); }
   const same = Map.groupBy(tasks, ({ approval: { step, app, typed } }) => JSON.stringify([step, app, typed]));
   $("questions").replaceChildren(...[...same.values()].map((group) => {
     const { step, app, typed } = group[0].approval;
@@ -129,17 +132,51 @@ function questions(tasks) {
     return make("div", { className: "question" },
       make("b", {}, `${group.length === 1 ? group[0].phone + " wants" : group.length + " phones want"} to: ${step}`),
       make("div", { className: "soft" }, `In ${app}.` + (typed?.length ? ` Typed: ${[typed].flat().join(" / ")}` : "")),
-      make("div", { className: "pictures" }, ...group.filter((task) => task.approval.picture).map((task) => make("figure", { style: "margin:8px 0" }, picture(task), make("figcaption", { className: "soft" }, task.phone)))),
+      make("div", { className: "pictures" }, ...group.filter((task) => task.approval.picture).map((task) => make("figure", { style: "margin:8px 0" }, picture(task.phone, task.approval.picture), make("figcaption", { className: "soft" }, task.phone)))),
       make("div", { className: "row" },
         make("button", { className: "main", onclick: answer(true) }, group.length === 1 ? "Agree" : `Agree for all ${group.length}`),
         make("button", { onclick: answer(false) }, "Do not do it")));
   }));
 }
-function picture({ phone, approval: { id, picture: path } }) {
+function picture(phone, path) {
   const img = make("img", { alt: "The screen of " + phone });
-  if (pictures.has(id)) img.src = pictures.get(id);
-  else call("GET", path).then((blob) => { pictures.set(id, URL.createObjectURL(blob)); img.src = pictures.get(id); }, () => {});
+  if (pictures.has(path)) img.src = pictures.get(path);
+  else call("GET", path).then((blob) => { pictures.set(path, URL.createObjectURL(blob)); img.src = pictures.get(path); }, () => {});
   return img;
+}
+
+// Of a hundred phones many stop for the same reason: each reason is shown once,
+// with a few of the screens, and its phones are sent on together.
+const SHOWN = 6;
+function failures(now) {
+  const tasks = now.tasks.filter(({ status }) => status === "failed" || status === "needs_person");
+  const seen = now.order + tasks.map((task) => task.task + task.status + task.updated).join();
+  if (seen === failed) return;
+  failed = seen;
+  const wanted = new Set(now.tasks.flatMap((task) => [task.approval?.picture, task.ending]));
+  for (const [path, url] of pictures) if (!wanted.has(path)) { URL.revokeObjectURL(url); pictures.delete(path); }
+  const same = Map.groupBy(tasks, ({ status, reason }) => JSON.stringify([status, reason]));
+  const groups = [...same.values()].sort((a, b) => b.length - a.length);
+  $("failures").replaceChildren(...groups.map((group) => {
+    const { status, reason } = group[0], count = group.length;
+    const some = group.filter((task) => task.ending).slice(0, SHOWN);
+    const again = attempt(async () => {
+      if (status === "needs_person") {
+        const out = await Promise.allSettled(group.map((task) => call("POST", `/v1/tasks/${task.task}/resume`, "{}")));
+        show(await call("GET", "/v1/orders/" + now.order));
+        const lost = out.find(({ status }) => status === "rejected");
+        if (lost) throw lost.reason;
+        return;
+      }
+      const on = new Set(targets()), to = group.map((task) => task.phone).filter((phone) => on.has(phone));
+      if (!to.length) throw Error("None of these phones is on.");
+      show(await call("POST", "/v1/orders", JSON.stringify({ goal: now.goal, phones: to })));
+    });
+    return make("div", { className: "question" },
+      make("b", {}, `${count === 1 ? group[0].phone : count + " phones"} ${status === "failed" ? "failed" : count === 1 ? "needs a person" : "need a person"}: ${reason ?? "no reason given"}`),
+      make("div", { className: "pictures" }, ...some.map((task) => make("figure", { style: "margin:8px 0" }, picture(task.phone, task.ending), make("figcaption", { className: "soft" }, task.phone)))),
+      make("div", { className: "row" }, make("button", { onclick: again }, `${status === "failed" ? "Try again" : "Continue"} on ${count === 1 ? "this phone" : `these ${count}`}`)));
+  }));
 }
 
 // ---- the voice ----
@@ -216,7 +253,7 @@ $("talk").onclick = attempt(async () => {
 // ---- start ----
 async function follow() {
   try {
-    phones = (await call("GET", "/v1/phones")).phones;
+    ({ phones, at_once: atOnce } = await call("GET", "/v1/phones"));
     ready();
     if (order) show(await call("GET", "/v1/orders/" + order));
     $("on").classList.remove("problem");

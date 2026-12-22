@@ -165,6 +165,14 @@
   button.said:hover { background: var(--hover); }
   .step { display: flex; gap: 9px; padding: 8px 16px; align-items: baseline; }
   .step .dot { transform: translateY(-1px); }
+  #install-failed { margin: 0; padding: 0; list-style: none; max-height: 30vh; overflow: auto; display: grid; gap: 8px; }
+  #install-failed b { display: block; font-weight: 500; }
+  .strip { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+  .strip button { border: 1px solid var(--line); border-radius: 6px; overflow: hidden; background: #fff; aspect-ratio: 1 / 2; }
+  .strip button:hover { border-color: var(--accent); }
+  .strip img { display: block; width: 100%; height: 100%; object-fit: cover; object-position: top; }
+  #past { width: auto; max-width: 90vw; }
+  #past img { display: block; justify-self: center; max-width: 100%; max-height: 70vh; border: 1px solid var(--line); border-radius: 8px; }
   @media (max-width: 1100px) {
     #left { width: 200px; }
     #right { width: 232px; }
@@ -182,6 +190,7 @@
   }
   @media (max-width: 620px) {
     header h1, header nav span, #new span, #add-phone span { display: none; }
+    #install-open { padding: 7px; }
     header { gap: 4px; }
   }
 </style>
@@ -197,6 +206,7 @@
   </nav>
   <span class="grow"></span>
   <button class="button" id="add-phone" type="button" aria-label="Start a phone">+<span> Phone</span></button>
+  <button class="button" id="install-open" type="button" aria-label="Install an app" hidden><span>Install app</span></button>
   <button class="button" id="new" type="button" aria-label="New simulator">+<span> New simulator</span></button>
   <button class="icon" id="show-left" type="button" aria-label="Phones and layers" aria-pressed="true"><svg viewBox="0 0 18 18"><rect x="2" y="3" width="14" height="12" rx="2"/><path d="M7 3v12"/></svg></button>
   <button class="icon" id="show-right" type="button" aria-label="Details" aria-pressed="true"><svg viewBox="0 0 18 18"><rect x="2" y="3" width="14" height="12" rx="2"/><path d="M11 3v12"/></svg></button>
@@ -268,6 +278,23 @@
   <label class="check"><input type="checkbox" id="computer-lite">Lite phone, for a new one: a bare Android with 1 GB of memory and no Google apps</label>
   <p id="computer-problem" role="alert" hidden></p>
   <div class="pair"><button class="button" value="cancel" formnovalidate>Close</button><button class="button main" id="computer-make" type="button">Make and start</button></div>
+</form></dialog>
+
+<dialog id="install" aria-labelledby="install-title"><form method="dialog">
+  <h2 id="install-title">Install an app</h2>
+  <label>An APK file<input id="install-file" type="file" accept=".apk"></label>
+  <label id="install-kept">Or one that is kept here<select id="install-app"></select></label>
+  <label>On<select id="install-on"></select></label>
+  <p class="soft" id="install-text" role="status"></p>
+  <ul id="install-failed"></ul>
+  <div class="pair"><button class="button" value="cancel" formnovalidate>Close</button><button class="button" id="install-forget" type="button">Forget app</button><button class="button main" id="install-start" type="button">Install</button></div>
+</form></dialog>
+
+<dialog id="past" aria-labelledby="past-title"><form method="dialog">
+  <h2 id="past-title"></h2>
+  <p class="soft" id="past-text"></p>
+  <img id="past-picture" alt="">
+  <div class="pair"><button class="button" value="cancel">Close</button></div>
 </form></dialog>
 
 <aside id="right" aria-label="Details">
@@ -378,7 +405,7 @@ const simulated = (s) => ({
   app: s.app, screen: s.nav.at(-1), agent: s.agent, actor: s.actor, doing: s.doing, failed: s.failed, busy: false, answering: true, power: "on", stopped: "",
   cursor: s.cursor, actions: s.actions, open_notes: s.open_notes, picture: s.revision + "/" + s.frame, chat: s.chat?.id,
   // A packaged app is drawn by its own browser, and can change without being touched.
-  package: s.package,
+  package: s.package, frame_ids: s.frame_ids,
 });
 const titleOf = (d) => (isSim(d) ? `${d.app} ${d.number}` : d.name);
 let layers = [], layer = null, layersAt = -1, layersFor = "", loading = false, layerProblem = "";
@@ -634,12 +661,86 @@ async function openPackage(file) {
   toast(`Opening ${file.name}`);
   try {
     const reply = await ask("/builds", { method: "POST", headers: { "Content-Type": "application/octet-stream" }, body: file });
+    // An ordinary Android app runs on a phone instead.
+    if (reply.status === 422 && /\.apk$/i.test(file.name) && !$("install-open").hidden) return openInstall(file);
     if (!reply.ok) throw new Error((await reply.json()).detail);
   } catch (error) {
     toast(error.message);
   }
   await refresh();
 }
+
+// ---- apps for phones -----------------------------------------------------------
+
+const androids = () => [...phones.values()].map((p) => p.data).filter((d) => !isSim(d) && !isIOS(d) && isOn(d));
+let kept = [], installing = false;
+async function loadKept(select) {
+  kept = (await api("/android-apps")).apps;
+  $("install-app").replaceChildren(h("option", { value: "", textContent: "Choose" }), ...kept.map((app) => h("option", { value: app.id, textContent: `${app.name}${app.own ? "" : ", a sample"}` })));
+  $("install-app").value = select ?? "";
+  $("install-kept").hidden = !kept.length;
+  drawInstall();
+}
+function drawInstall() {
+  $("install-forget").hidden = !kept.find((app) => app.id === $("install-app").value)?.own;
+  $("install-start").disabled = $("install-forget").disabled = installing;
+  $("install-start").textContent = installing ? "Installing" : "Install";
+}
+async function openInstall(file) {
+  const all = androids(), one = all.find((d) => d.id === chosen);
+  const choices = all.map((d) => h("option", { value: d.id, textContent: d.name }));
+  if (all.length > 1) choices.unshift(h("option", { value: "", textContent: `All ${all.length} phones` }));
+  $("install-on").replaceChildren(...choices);
+  $("install-on").value = one?.id ?? choices[0]?.value ?? "";
+  const files = new DataTransfer();
+  if (file) files.items.add(file);
+  $("install-file").files = files.files;
+  if (!installing) {
+    $("install-text").textContent = file ? `The screens of ${file.name} are not web pages, so it runs on a phone.` : "";
+    $("install-failed").replaceChildren();
+  }
+  $("install").showModal();
+  await loadKept().catch((error) => ($("install-text").textContent = error.message));
+}
+async function startInstall() {
+  const file = $("install-file").files[0], on = $("install-on").value;
+  const devices = on ? [on] : androids().map((d) => d.id);
+  let app = $("install-app").value;
+  const say = (text) => ($("install-text").textContent = text);
+  $("install-failed").replaceChildren();
+  if (!file && !app) return say("Choose an APK file first.");
+  if (!devices.length) return say("No Android phone is on.");
+  installing = true;
+  drawInstall();
+  try {
+    if (file) {
+      say(`Reading ${file.name}`);
+      const reply = await ask("/android-apps", { method: "POST", headers: { "Content-Type": "application/octet-stream" }, body: file });
+      const saved = await reply.json();
+      if (!reply.ok) throw new Error(saved.detail);
+      app = saved.id;
+      $("install-file").value = "";
+      await loadKept(app);
+    }
+    const many = devices.length > 1;
+    say(many ? `Installing ${app} on ${devices.length} phones, a few at a time. You can close this window.` : `Installing ${app}`);
+    const out = await api(`/android-apps/${app}/install`, { devices, by: "You" });
+    say(many ? `Installed on ${out.installed} of ${devices.length} phones` : out.phones[0].ok ? `Done: ${out.phones[0].detail}` : "It was not installed");
+    $("install-failed").replaceChildren(...out.phones.filter((one) => !one.ok).map((one) => h("li", {}, h("b", { textContent: phones.get(one.id)?.data.name ?? one.id }), h("span", { className: "soft", textContent: one.detail }))));
+    if (!$("install").open) toast($("install-text").textContent);
+  } catch (error) {
+    say(error.message);
+    if (!$("install").open) toast(error.message);
+  }
+  installing = false;
+  drawInstall();
+}
+$("install-open").onclick = () => openInstall();
+$("install-start").onclick = startInstall;
+$("install-app").onchange = () => { $("install-file").value = ""; drawInstall(); };
+$("install-file").onchange = () => { $("install-app").value = ""; drawInstall(); };
+$("install-forget").onclick = () => api("/android-apps/" + $("install-app").value, undefined, "DELETE").then(() => loadKept(), (error) => ($("install-text").textContent = error.message));
+
 async function openSimulators(app, device, count, example) {
   let left = count;
   const opener = async () => {
@@ -1137,24 +1238,82 @@ function drawRight(force) {
     button.setAttribute("aria-selected", button.dataset.tab === tab);
     if (button.dataset.tab === "notes") button.textContent = d?.open_notes ? `Comments ${d.open_notes}` : "Comments";
   }
-  const key = JSON.stringify([tab, chosen, layer, d?.app, d?.agent, d?.screen, d?.claimed_by, d?.slim, slimming.has(chosen), tab === "design" && healthFacts(d), tab === "activity" && [log, memory], tab === "notes" && notes]);
+  const key = JSON.stringify([tab, chosen, layer, d?.app, d?.agent, d?.screen, d?.claimed_by, d?.slim, slimming.has(chosen), tab === "design" && healthFacts(d), tab === "activity" && [log, memory, d?.frame_ids], tab === "notes" && notes]);
   if (key === drawn && !force) return;
   // Redrawing must not lose a note somebody is writing.
   const draft = detail.querySelector("textarea");
   const text = draft?.dataset.phone === chosen ? draft.value : "", focused = draft && draft === document.activeElement;
   drawn = key;
-  if (!d) return detail.replaceChildren(h("p", { className: "middle", textContent: "Select a screen or an element" }));
+  if (!d) return detail.replaceChildren(...(overview.length ? [] : [h("p", { className: "middle", textContent: "Select a screen or an element" })]), ...overview);
   if (tab === "design") detail.replaceChildren(...designPart(d));
   if (tab === "activity") {
     const steps = (log ?? []).map((step) => h("div", { className: "step" }, h("i", { className: step.ok ? "dot live" : "dot warn", style: { "box-shadow": "none" } }),
-      h("span", { className: "grow" }, h("span", { textContent: step.doing || step.detail }), h("span", { className: "soft", style: { display: "block" }, textContent: [step.by || "Agent", step.ok ? "" : step.detail].filter(Boolean).join(": ") }))));
-    detail.replaceChildren(...(steps.length ? steps : [h("p", { className: "blank", textContent: "Nobody has used this screen yet." })]), ...memoryPart(d));
+      h("span", { className: "grow" }, h("span", { textContent: step.doing || step.detail }), h("span", { className: "soft", style: { display: "block" }, textContent: [step.by || "Agent", step.ok ? "" : step.detail].filter(Boolean).join(": ") }),
+        step.picture && h("div", { className: "strip" }, smallShot(d, step.n, "What the phone showed then", async () => showPicture(await shotOf(d, step.n), step.doing || "Failed", step.detail))))));
+    detail.replaceChildren(...(steps.length ? steps : [h("p", { className: "blank", textContent: "Nobody has used this screen yet." })]), ...pastPart(d), ...memoryPart(d));
   }
   if (tab === "notes") {
     detail.replaceChildren(...notesPart(d, text));
     const area = detail.querySelector("textarea");
     if (focused) { area.focus(); area.setSelectionRange(area.value.length, area.value.length); }
   }
+}
+// What concerns no screen in particular: accounts that another program watches.
+let overview = [], overviewAt = -Infinity;
+async function loadOverview() {
+  if (performance.now() - overviewAt < 30000) return;
+  overviewAt = performance.now();
+  const accounts = await api("/health").catch(() => ({}));
+  const parts = [];
+  if (accounts.state === "ready") parts.push(h("div", { className: "part" }, h("h3", { textContent: "Accounts" }), fact("Watched", accounts.total), fact("Flagged", accounts.flagged),
+    fact("Checked", `${accounts.recent} in the last day`), fact("Average", accounts.score == null ? "None yet" : `${accounts.score} of 100`)));
+  if (accounts.state === "unavailable") parts.push(h("div", { className: "part" }, h("h3", { textContent: "Accounts" }), h("span", { className: "soft", textContent: "The database in SURFACE_HEALTH_DB could not be read." })));
+  overview = parts;
+  if (!chosen) drawRight(true);
+}
+
+// Pictures of what was: the earlier screens of a simulator, and what a phone
+// showed when something failed on it.
+const shots = new Map(); // id/number -> a promise of its picture's address
+function shotOf(d, number) {
+  const key = d.id + "/" + number;
+  if (!shots.has(key)) {
+    const got = ask(`${at(d)}/${isSim(d) ? "frames" : "failures"}/${number}.png`).then(async (reply) => {
+      if (!reply.ok) throw new Error("This screen is no longer kept");
+      return URL.createObjectURL(await reply.blob());
+    });
+    got.catch(() => shots.delete(key));
+    shots.set(key, got);
+  }
+  return shots.get(key);
+}
+function forgetShots() {
+  for (const [key, got] of shots) {
+    const [id, number] = key.split("/"), d = phones.get(id)?.data;
+    if (d && (isSim(d) ? d.frame_ids.includes(+number) : id !== chosen || !log || log.some((step) => step.n === +number && step.picture))) continue;
+    shots.delete(key);
+    got.then(URL.revokeObjectURL, () => {});
+  }
+}
+function smallShot(d, number, label, open) {
+  const picture = h("img", { alt: "" });
+  shotOf(d, number).then((address) => (picture.src = address), () => {});
+  return h("button", { type: "button", "aria-label": label, onclick: () => open().catch((error) => toast(error.message)) }, picture);
+}
+function pastPart(d) {
+  const past = (d.frame_ids ?? []).slice(0, -1).toReversed();
+  if (!past.length) return [];
+  const small = (frame, n) => smallShot(d, frame, `Earlier screen ${past.length - n}`, async () => {
+    const [address, about] = await Promise.all([shotOf(d, frame), api(`${at(d)}/frames/${frame}`)]);
+    showPicture(address, about.title, about.action === "start" ? "The first screen" : `After ${about.action.replaceAll("_", " ")}`);
+  });
+  return [h("div", { className: "part" }, h("h3", { textContent: "Earlier screens" }), h("div", { className: "strip" }, ...past.map(small)))];
+}
+function showPicture(address, title, text) {
+  $("past-picture").src = address;
+  $("past-title").textContent = title;
+  $("past-text").textContent = text;
+  $("past").showModal();
 }
 async function savePNG(d) {
   const reply = await ask(at(d) + "/screenshot.png");
@@ -1322,6 +1481,7 @@ async function refresh() {
     return;
   }
   $("add-phone").hidden = real.can_start === false;
+  $("install-open").hidden = !real.devices.some((d) => !isIOS(d));
   problem = real.problem;
   setup = real.ios_setup;
   const list = [...real.devices, ...sims.sessions.map(simulated).sort((a, b) => a.number - b.number)];
@@ -1367,6 +1527,8 @@ async function refresh() {
   }
   if (d && tab === "notes") loadNotes();
   if (d && tab === "activity") loadLog();
+  if (!d) loadOverview();
+  forgetShots();
   drawRight();
 }
 function settle() {

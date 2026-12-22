@@ -221,6 +221,22 @@ impl Surface {
             .map(drop)
     }
 
+    /// Have the phone keep a picture of where a task ended, for whoever wants to
+    /// know why. The number is what the picture is asked for by.
+    pub fn gave_up(&self, serial: &str, agent: &str, why: &str) -> Result<Option<u64>, Fail> {
+        let body = Some(json!({"agent": agent, "detail": why}));
+        let path = format!("{}/gave-up", phone(serial));
+        let kept: Value = self.call(&path, body, Duration::from_secs(15), &Stop::default())?;
+        Ok(kept["step"].as_u64().filter(|_| kept["picture"] == true))
+    }
+
+    /// None when Surface has let go of it, as it keeps only a few of each phone.
+    pub fn ending(&self, serial: &str, step: u64) -> Result<Option<Vec<u8>>, Fail> {
+        let path = format!("{}/failures/{step}.png", phone(serial));
+        let reply = self.send(&path, None, MINUTE, &Stop::default())?;
+        Ok(reply.ok().then_some(reply.body))
+    }
+
     pub fn look(&self, serial: &str, stop: &Stop) -> Result<Look, Fail> {
         self.call(&format!("{}/look", phone(serial)), None, MINUTE, stop)
     }

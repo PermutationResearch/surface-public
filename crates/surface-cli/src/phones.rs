@@ -64,7 +64,17 @@ pub fn route(phones: &Phones, method: &str, parts: &[&str], body: &[u8]) -> Resu
         }
         ("GET", ["log"]) => ok(phone.log()),
         ("GET", ["notes"]) => ok(phone.notes()),
-        ("POST", ["actions"]) => ok(phone.act(&value)),
+        ("POST", ["actions"]) => {
+            let out = phone.act(&value);
+            phone.picture_failure(&out);
+            ok(out)
+        }
+        ("POST", ["gave-up"]) => ok(phone.gave_up(&value).map_err(ApiError::bad)?),
+        ("GET", ["failures", name]) => {
+            let step = name.strip_suffix(".png").and_then(|step| step.parse().ok());
+            let png = step.and_then(|step| phone.failure(step));
+            (200, "image/png", png.ok_or_else(ApiError::missing)?)
+        }
         ("POST", ["restart"]) => ok(phone.restart().map_err(ApiError::bad)?),
         ("POST", ["notes"]) => ok(phone.add_note(&value).map_err(ApiError::bad)?),
         ("POST", ["notes", id]) => {

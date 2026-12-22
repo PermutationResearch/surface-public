@@ -209,6 +209,35 @@ fn far_more_than_twelve_steps_are_fine_the_tasks_own_limit_is_kept() {
 }
 
 #[test]
+fn a_task_that_fails_shows_where_it_ended_before_the_phone_is_freed() {
+    let (desk, _) = Desk::new(&["P1"], Scripted::new([tap(1)]));
+    let id = add(&desk.store, &desk.ana, "Tap once", 1);
+    desk.start();
+    let reason = reach(&desk.store, &id, "failed").reason.unwrap();
+    free(&desk.phones);
+    let world = desk.phones.world();
+    assert_eq!(world.phones["P1"].gave_up, [reason]);
+}
+
+#[test]
+fn cancelling_during_the_last_picture_still_frees_the_phone() {
+    let (desk, _) = Desk::new(&["P1"], Scripted::new([tap(1)]));
+    let id = task(&desk, "When does Priya come?");
+    let (store, runner, ana) = (desk.store.clone(), desk.runner.clone(), desk.ana.id);
+    let mut world = desk.phones.world();
+    world.phones.get_mut("P1").unwrap().locked = true;
+    let cancelled = id.clone();
+    world.on_gave_up = Some(Box::new(move || {
+        let task = store.ask(ana, &cancelled, Ask::Cancel).unwrap();
+        runner.free_task(&task);
+    }));
+    drop(world);
+    desk.start();
+    reach(&desk.store, &id, "cancelled");
+    free(&desk.phones);
+}
+
+#[test]
 fn sending_waits_for_the_owner_then_happens_once() {
     let (desk, _) = Desk::new(
         &["P1"],

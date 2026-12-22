@@ -10,7 +10,8 @@ use surface_core::{
     accessibility, hit_test, layout, paint, scroll_ancestor, A11yNode, Clock, Frame, Widget,
 };
 
-use crate::build::build;
+use crate::build::{build, Built};
+use crate::history::History;
 use crate::keyboard::Rules;
 use crate::recording::MAX_ROUTES;
 use crate::spec::{device, AppSpec, Device};
@@ -85,6 +86,7 @@ pub struct Session {
     pub(crate) keyboard: Rules,
     pub(crate) history_bytes: usize,
     pub(crate) dropped_actions: u64,
+    pub(crate) history: History,
     /// Shared with every other session of the same app.
     pub app: Arc<AppSpec>,
     pub device: Device,
@@ -127,6 +129,7 @@ impl Session {
             keyboard: Rules::default(),
             history_bytes: 0,
             dropped_actions: 0,
+            history: History::default(),
             app,
             device,
             nav,
@@ -141,6 +144,7 @@ impl Session {
             clock: Clock::new(hz),
         };
         session.rebuild(false)?;
+        session.begin_history();
         Ok(session)
     }
 
@@ -224,6 +228,7 @@ impl Session {
             self.settle();
         }
         self.remember_action(value);
+        self.remember_screen(kind);
         ActionReport {
             revision: self.revision,
             frame: self.clock.frame,
@@ -531,6 +536,9 @@ impl Session {
     fn offset_scroll(&mut self, id: usize, dy: f32) {
         let key = self.keys[id].clone();
         let next = (self.surface.nodes[id].scroll_y + dy).max(0.0);
+        // This moves the screen in place, where a rebuild makes a new one.
+        let surface = &self.surface;
+        self.history.before.get_or_insert_with(|| surface.clone());
         self.surface.nodes[id].scroll_y = next;
         layout(&mut self.surface);
         self.scrolls.insert(key, self.surface.nodes[id].scroll_y);
@@ -790,40 +798,52 @@ impl Session {
         }
     }
 
-    pub(crate) fn rebuild(&mut self, fade: bool) -> Result<(), String> {
-        let route = self.nav.last().cloned().unwrap_or(Route {
-            name: self.app.entry.clone(),
-            param: String::new(),
-        });
-        let built = build(
-            &self.app,
-            &route.name,
-            &route.param,
-            &self.storage,
-            &self.fields,
-            if fade { "" } else { &self.focused },
-            (self.device.width, self.device.height),
-        )?;
-        for api in built.missing {
-            if !self.missing.iter().any(|item| item == &api) {
-                self.missing.push(api);
-            }
-        }
-        self.surface = built.surface;
-        self.keyboard = built.keyboard;
-        self.keys = crate::observation::keys(&self.surface, &route.name);
+    /// A screen of the app and the keys of its elements. What it is given is all
+    /// that the screen depends on.
+    pub(crate) fn draw(
+        &self,
+        route: &Route,
+        storage: &Map<String, Value>,
+        fields: &BTreeMap<String, String>,
+        focused: &str,
+        scrolls: &BTreeMap<String, f32>,
+    ) -> Result<(Built, Vec<String>), String> {
+        let size = (self.device.width, self.device.height);
+        let (name, param) = (&route.name, &route.param);
+        let mut built = build(&self.app, name, param, storage, fields, focused, size)?;
+        let keys = crate::observation::keys(&built.surface, name);
         let mut restored = false;
-        for (id, node) in self.surface.nodes.iter_mut().enumerate() {
+        for (node, key) in built.surface.nodes.iter_mut().zip(&keys) {
             if matches!(node.widget, Widget::Scroll) {
-                if let Some(offset) = self.scrolls.get(&self.keys[id]) {
+                if let Some(offset) = scrolls.get(key) {
                     node.scroll_y = *offset;
                     restored = true;
                 }
             }
         }
         if restored {
-            layout(&mut self.surface);
+            layout(&mut built.surface);
         }
+        Ok((built, keys))
+    }
+
+    pub(crate) fn rebuild(&mut self, fade: bool) -> Result<(), String> {
+        let route = self.nav.last().cloned().unwrap_or(Route {
+            name: self.app.entry.clone(),
+            param: String::new(),
+        });
+        let focused = if fade { "" } else { &self.focused };
+        let (built, keys) =
+            self.draw(&route, &self.storage, &self.fields, focused, &self.scrolls)?;
+        for api in built.missing {
+            if !self.missing.iter().any(|item| item == &api) {
+                self.missing.push(api);
+            }
+        }
+        let old = std::mem::replace(&mut self.surface, built.surface);
+        self.history.before.get_or_insert(old);
+        self.keyboard = built.keyboard;
+        self.keys = keys;
         if fade {
             self.focused.clear();
             self.clock.start_fade();

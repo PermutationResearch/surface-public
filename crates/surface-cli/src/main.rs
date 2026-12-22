@@ -1,3 +1,5 @@
+mod accounts;
+mod apps;
 mod builds;
 mod http;
 mod phone_command;
@@ -137,6 +139,7 @@ fn cmd_serve(args: &[String]) -> Result<(), String> {
     if let Some(dir) = flag(args, "--apps") {
         load_apps(&mut world, &dir)?;
     }
+    world.android_apps.tidy();
     let token = access_token(&world.root)?;
     eprintln!(
         "surface http://{}/canvas",

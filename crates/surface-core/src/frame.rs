@@ -3,13 +3,13 @@
 //! Encoding uses zlib stored blocks. Decoding uses flate2 so a compressed
 //! oracle PNG (filter types 0 through 4) can be compared.
 
-use std::io::Read;
+use std::io::{ErrorKind, Read, Write};
 
-use flate2::read::ZlibDecoder;
+use flate2::{read::ZlibDecoder, write::ZlibEncoder, Compression};
 
 use crate::geom::{Color, Rect};
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Frame {
     pub width: u32,
     pub height: u32,
@@ -163,7 +163,7 @@ pub fn encode_png(frame: &Frame) -> Vec<u8> {
     ihdr.extend(height.to_be_bytes());
     ihdr.extend_from_slice(&[8, 6, 0, 0, 0]);
     png.extend(chunk(b"IHDR", &ihdr));
-    png.extend(chunk(b"IDAT", &zlib_store(&raw)));
+    png.extend(chunk(b"IDAT", &compress(&raw)));
     png.extend(chunk(b"IEND", &[]));
     png
 }
@@ -179,7 +179,13 @@ pub(crate) fn check_size(width: u32, height: u32) -> Result<(), String> {
     Ok(())
 }
 
-pub fn decode_png(bytes: &[u8]) -> Result<Frame, String> {
+/// Hand over a PNG's rows one by one, so that a large one is never held whole.
+/// `start` gets its size first.
+fn read_png<T>(
+    bytes: &[u8],
+    start: impl FnOnce(u32, u32) -> T,
+    mut take: impl FnMut(&mut T, &[u8]),
+) -> Result<T, String> {
     if bytes.len() > 32 * 1024 * 1024 {
         return Err("PNG too large".into());
     }
@@ -221,66 +227,108 @@ pub fn decode_png(bytes: &[u8]) -> Result<Frame, String> {
             _ => return Err("unexpected critical PNG chunk".into()),
         }
     }
-    // check_size bounds both dimensions before multiplication on 32-bit targets.
-    let expected = (width as usize * 4 + 1) * height as usize;
-    let mut inflated = Vec::new();
-    ZlibDecoder::new(&idat[..])
-        .take(expected as u64 + 1)
-        .read_to_end(&mut inflated)
-        .map_err(|err| err.to_string())?;
-    if inflated.len() != expected {
+    let mut out = start(width, height);
+    let mut pixels = ZlibDecoder::new(&idat[..]);
+    let wrong = |err: std::io::Error| match err.kind() {
+        ErrorKind::UnexpectedEof => "PNG pixel length mismatch".into(),
+        _ => err.to_string(),
+    };
+    let mut row = vec![0; width as usize * 4];
+    let mut above = row.clone();
+    for _ in 0..height {
+        let mut filter = [0];
+        pixels.read_exact(&mut filter).map_err(wrong)?;
+        pixels.read_exact(&mut row).map_err(wrong)?;
+        unfilter(filter[0], &mut row, &above)?;
+        take(&mut out, &row);
+        std::mem::swap(&mut row, &mut above);
+    }
+    if pixels.read(&mut [0]).map_err(wrong)? != 0 {
         return Err("PNG pixel length mismatch".into());
     }
-    let pixels = unfilter(width as usize, height as usize, &inflated)?;
-    Ok(Frame {
+    Ok(out)
+}
+
+pub fn decode_png(bytes: &[u8]) -> Result<Frame, String> {
+    let start = |width, height| Frame {
         width,
         height,
-        pixels,
+        pixels: Vec::with_capacity((width * height * 4) as usize),
+    };
+    read_png(bytes, start, |frame, row| {
+        frame.pixels.extend_from_slice(row)
     })
 }
 
-fn unfilter(width: usize, height: usize, raw: &[u8]) -> Result<Vec<u8>, String> {
-    let stride = width * 4;
-    let mut prev = vec![0u8; stride];
-    let mut pixels = Vec::with_capacity(stride * height);
-    for y in 0..height {
-        let row_start = y * (stride + 1);
-        let filter = raw[row_start];
-        let row = &raw[row_start + 1..row_start + 1 + stride];
-        let mut cur = vec![0u8; stride];
-        match filter {
-            0 => cur.copy_from_slice(row),
-            1 => {
-                for i in 0..stride {
-                    let left = if i >= 4 { cur[i - 4] } else { 0 };
-                    cur[i] = row[i].wrapping_add(left);
-                }
-            }
-            2 => {
-                for i in 0..stride {
-                    cur[i] = row[i].wrapping_add(prev[i]);
-                }
-            }
-            3 => {
-                for i in 0..stride {
-                    let left = if i >= 4 { cur[i - 4] } else { 0 };
-                    cur[i] = row[i].wrapping_add(((left as u16 + prev[i] as u16) / 2) as u8);
-                }
-            }
-            4 => {
-                for i in 0..stride {
-                    let left = if i >= 4 { cur[i - 4] } else { 0 };
-                    let up = prev[i];
-                    let ul = if i >= 4 { prev[i - 4] } else { 0 };
-                    cur[i] = row[i].wrapping_add(paeth(left, up, ul));
-                }
-            }
-            other => return Err(format!("unsupported png filter {other}")),
-        }
-        pixels.extend_from_slice(&cur);
-        prev = cur;
+/// A PNG made smaller by a whole number, with its short side still at least
+/// `side`. Each pixel is the average of the square it stands for.
+pub fn shrink_png(bytes: &[u8], side: u32) -> Result<Frame, String> {
+    struct Small {
+        by: usize,
+        rows: usize,
+        sums: Vec<u32>,
+        frame: Frame,
     }
-    Ok(pixels)
+    let start = |width: u32, height: u32| {
+        let by = (width.min(height) / side.max(1)).max(1);
+        let (width, height) = (width / by, height / by);
+        Small {
+            by: by as usize,
+            rows: 0,
+            sums: vec![0; width as usize * 4],
+            frame: Frame {
+                width,
+                height,
+                pixels: Vec::with_capacity((width * height * 4) as usize),
+            },
+        }
+    };
+    let small = read_png(bytes, start, |small, row| {
+        for (sums, square) in small
+            .sums
+            .as_chunks_mut::<4>()
+            .0
+            .iter_mut()
+            .zip(row.chunks_exact(small.by * 4))
+        {
+            for pixel in square.as_chunks::<4>().0 {
+                for (sum, value) in sums.iter_mut().zip(pixel) {
+                    *sum += u32::from(*value);
+                }
+            }
+        }
+        small.rows += 1;
+        if small.rows == small.by {
+            let count = (small.by * small.by) as u32;
+            let done = small
+                .sums
+                .iter_mut()
+                .map(|sum| (std::mem::take(sum) / count) as u8);
+            small.frame.pixels.extend(done);
+            small.rows = 0;
+        }
+    })?;
+    Ok(small.frame)
+}
+
+/// Undo what was done to a row to make it compress better.
+fn unfilter(filter: u8, row: &mut [u8], above: &[u8]) -> Result<(), String> {
+    for i in 0..row.len() {
+        let (left, corner) = match i {
+            0..=3 => (0, 0),
+            _ => (row[i - 4], above[i - 4]),
+        };
+        let guess = match filter {
+            0 => break,
+            1 => left,
+            2 => above[i],
+            3 => ((u16::from(left) + u16::from(above[i])) / 2) as u8,
+            4 => paeth(left, above[i], corner),
+            other => return Err(format!("unsupported png filter {other}")),
+        };
+        row[i] = row[i].wrapping_add(guess);
+    }
+    Ok(())
 }
 
 fn paeth(a: u8, b: u8, c: u8) -> u8 {
@@ -300,39 +348,12 @@ fn paeth(a: u8, b: u8, c: u8) -> u8 {
     }
 }
 
-fn zlib_store(data: &[u8]) -> Vec<u8> {
-    encode_zlib(data)
-}
-
-fn encode_zlib(data: &[u8]) -> Vec<u8> {
-    let mut out = vec![0x78, 0x01];
-    let mut offset = 0;
-    while offset < data.len() || data.is_empty() {
-        let end = (offset + 65535).min(data.len());
-        let block = &data[offset..end];
-        let last = end == data.len();
-        out.push(if last { 0x01 } else { 0x00 });
-        let len = block.len() as u16;
-        out.extend(len.to_le_bytes());
-        out.extend((!len).to_le_bytes());
-        out.extend_from_slice(block);
-        offset = end;
-        if data.is_empty() {
-            break;
-        }
-    }
-    out.extend(adler32(data).to_be_bytes());
-    out
-}
-
-fn adler32(data: &[u8]) -> u32 {
-    let mut a: u32 = 1;
-    let mut b: u32 = 0;
-    for &byte in data {
-        a = (a + byte as u32) % 65521;
-        b = (b + a) % 65521;
-    }
-    (b << 16) | a
+/// A screen is mostly plain areas, so the fastest level already leaves a few
+/// hundredths of it, and there is less to add up and send.
+fn compress(data: &[u8]) -> Vec<u8> {
+    let mut out = ZlibEncoder::new(Vec::new(), Compression::fast());
+    let done = out.write_all(data).and_then(|()| out.finish());
+    done.expect("memory takes what is written to it")
 }
 
 fn chunk(kind: &[u8; 4], data: &[u8]) -> Vec<u8> {

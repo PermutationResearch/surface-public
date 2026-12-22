@@ -59,6 +59,10 @@ The service itself is small. With a hundred stand-in phones and a model service 
 | Processor time | 1.2 s | 0.6 s |
 | Ready after | 53 ms | 9 ms |
 
+When phones stop, the page puts those with the same reason together, with a few of their screens, and one button sends all of them on: **Continue** after a person has helped, or **Try again**, which makes a new order for the phones that failed. The pictures are kept in memory only, the last four of each phone.
+
+Measured on the same Mac with a hundred stand-in phones that all failed at once, in two runs: Surface kept a picture of each in 0.4 and 0.9 s and took 108 and 160 MB at most. The stand-ins answer at once, so a real phone adds the second or so it needs for a picture.
+
 The rest of the figures here were taken with the version on Node, which asked the same questions. Measured on an M4 Mac with 16 GB: a hundred stand-in phones behind the real Surface service, and a stand-in model that takes 3 seconds for each of its 4 answers per phone. All hundred opened Settings, went to About phone and gave the right version in 13.2 and 13.4 seconds, 12 of them the model's. Surface and its `adb` programs took about 600 MB. The spoken orders "Open settings" and "Go home" were carried out by two Android emulators, one of which was asleep. With Claude Opus 5.5 through Claude Code, given the screens' text and no pictures, the same two were asked aloud which Android version they are on. Both answers were right, 14 after 34 seconds and 13 after 63, in one run. A real model on more phones, one that sees the pictures here, and a hundred real phones have not been tried. Real phones also need enough powered USB hubs, or `adb` over the network.
 
 ## Models
@@ -187,6 +191,7 @@ The rules know English and French button names. A button with no name, or in ano
 | `POST /v1/tasks` | `goal`, and if you like `account`, `phone`, `max_steps` (200, up to 5000), `max_minutes` of work (60, up to 1440) and your own `id`. The same `id` again gives the same task. |
 | `GET /v1/tasks`, `GET /v1/tasks/{task}` | The tasks, newest first, with `status`, `limit` and `before`; or one of them. |
 | `GET /v1/tasks/{task}/events?after={n}` | Every step and what came of it. |
+| `GET /v1/tasks/{task}/ending.png` | What the phone showed when the task failed or needed a person, while Surface still has it. A task that has one names it in `ending`. |
 | `POST /v1/tasks/{task}/pause`, `resume`, `cancel` | Takes effect before the next touch. |
 | `POST /v1/tasks/{task}/approvals/{id}` | `{"approve": true}` or `false`, with a `note` for the model. Needs the `approve` key. |
 | `GET /v1/phones` | Your phones, and whether they are on and busy. |

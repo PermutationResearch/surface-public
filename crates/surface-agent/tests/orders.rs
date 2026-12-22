@@ -157,6 +157,42 @@ fn one_order_is_carried_out_by_a_hundred_phones_at_once_each_deciding_for_itself
 }
 
 #[test]
+fn of_a_hundred_phones_those_that_stop_show_where_and_are_sent_on() {
+    let model = PerPhone(|_: &mut Question| Ok(plan("done", json!({"text": "Fine"}))));
+    let set = set_up(100, model, None, |options| options);
+    let lock = |on: bool| {
+        let mut world = set.server.phones.world();
+        for id in &set.serials[..30] {
+            world.phones.get_mut(id).unwrap().locked = on;
+        }
+    };
+    lock(true);
+    let (_, made) = set.tasks.post("/v1/orders", json!({"goal": "Look around"}));
+    let body = set.settled(&made["order"], |counts| {
+        counts["done"] == 70 && counts["needs_person"] == 30
+    });
+    for task in body["tasks"].as_array().unwrap() {
+        let path = format!("/v1/tasks/{}/ending.png", task["task"].as_str().unwrap());
+        let stopped = task["status"] == "needs_person";
+        assert_eq!(
+            task["ending"],
+            if stopped { json!(path) } else { json!(null) }
+        );
+        let (status, png) = set.tasks.send("GET", &path, None);
+        assert_eq!(status, if stopped { 200 } else { 404 });
+        assert_eq!(png.starts_with(b"\x89PNG"), stopped);
+        assert_eq!(set.ben.get(&path).0, 404, "another customer's picture");
+    }
+    lock(false);
+    let order = made["order"].as_str().unwrap();
+    set.tasks
+        .post(&format!("/v1/orders/{order}/resume"), json!({}));
+    set.settled(&made["order"], |counts| counts["done"] == 100);
+    set.all_given_back();
+    assert_eq!(set.tasks.get("/v1/phones").1["at_once"], 100);
+}
+
+#[test]
 fn an_order_goes_to_the_phones_that_are_on_or_to_those_named_or_to_none() {
     let set = set_up(3, wait(), None, |options| options);
     let phones = &set.server.phones;

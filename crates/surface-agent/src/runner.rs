@@ -13,7 +13,7 @@ use crate::{
 };
 use serde_json::Value;
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{HashMap, HashSet, VecDeque},
     panic::{catch_unwind, AssertUnwindSafe},
     sync::{Arc, Condvar, Mutex},
     thread::{self, JoinHandle},
@@ -87,6 +87,8 @@ struct Inner {
     changed: Condvar,
     /// The kind of each phone: its model and version of Android.
     devices: Mutex<HashMap<String, String>>,
+    /// Where Surface has the picture of how a task ended: the phone and the step.
+    endings: Mutex<VecDeque<(String, String, u64)>>,
 }
 
 pub struct Runner {
@@ -99,6 +101,8 @@ fn agent_of(task: &str) -> String {
 }
 
 const FAILED: &str = "The program failed at this step.";
+/// Surface keeps four pictures of each phone, and there are up to 100 phones.
+const ENDINGS: usize = 400;
 const RUNNING: &[&str] = &["running"];
 
 impl Runner {
@@ -112,6 +116,7 @@ impl Runner {
             now: Mutex::default(),
             changed: Condvar::new(),
             devices: Mutex::default(),
+            endings: Mutex::default(),
         };
         Ok(Runner {
             inner: Arc::new(inner),
@@ -140,6 +145,26 @@ impl Runner {
         let stop = lock(&self.inner.now).working.get(id).cloned();
         if let Some(stop) = stop {
             stop.stop();
+        }
+    }
+
+    /// How many phones work at the same time.
+    pub fn at_once(&self) -> usize {
+        self.inner.with.parallel
+    }
+
+    pub fn has_ending(&self, task: &str) -> bool {
+        lock(&self.inner.endings).iter().any(|(id, ..)| id == task)
+    }
+
+    /// What the phone showed when a task ended without a result.
+    pub fn ending(&self, task: &str) -> Result<Option<Vec<u8>>, Fail> {
+        let known = lock(&self.inner.endings);
+        let found = known.iter().find(|(id, ..)| id == task).cloned();
+        drop(known);
+        match found {
+            Some((_, serial, step)) => self.inner.with.surface.ending(&serial, step),
+            None => Ok(None),
         }
     }
 
@@ -368,6 +393,11 @@ impl Inner {
             thread::spawn(move || {
                 inner.work_safely(&id, &serial, &stop);
                 inner.leave(&id);
+                // Whoever stopped it since its last step left the phone to this.
+                let task = inner.with.store.get(&id);
+                if task.is_ok_and(|task| ["paused", "cancelled"].contains(&&*task.status)) {
+                    inner.free(&id, &serial);
+                }
                 inner.poke();
             });
             return Ok(());
@@ -427,6 +457,23 @@ impl Inner {
                 },
             ),
         };
+        if let (Some(serial), "failed" | "needs_person") = (&task.serial, to) {
+            // While the task still counts as running: the next one changes the
+            // screen, and an owner who cancels now has to get the phone back.
+            let agent = agent_of(&task.id);
+            match self.with.surface.gave_up(serial, &agent, text) {
+                Ok(Some(step)) => {
+                    let mut endings = lock(&self.endings);
+                    endings.retain(|(id, ..)| *id != task.id);
+                    endings.push_back((task.id.clone(), serial.clone(), step));
+                    if endings.len() > ENDINGS {
+                        endings.pop_front();
+                    }
+                }
+                Ok(None) => {}
+                Err(why) => self.log(&format!("task {}: no picture of its end: {why}", task.id)),
+            }
+        }
         let moved = self.with.store.go(&task.id, RUNNING, to, end)?;
         if let (Some(serial), true) = (&task.serial, !moved || !keep) {
             self.free(&task.id, serial);

@@ -12,7 +12,7 @@ pub mod geom;
 pub mod tree;
 
 pub use clock::Clock;
-pub use frame::{decode_png, diff_frames, encode_png, DiffStats, Frame};
+pub use frame::{decode_png, diff_frames, encode_png, shrink_png, DiffStats, Frame};
 pub use geom::*;
 pub use tree::{
     accessibility, collect_stamps, decode_stamps, encode_stamps, hit_test, layout, paint,

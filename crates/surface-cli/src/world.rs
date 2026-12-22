@@ -1,6 +1,7 @@
 //! The registry protects membership only. Each session owns its chat and has
 //! its own lock. A small cached summary keeps listing independent of log I/O.
 use crate::{
+    apps::Apps,
     builds::Builds,
     server::{ApiError, Result},
 };
@@ -66,7 +67,7 @@ impl Instance {
         let a = &self.activity;
         json!({"id": id,"number":self.number,"device":{"name":s.device.name,"width":s.device.width,"height":s.device.height},
  "agent":a.agent,"actor":a.actor,"doing":a.doing,"failed":a.failed,"cursor":a.cursor_json(),"actions":a.count,"open_notes":self.notes.waiting(),
- "frame":s.clock.frame,"revision":s.revision,"nav":s.nav_names(),"animating":s.animating(),"app":s.app.name,
+ "frame":s.clock.frame,"revision":s.revision,"nav":s.nav_names(),"animating":s.animating(),"app":s.app.name,"frame_ids":s.frame_ids(),
  "chat":self.chat.as_ref().map(|c|json!({"id":c.id,"messages":c.len(),"session_id":c.session_id}))})
     }
     fn tick(&mut self, now: Instant) -> bool {
@@ -88,6 +89,7 @@ pub struct World {
     entries: Mutex<BTreeMap<String, Arc<Entry>>>,
     opened: AtomicU64,
     pub builds: Builds,
+    pub android_apps: Apps,
     pub root: PathBuf,
 }
 impl World {
@@ -97,6 +99,7 @@ impl World {
             entries: Mutex::default(),
             opened: AtomicU64::new(0),
             builds: Builds::default(),
+            android_apps: Apps::new(&root),
             root,
         }
     }

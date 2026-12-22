@@ -214,6 +214,8 @@ pub struct Phone {
     pub claim: Option<String>,
     pub on: bool,
     pub acts: Vec<Value>,
+    /// Why each agent left the phone without a result.
+    pub gave_up: Vec<String>,
     pub model: String,
     pub locked: bool,
     /// The app in front forbids pictures.
@@ -228,6 +230,8 @@ pub struct World {
     pub screens: BTreeMap<String, Screen>,
     pub broken: bool,
     pub on_act: Option<OnAct>,
+    /// What happens while the phone is asked for a last picture, once.
+    pub on_gave_up: Option<Box<dyn FnOnce() + Send>>,
     /// Every request that came: method and path.
     pub calls: Vec<String>,
     /// `ios` for a pretend simulator.
@@ -250,6 +254,7 @@ impl Phones {
                 claim: None,
                 on: true,
                 acts: vec![],
+                gave_up: vec![],
                 model: "Pixel".into(),
                 locked: false,
                 secret: false,
@@ -261,6 +266,7 @@ impl Phones {
             screens: screens(),
             broken: false,
             on_act: None,
+            on_gave_up: None,
             calls: vec![],
             platform: String::new(),
         }));
@@ -341,9 +347,14 @@ fn answer(world: &Mutex<World>, asked: Asked) -> (u16, &'static str, Vec<u8>) {
             phone.claim = Some(agent);
             return out(200, json!({"id": phone.id, "locked": phone.locked}));
         }
-        [id, what] => (*id, *what),
+        [id, what] | [id, what @ "failures", _] => (*id, *what),
         _ => return out(404, json!({})),
     };
+    if what == "gave-up" {
+        if let Some(happens) = world.on_gave_up.take() {
+            happens();
+        }
+    }
     let (platform, on_act, screens) = (
         world.platform.clone(),
         world.on_act.clone(),
@@ -399,6 +410,13 @@ fn answer(world: &Mutex<World>, asked: Asked) -> (u16, &'static str, Vec<u8>) {
             out(400, json!({"ok": false, "detail": "no picture: "}))
         }
         "screenshot.png" => (200, "image/png", png(1080, 2400)),
+        "failures" if !phone.gave_up.is_empty() => (200, "image/png", png(540, 1200)),
+        "gave-up" if phone.claim.as_ref() == Some(&agent) => {
+            phone
+                .gave_up
+                .push(body["detail"].as_str().unwrap_or_default().to_owned());
+            out(200, json!({"step": 1, "picture": true}))
+        }
         _ => {
             if phone.claim.as_ref() != Some(&agent) {
                 return out(

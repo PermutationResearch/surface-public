@@ -6,9 +6,11 @@
 //! is started again; one that somebody closed is left closed.
 
 pub mod adb;
+pub mod apk;
 mod apps;
 mod controls;
 pub mod emulator;
+mod failure;
 pub mod fingerprint;
 pub mod host;
 pub mod hvf;
@@ -30,8 +32,9 @@ pub mod throwaway;
 mod vphone;
 
 use std::collections::{BTreeMap, VecDeque};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Child;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::{self, sleep};
 use std::time::{Duration, Instant};
@@ -50,6 +53,12 @@ use stats::Stats;
 
 const QUICK: Duration = Duration::from_secs(60);
 const SLOW: Duration = Duration::from_secs(25);
+/// The longest wait for an app to be put on a phone.
+const INSTALL_LIMIT: Duration = Duration::from_secs(300);
+/// Phones that an app is put on at the same time. Android compiles it then, and
+/// all emulators do that on this one computer.
+const INSTALLS: usize = 16;
+const INSTALLS_HERE: usize = 4;
 /// The longest wait for an app to appear.
 const SWITCH_LIMIT: Duration = Duration::from_secs(3);
 /// The longest wait for an app to fill its window. Some, such as a game, never do.
@@ -179,6 +188,7 @@ pub struct Phone {
     slim: Mutex<Slim>,
     still: Mutex<still::Still>,
     stats: Mutex<Stats>,
+    failures: failure::Failures,
     /// One shell for touches and one to look around, so neither waits for the other.
     hands: Mutex<Shell>,
     eyes: Mutex<Shell>,
@@ -266,6 +276,7 @@ impl Phone {
             slim: Mutex::default(),
             still: Mutex::default(),
             stats: Mutex::default(),
+            failures: Mutex::default(),
             hands: Mutex::default(),
             eyes: Mutex::default(),
             reader: Mutex::default(),
@@ -303,6 +314,7 @@ impl Phone {
             slim: Mutex::default(),
             still: Mutex::default(),
             stats: Mutex::default(),
+            failures: Mutex::default(),
             hands: Mutex::default(),
             eyes: Mutex::default(),
             reader: Mutex::default(),
@@ -753,10 +765,6 @@ impl Phone {
         })
     }
 
-    pub fn log(&self) -> Value {
-        lock(&self.state).activity.log_json()
-    }
-
     pub fn screenshot(&self) -> Result<Vec<u8>, String> {
         self.check_ready()?;
         if let Some(sim) = &self.sim {
@@ -930,7 +938,29 @@ impl Phone {
         out
     }
 
+    /// Put an app from this computer on the phone and open it. This is not an
+    /// action, as one names no files of this computer. `value` says who asks.
+    pub fn install(&self, app: &str, file: &Path, value: &Value) -> Value {
+        let _turn = lock(&self.turn);
+        self.run(value, || {
+            if self.sim.is_some() {
+                return Err("an APK needs an Android phone".into());
+            }
+            self.say(format!("Installing {app}"));
+            let done = self.adb.install(&self.serial, file, INSTALL_LIMIT);
+            done.map_err(|why| apk::refusal(&why))?;
+            // A keyboard or a widget has nothing to open.
+            let opened = self.launch(app);
+            Ok(opened.unwrap_or_else(|_| format!("installed {app}, which has no screen to open")))
+        })
+    }
+
     fn act_once(&self, value: &Value) -> Value {
+        self.run(value, || self.perform(value))
+    }
+
+    /// Do something on the phone, if it is free, and write down how it went.
+    fn run(&self, value: &Value, what: impl FnOnce() -> Result<String, String>) -> Value {
         let allowed = self
             .check_ready()
             .and_then(|()| lock(&self.state).check_claim(value));
@@ -942,7 +972,7 @@ impl Phone {
             state.activity.begin(value);
             state.busy = true;
         }
-        let result = self.perform(value);
+        let result = what();
         {
             let mut stats = lock(&self.stats);
             match result {
@@ -973,7 +1003,7 @@ impl Phone {
         state.busy = false;
         state.activity.end(ok, &detail);
         let open = state.notes.waiting();
-        json!({"ok": ok, "detail": detail, "app": state.app, "open_notes": open})
+        json!({"ok": ok, "detail": detail, "app": state.app, "open_notes": open, "step": state.activity.count})
     }
 
     fn say(&self, doing: impl Into<String>) {
@@ -2076,6 +2106,32 @@ impl Phones {
         Err("every phone is taken or off".into())
     }
 
+    /// Put an app on several phones, a few at a time. Each has an answer of its
+    /// own, in the order they were named.
+    pub fn install(&self, app: &str, file: &Path, serials: &[&str], value: &Value) -> Vec<Value> {
+        let here = serials.iter().any(|serial| serial.starts_with("emulator-"));
+        let most = if here { INSTALLS_HERE } else { INSTALLS };
+        let next = AtomicUsize::new(0);
+        let out = Mutex::new(vec![Value::Null; serials.len()]);
+        thread::scope(|scope| {
+            for _ in 0..most.min(serials.len()) {
+                scope.spawn(|| {
+                    while let Some(serial) = serials.get(next.fetch_add(1, Ordering::Relaxed)) {
+                        let mut done = match self.get(serial) {
+                            Some(phone) => phone.install(app, file, value),
+                            None => json!({"ok": false, "detail": "this phone is not connected"}),
+                        };
+                        done["id"] = json!(serial);
+                        let at = serials.iter().position(|one| one == serial);
+                        lock(&out)[at.unwrap_or_default()] = done;
+                    }
+                });
+            }
+        });
+        out.into_inner()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
     /// End an agent's claim, also while its phone is away. False without such a phone.
     pub fn release(&self, serial: &str, agent: &str) -> bool {
         if let Some(phone) = self.get(serial) {
@@ -2411,6 +2467,7 @@ mod tests {
             slim: Mutex::default(),
             still: Mutex::default(),
             stats: Mutex::default(),
+            failures: Mutex::default(),
             hands: Mutex::default(),
             eyes: Mutex::default(),
             reader: Mutex::default(),
@@ -2761,6 +2818,135 @@ printf '%s\n' "$0" /bin/sh 4 sh "$0/emulator" "$0" -no-window > avd/emu-launch-p
         assert_eq!(disabled(), "com.android.bips\n");
         assert!(!dir.join("slim").exists(), "nothing is left on the phone");
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_app_is_installed_and_opened_by_whoever_may_use_the_phone() {
+        let dir = pretend_dir("install");
+        let phones = pretend(&dir);
+        change_adb(
+            &dir,
+            &[(
+                "  *monkey*)",
+                "  *install*) [ -e full ] && { echo 'adb: failed to install an app.apk: Failure [INSTALL_FAILED_INSUFFICIENT_STORAGE]' >&2; exit 1; }; echo \"$*\" >> installed;;\n  *monkey*)",
+            )],
+        );
+        phones.look();
+        let phone = phones.get("emulator-5554").unwrap();
+        let file = dir.join("an app.apk");
+        let install = |who: Value| phone.install("org.app", &file, &who);
+        assert_eq!(
+            phones.claim(&json!({"agent": "first"})).unwrap()["id"],
+            "emulator-5554"
+        );
+        assert_eq!(install(json!({"agent": "second"}))["ok"], false);
+        assert!(
+            !dir.join("installed").exists(),
+            "another agent has the phone"
+        );
+
+        let out = install(json!({"agent": "first"}));
+        assert_eq!(out["ok"], true, "{out}");
+        let line = fs::read_to_string(dir.join("installed")).unwrap();
+        assert_eq!(
+            line.trim(),
+            format!("-s emulator-5554 install -r -t {}", file.display())
+        );
+        let opened = fs::read_to_string(dir.join("opened")).unwrap();
+        assert!(opened.contains("org.app"), "{opened}");
+        assert_eq!(phone.summary()["doing"], "Installing org.app");
+
+        fs::remove_file(dir.join("opened")).unwrap();
+        fs::write(dir.join("full"), "").unwrap();
+        let out = install(json!({"agent": "first"}));
+        assert_eq!(
+            (out["ok"].as_bool(), out["detail"].as_str()),
+            (Some(false), Some("the phone has too little space left"))
+        );
+        assert!(
+            !dir.join("opened").exists(),
+            "what is not there is not opened"
+        );
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_failure_keeps_a_picture_unless_the_agent_goes_on() {
+        let dir = pretend_dir("failure");
+        let phones = pretend(&dir);
+        let screen = surface_core::Frame::new(1080, 2400, surface_core::Color::rgb(9, 90, 200));
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("screen.png"), surface_core::encode_png(&screen)).unwrap();
+        change_adb(
+            &dir,
+            &[(
+                "  *monkey*)",
+                "  *screencap*) echo x >> shots; cat screen.png;;\n  *monkey*)",
+            )],
+        );
+        phones.look();
+        let phone = phones.get("emulator-5554").unwrap();
+        let fail = || {
+            let out = phone.act(&json!({"type": "key", "key": "no such key"}));
+            assert_eq!(out["ok"], false);
+            phone.picture_failure(&out);
+            out["step"].as_u64().unwrap()
+        };
+        let (first, last) = (fail(), fail());
+        let until = Instant::now() + Duration::from_secs(10);
+        while phone.failure(last).is_none() && Instant::now() < until {
+            sleep(Duration::from_millis(20));
+        }
+        let kept = surface_core::decode_png(&phone.failure(last).unwrap()).unwrap();
+        assert_eq!((kept.width, kept.height), (540, 1200));
+        assert_eq!(kept.pixel(200, 700), screen.pixel(0, 0));
+        assert!(phone.failure(first).is_none(), "the agent went on after it");
+        assert_eq!(fs::read_to_string(dir.join("shots")).unwrap(), "x\n");
+        let log = phone.log();
+        assert_eq!(log["log"][0]["picture"], true);
+        assert!(log["log"][1]["picture"].is_null());
+
+        // What was never tried has no picture, and no more than four are kept.
+        phones.claim(&json!({"agent": "first"})).unwrap();
+        let refused = phone.act(&json!({"agent": "second", "type": "back"}));
+        assert!(refused["step"].is_null(), "{refused}");
+        assert!(phone.gave_up(&json!({"agent": "second"})).is_err());
+        for _ in 0..4 {
+            let out = phone
+                .gave_up(&json!({"agent": "first", "detail": "no way in"}))
+                .unwrap();
+            assert_eq!(out["picture"], true);
+        }
+        assert!(phone.failure(last).is_none());
+        assert_eq!(phone.log()["log"][0]["detail"], "no way in");
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn each_phone_answers_for_its_own_install() {
+        let dir = pretend_dir("installs");
+        let phones = pretend(&dir);
+        change_adb(&dir, &[("  *monkey*)", "  *install*) ;;\n  *monkey*)")]);
+        phones.look();
+        let file = dir.join("app.apk");
+        let named = ["gone", "emulator-5554", "10.0.0.1:5555"];
+        let out = phones.install("org.app", &file, &named, &json!({"by": "You"}));
+        let short: Vec<_> = out
+            .iter()
+            .map(|o| (o["id"].as_str().unwrap(), o["ok"] == true))
+            .collect();
+        assert_eq!(
+            short,
+            [
+                ("gone", false),
+                ("emulator-5554", true),
+                ("10.0.0.1:5555", false)
+            ]
+        );
+        let _ = fs::remove_dir_all(dir);
     }
 
     #[cfg(unix)]

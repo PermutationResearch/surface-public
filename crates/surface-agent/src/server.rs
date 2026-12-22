@@ -245,36 +245,6 @@ pub fn date(ms: i64) -> String {
     format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}.{ms:03}Z")
 }
 
-fn show_task(store: &Store, task: &Task) -> Result<Value> {
-    let mut shown = json!({
-        "task": task.id, "id": task.reference, "goal": task.goal, "status": task.status,
-        "reason": task.reason, "result": task.result, "phone": task.serial.as_ref().or(task.phone.as_ref()),
-        "steps": task.steps, "max_steps": task.max_steps,
-        "minutes": (task.spent_ms as f64 / 6000.0).round() / 10.0, "max_minutes": task.max_ms / 60_000,
-        "tokens": {"input": task.input_tokens, "output": task.output_tokens},
-        "created": date(task.created), "updated": date(task.updated),
-    });
-    if let Some(account) = &task.account {
-        shown["account"] = account.as_str().into();
-    }
-    let asked = if task.status == "waiting" {
-        store.proposal(&task.id)?
-    } else {
-        None
-    };
-    if let Some(asked) = asked {
-        let proposal = &asked.proposal;
-        let picture = asked
-            .picture
-            .map(|_| format!("/v1/tasks/{}/approvals/{}.png", task.id, asked.id));
-        shown["approval"] = json!({
-            "id": asked.id, "step": proposal["name"], "app": proposal["app"], "seen": proposal["seen"],
-            "typed": proposal["typed"], "picture": picture, "until": date(task.hold_until),
-        });
-    }
-    Ok(shown)
-}
-
 /// A note of the owner's, or a way that worked with the goal it worked for.
 fn show_note(note: &Note) -> Value {
     let mut shown =
@@ -286,27 +256,60 @@ fn show_note(note: &Note) -> Value {
     shown
 }
 
-/// Every phone an order went to, and how many are at each status.
-fn show_order(store: &Store, order: &Order) -> Result<Value> {
-    let mut counts = BTreeMap::new();
-    let mut tasks = Vec::new();
-    for (task, doing) in store.tasks_of(&order.id)? {
-        let mut shown = show_task(store, &task)?;
-        shown["doing"] = json!(doing);
-        tasks.push(shown);
-        *counts.entry(task.status).or_insert(0) += 1;
-    }
-    Ok(json!({
-        "order": order.id, "id": order.reference, "goal": order.goal, "created": date(order.created),
-        "counts": counts, "tasks": tasks,
-    }))
-}
-
 fn nothing(what: &str) -> Refused {
     Refused::new(404, format!("no such {what}"))
 }
 
 impl Server {
+    fn show_task(&self, task: &Task) -> Result<Value> {
+        let mut shown = json!({
+            "task": task.id, "id": task.reference, "goal": task.goal, "status": task.status,
+            "reason": task.reason, "result": task.result, "phone": task.serial.as_ref().or(task.phone.as_ref()),
+            "steps": task.steps, "max_steps": task.max_steps,
+            "minutes": (task.spent_ms as f64 / 6000.0).round() / 10.0, "max_minutes": task.max_ms / 60_000,
+            "tokens": {"input": task.input_tokens, "output": task.output_tokens},
+            "created": date(task.created), "updated": date(task.updated),
+        });
+        if let Some(account) = &task.account {
+            shown["account"] = account.as_str().into();
+        }
+        let asked = if task.status == "waiting" {
+            self.store.proposal(&task.id)?
+        } else {
+            None
+        };
+        if let Some(asked) = asked {
+            let proposal = &asked.proposal;
+            let picture = asked
+                .picture
+                .map(|_| format!("/v1/tasks/{}/approvals/{}.png", task.id, asked.id));
+            shown["approval"] = json!({
+                "id": asked.id, "step": proposal["name"], "app": proposal["app"], "seen": proposal["seen"],
+                "typed": proposal["typed"], "picture": picture, "until": date(task.hold_until),
+            });
+        }
+        if ["failed", "needs_person"].contains(&&*task.status) && self.runner.has_ending(&task.id) {
+            shown["ending"] = format!("/v1/tasks/{}/ending.png", task.id).into();
+        }
+        Ok(shown)
+    }
+
+    /// Every phone an order went to, and how many are at each status.
+    fn show_order(&self, order: &Order) -> Result<Value> {
+        let mut counts = BTreeMap::new();
+        let mut tasks = Vec::new();
+        for (task, doing) in self.store.tasks_of(&order.id)? {
+            let mut shown = self.show_task(&task)?;
+            shown["doing"] = json!(doing);
+            tasks.push(shown);
+            *counts.entry(task.status).or_insert(0) += 1;
+        }
+        Ok(json!({
+            "order": order.id, "id": order.reference, "goal": order.goal, "created": date(order.created),
+            "counts": counts, "tasks": tasks,
+        }))
+    }
+
     /// Until the listener fails, which it does not in normal life.
     pub fn serve(self: Arc<Self>, listener: &TcpListener) {
         let places = Arc::new(());
@@ -462,7 +465,8 @@ impl Server {
                     }
                     shown
                 };
-                json!({"phones": store.phones_of(customer)?.iter().map(show).collect::<Vec<_>>()})
+                let phones: Vec<_> = store.phones_of(customer)?.iter().map(show).collect();
+                json!({"phones": phones, "at_once": self.runner.at_once()})
             }
             ("POST", ["voice"]) => {
                 let voice = self.voice.as_ref();
@@ -505,7 +509,7 @@ impl Server {
                 };
                 let made = store.add_order(customer, &work, &phones)?;
                 self.runner.poke();
-                show_order(store, &made)?
+                self.show_order(&made)?
             }
             ("GET", ["orders"]) => {
                 let show = |order: &Order| json!({"order": order.id, "id": order.reference, "goal": order.goal, "created": date(order.created)});
@@ -529,7 +533,7 @@ impl Server {
                     }
                     _ => return Err(Refused::new(404, "there is nothing here")),
                 }
-                show_order(store, &order)?
+                self.show_order(&order)?
             }
             ("GET", ["notes"]) => {
                 json!({"notes": store.notes(customer)?.iter().map(show_note).collect::<Vec<_>>()})
@@ -561,7 +565,7 @@ impl Server {
                     .transpose()?;
                 let task = store.add_task(customer, &work, phone.as_deref(), account)?;
                 self.runner.poke();
-                show_task(store, &task)?
+                self.show_task(&task)?
             }
             ("GET", ["tasks"]) => {
                 let status = query.get("status").map(String::as_str);
@@ -580,11 +584,11 @@ impl Server {
                 )?;
                 let shown: Vec<Value> = tasks
                     .iter()
-                    .map(|task| show_task(store, task))
+                    .map(|task| self.show_task(task))
                     .collect::<Result<_>>()?;
                 json!({ "tasks": shown })
             }
-            ("GET", ["tasks", id]) => show_task(store, &task(id)?)?,
+            ("GET", ["tasks", id]) => self.show_task(&task(id)?)?,
             ("GET", ["tasks", id, "events"]) => {
                 let id = task(id)?.id;
                 let after = whole(number("after", 0), "after", 0, i64::MAX)?;
@@ -599,7 +603,14 @@ impl Server {
                     std::slice::from_ref(&task),
                     what(name).unwrap_or(Ask::Pause),
                 )?;
-                show_task(store, &store.get(&task.id)?)?
+                self.show_task(&store.get(&task.id)?)?
+            }
+            ("GET", ["tasks", id, "ending.png"]) => {
+                let picture = self.runner.ending(&task(id)?.id).map_err(|why| {
+                    (self.log)(&why.to_string());
+                    Refused::new(503, "the phones cannot be reached now")
+                })?;
+                return picture.map(Answer::Png).ok_or_else(|| nothing("picture"));
             }
             ("GET", ["tasks", id, "approvals", file]) => {
                 let asked = store.proposal(&task(id)?.id)?;
@@ -626,7 +637,7 @@ impl Server {
                     .transpose()?;
                 let answered = store.answer(customer, &task.id, approval, yes, note.as_deref())?;
                 self.runner.poke();
-                show_task(store, &answered)?
+                self.show_task(&answered)?
             }
             _ => return Err(Refused::new(404, "there is nothing here")),
         }))

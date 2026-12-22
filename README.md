@@ -37,6 +37,8 @@ Open [the simulators](http://127.0.0.1:8787/canvas). Copy the token from the che
 
 **New simulator** also opens an app file: an APK or IPA whose screens are web pages, as Capacitor makes them. Its web code runs offline in a private Chrome, which has to be installed (or named in `SURFACE_CHROME`), on macOS and Linux. The same works in a terminal, where `--script` and `--png` are optional:
 
+**Install app** puts any APK on one Android phone or on all that are on, and says for each phone that refused it why. An app that comes in several parts (`.apks`, `.xapk`, `.aab`) has to be made into one APK first.
+
 ```bash
 surface run --spec app.ipa --script steps.json --png screen.png
 ```

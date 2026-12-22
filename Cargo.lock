@@ -647,10 +647,12 @@ dependencies = [
 name = "surface-android"
 version = "0.1.0"
 dependencies = [
+ "flate2",
  "libc",
  "plist",
  "roxmltree",
  "serde_json",
+ "surface-core",
 ]
 
 [[package]]
@@ -659,7 +661,10 @@ version = "0.1.0"
 dependencies = [
  "getrandom 0.3.4",
  "httparse",
+ "rusqlite",
+ "serde",
  "serde_json",
+ "sha2",
  "surface-agent",
  "surface-android",
  "surface-core",

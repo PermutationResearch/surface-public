@@ -6,10 +6,12 @@ license.workspace = true
 description = "Real Android phones and emulators, read and driven over adb"
 
 [dependencies]
+flate2 = { workspace = true }
 libc = "0.2"
 plist = { version = "1", default-features = false }
 roxmltree = "0.20"
 serde_json = { workspace = true }
+surface-core = { path = "../surface-core" }
 [target.'cfg(target_os = "macos")'.dependencies]
 # no extra crate needed; we link the framework directly
 # .cargo/config.toml

@@ -1,4 +1,5 @@
 //! Application routes. Transport authentication and body limits live in http.rs.
+use crate::accounts;
 use crate::world::{Instance, World};
 use serde_json::{json, Value};
 use surface_core::font;
@@ -66,6 +67,7 @@ pub fn dispatch(
             include_bytes!("../paint.wasm").to_vec(),
         )),
         ("GET", ["v1", "capabilities"]) => Ok(ok(capabilities())),
+        ("GET", ["v1", "health"]) => Ok(ok(accounts::health())),
         ("GET", ["v1", "apps"]) => Ok(ok(apps(world))),
         ("GET", ["v1", "sessions"]) => Ok(ok(json!({"sessions":world.summaries()}))),
         ("GET", ["v1", "chats"]) => Ok(ok(json!({"chats":chats(world.summaries())}))),
@@ -82,7 +84,7 @@ pub fn dispatch(
             world.builds.route(key, method, rest, &value)
         }
         (_, ["v1", kind @ ("sessions" | "chats"), key, rest @ ..])
-            if rest.len() <= 1 || rest.len() == 2 && rest[0] == "notes" =>
+            if rest.len() <= 1 || rest.len() == 2 && matches!(rest[0], "notes" | "frames") =>
         {
             let is_chat = *kind == "chats";
             let suffix = key
@@ -112,6 +114,8 @@ pub fn dispatch(
             }
             let response = if let ("log" | "notes", false) = (action, is_chat) {
                 record_route(&mut state, method, rest, &value)
+            } else if let ("GET", false, ["frames", name]) = (method, is_chat, rest) {
+                frame(&state.session, name)
             } else if is_chat {
                 chat_route(&mut state, method, action, &value)
             } else {
@@ -145,6 +149,19 @@ pub fn chats(summaries: Vec<Value>) -> Vec<Value> {
         .filter_map(|mut s| s["chat"].is_object().then(|| s["chat"].take()))
         .collect()
 }
+
+/// A screen that was shown, or its picture when the name ends in `.png`.
+fn frame(session: &Session, name: &str) -> Result<Response> {
+    let number = name.strip_suffix(".png").unwrap_or(name);
+    let revision = number.parse().map_err(|_| ApiError::missing())?;
+    if name.ends_with(".png") {
+        let png = session.frame_png(revision).ok_or_else(ApiError::missing)?;
+        return Ok((200, "image/png", png));
+    }
+    let frame = session.frame_json(revision);
+    Ok(ok(frame.ok_or_else(ApiError::missing)?))
+}
+
 fn session_route(
     state: &mut Instance,
     id: &str,

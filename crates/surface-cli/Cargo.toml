@@ -10,6 +10,7 @@ name = "surface"
 path = "src/main.rs"
 
 [dependencies]
+serde = { workspace = true }
 serde_json = { workspace = true }
 surface-agent = { path = "../surface-agent" }
 surface-android = { path = "../surface-android" }
@@ -19,4 +20,6 @@ surface-runtime = { path = "../surface-runtime" }
 surface-webapp = { path = "../surface-webapp" }
 getrandom = "0.3"
 httparse = "1"
+rusqlite = { version = "0.32", features = ["bundled"] }
+sha2 = "0.10"
 tungstenite = "0.24"
