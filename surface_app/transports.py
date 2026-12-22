@@ -26,6 +26,7 @@ def frame(x, y, w, h):
 
 class IPhone:
     platform = 'ios'
+    avd = ''
     model = 'iPhone VM'
 
     def __init__(self, path):
@@ -58,6 +59,9 @@ class IPhone:
         if not 1 <= self.scale <= 4 or abs(self.scale * screen['height'] - self.height) > 1:
             raise Failure(400, 'Inconsistent iPhone display geometry')
         self.version = info['ios_version']
+
+    def replaced(self):
+        return False
 
     def measure(self):
         pass
@@ -151,6 +155,7 @@ class Android:
 
     def __init__(self, executable, serial, model):
         self.executable = executable
+        self.avd = ''
         self.id = serial
         self.target = ('-s',serial)
         self.model = self.name = model.replace('_', ' ')
@@ -167,6 +172,20 @@ class Android:
         self.measure()
         self.scale = int(re.findall(r'\d+', self.shell('wm', 'density'))[-1]) / 160
         self.version = self.shell('getprop', 'ro.build.version.release').strip()
+        self.avd = self.ask_avd()
+
+    def ask_avd(self):
+        """An emulator's own name. Its serial is only its port, which another can take."""
+        if not self.id.startswith('emulator-') or self.target[0] != '-s':
+            return ''
+        return self.shell('getprop', 'ro.boot.qemu.avd_name').strip()
+
+    def replaced(self):
+        try:
+            now = self.avd and self.ask_avd()
+        except Failure:
+            return False  # It cannot tell now, and will not take a touch either.
+        return bool(now) and now != self.avd
 
     def measure(self):
         """The size as the phone is held now. `wm size` stays the same when it turns."""

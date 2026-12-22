@@ -20,6 +20,13 @@ pub struct Emulator {
     output: Option<PathBuf>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OnPort {
+    This,
+    Another,
+    Nobody,
+}
+
 impl Emulator {
     /// None for a real phone, or when the emulator's folder is on another computer.
     pub fn find(adb: &Adb, serial: &str, name: &str, output: Option<PathBuf>) -> Option<Self> {
@@ -65,11 +72,18 @@ impl Emulator {
         last_complaint(self.output.as_ref()?)
     }
 
-    /// Whether the program still runs, which a frozen one does and a crashed one
-    /// does not.
-    pub fn runs(&self, adb: &Adb, serial: &str) -> bool {
-        adb.console(serial, "avd name", Duration::from_secs(4))
-            .is_ok()
+    /// Who answers on its port. A frozen one still does, and a crashed one does
+    /// not, but another emulator can have taken its port.
+    pub fn on_port(&self, adb: &Adb, serial: &str) -> OnPort {
+        let Ok(out) = adb.console(serial, "avd name", Duration::from_secs(4)) else {
+            return OnPort::Nobody;
+        };
+        let name = out.lines().next().unwrap_or("").trim();
+        if name.is_empty() || name == "OK" || name == self.name {
+            OnPort::This
+        } else {
+            OnPort::Another
+        }
     }
 }
 

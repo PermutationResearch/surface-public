@@ -88,6 +88,52 @@ class Claims(unittest.TestCase):
 
 FIELD='<node class="android.widget.EditText" resource-id="app:id/%s" text="%s" password="%s" focused="%s" bounds="[0,%d][720,%d]" />'
 
+class Ports(unittest.TestCase):
+    """Another emulator of the same model takes the port of one that crashed."""
+    def setUp(self):
+        self.name,self.sent='A',[]
+        def command(exe,*args,**kwargs):
+            line=args[-1]
+            if args[0]=='devices':return b'emulator-5580 device model:QA\n'
+            if line=='getprop ro.boot.qemu.avd_name':
+                if not self.name:raise Failure(502,'Android device did not respond')
+                return self.name.encode()+b'\n'
+            if 'size' in line:return b'720x1280'
+            if 'density' in line:return b'320'
+            if line.startswith('input'):self.sent.append(self.name)
+            return b''
+        for name in ['devices.adb','transports.adb']:
+            mock=patch('surface_app.'+name,command)
+            mock.start()
+            self.addCleanup(mock.stop)
+        tmp=tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.app=Application(tmp.name,'adb',None)
+        self.addCleanup(self.app.close)
+        self.claim('a')
+    def claim(self,agent):
+        return self.app.route('POST',['devices','claim'],dict(id='emulator-5580',agent=agent))
+    def tap(self,agent):
+        return self.app.route('POST',['devices','emulator-5580','actions'],dict(type='tap',x=5,y=5,agent=agent))
+    def test_a_touch_for_one_does_not_reach_the_other(self):
+        self.assertTrue(self.tap('a')['ok'])
+        self.name='B'
+        with self.assertRaises(Failure) as refused:self.tap('a')
+        self.assertEqual(refused.exception.code,409)
+        self.assertEqual(self.sent,['A'])
+        self.assertTrue(self.tap('b')['ok'])
+        self.assertEqual(self.sent,['A','B'])
+    def test_one_missed_answer_keeps_the_phone(self):
+        self.name=''
+        self.assertEqual(len(self.app.route('GET',['devices'],{})['devices']),1)
+        self.name='A'
+        with self.assertRaises(Failure) as refused:self.claim('b')
+        self.assertEqual(str(refused.exception),'No free phone')
+    def test_the_other_is_not_claimed(self):
+        with self.assertRaises(Failure):self.claim('b')
+        self.name='B'
+        self.assertEqual(self.claim('b')['agent'],'b')
+
 class Turning(unittest.TestCase):
     def setUp(self):
         self.size,self.sent='1080x2400',[]
