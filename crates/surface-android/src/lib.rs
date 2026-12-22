@@ -1087,7 +1087,7 @@ impl Phone {
                 .all
                 .iter()
                 .find(|layer| layer.focused)
-                .map_or(0, |layer| layer.text.chars().count());
+                .map_or(0, |layer| layer.length);
             if length > 0 {
                 self.hand(&format!(
                     "input keyevent MOVE_END {}",
@@ -2766,6 +2766,38 @@ printf '%s\n' "$0" /bin/sh 4 sh "$0/emulator" "$0" -no-window > avd/emu-launch-p
             "{out}"
         );
         assert_eq!(phone.summary()["health"]["failed"], 2);
+    }
+
+    /// Android says how long a password is, in dots, and Surface leaves those out.
+    #[cfg(unix)]
+    #[test]
+    fn a_replaced_password_is_emptied_first() {
+        let dir = pretend_dir("password");
+        let phones = pretend(&dir);
+        let adb = dir.join("adb");
+        let script = fs::read_to_string(&adb).unwrap().replace(
+            r#"  *"dumpsys window"*)"#,
+            r#"  *uiautomator*) cat screen;;
+  *"input "*) echo "$*" >> inputs;;
+  *"dumpsys window"*)"#,
+        );
+        fs::write(adb, script).unwrap();
+        let phone = phones.get("emulator-5554").unwrap();
+        for (held, deletes) in [("•••", 3), ("", 0)] {
+            let field = format!(
+                r#"<hierarchy><node text="{held}" class="android.widget.EditText" password="true" clickable="true" enabled="true" focused="true" bounds="[0,100][900,200]" /></hierarchy>"#
+            );
+            fs::write(dir.join("screen"), field).unwrap();
+            let _ = fs::remove_file(dir.join("inputs"));
+            let out = phone.act(&json!({"type": "type", "text": "new", "replace": true}));
+            assert_eq!(out["ok"], true, "{out}");
+            let sent = fs::read_to_string(dir.join("inputs")).unwrap();
+            let typed = sent.find("input text").expect("the new password");
+            assert_eq!(sent[..typed].matches("DEL").count(), deletes, "{sent}");
+            let shown = phone.layers().unwrap().json().to_string();
+            assert!(!shown.contains('•'), "its length is nobody's business");
+        }
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
