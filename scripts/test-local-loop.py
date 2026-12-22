@@ -5,6 +5,7 @@ from unittest.mock import patch
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 from surface_app.application import Application
 from surface_app.httpd import Failure
+from surface_app.transports import IPhone
 
 class Claims(unittest.TestCase):
     def setUp(self):
@@ -84,5 +85,67 @@ class Claims(unittest.TestCase):
         self.claim('emulator-5580','a')
         with self.assertRaises(Failure):
             self.app.route('POST',['devices','emulator-5580','actions'],dict(type='home'))
+
+FIELD='<node class="android.widget.EditText" resource-id="app:id/%s" text="%s" password="%s" focused="%s" bounds="[0,%d][720,%d]" />'
+
+class Typing(unittest.TestCase):
+    def setUp(self):
+        self.fields=[('name','old','false','true')]
+        self.sent=[]
+        def command(exe,*args,**kwargs):
+            if args[0]=='devices':return b'emulator-5580 device model:QA\n'
+            if 'uiautomator' in args:
+                rows=[FIELD%(*f,i*100,i*100+100) for i,f in enumerate(self.fields)]
+                return ('<hierarchy>'+''.join(rows)+'</hierarchy>').encode()
+            if 'size' in args[-1]:return b'720x1280'
+            if 'density' in args[-1]:return b'320'
+            if args[-1].startswith('input'):self.sent.append(args[-1])
+            return b''
+        for name in ['devices.adb','transports.adb']:self.patch('surface_app.'+name,command)
+        self.patch('surface_app.devices.time.sleep',lambda seconds:None)
+        tmp=tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.app=Application(tmp.name,'adb',None)
+        self.addCleanup(self.app.close)
+    def patch(self,name,new):
+        mock=patch(name,new)
+        mock.start()
+        self.addCleanup(mock.stop)
+    def type(self,**fields):
+        self.sent.clear()
+        return self.app.route('POST',['devices','emulator-5580','actions'],dict(type='type',**fields))
+    def test_replace_empties_the_field_first(self):
+        self.assertTrue(self.type(text='new',replace=True)['ok'])
+        self.assertEqual(self.sent,['input keyevent 123 67 67 67','input text new'])
+    def test_without_replace_the_text_is_added(self):
+        self.type(text='new')
+        self.assertEqual(self.sent,['input text new'])
+    def test_an_empty_field_has_nothing_to_delete(self):
+        self.fields=[('name','','false','true')]
+        self.type(text='new',replace=True)
+        self.assertEqual(self.sent,['input text new'])
+    def test_a_password_is_replaced_and_its_length_is_not_told(self):
+        self.fields=[('pin','\u2022\u2022\u2022\u2022','true','true')]
+        out=self.type(text='new',replace=True,then='look')
+        self.assertEqual(self.sent,['input keyevent 123 67 67 67 67','input text new'])
+        tree=self.app.route('GET',['devices','emulator-5580','tree'],{})
+        self.assertNotIn('\u2022',str(out)+str(tree))
+        self.assertNotIn('length',str(tree))
+    def test_the_field_that_is_named_is_tapped_first(self):
+        self.fields=[('name','old','false','true'),('city','Rome','false','false')]
+        self.assertTrue(self.type(text='new',query=dict(testID='city'))['ok'])
+        self.assertEqual(self.sent,['input tap 360 150','input text new'])
+    def test_text_that_cannot_be_typed_deletes_nothing(self):
+        self.assertFalse(self.type(text='caf\u00e9',replace=True)['ok'])
+        self.assertFalse(self.type(replace=True)['ok'])
+        self.assertEqual(self.sent,[])
+    def test_an_iphone_field_is_emptied_first(self):
+        phone,sent=IPhone('/tmp/vm/socket'),[]
+        phone.request=lambda **msg:sent.append(msg.get('name') or msg['params']['text']) or {}
+        phone.act('type',dict(text='new',replace=True))
+        self.assertEqual(sent,['cmd+a','delete','new'])
+        sent.clear()
+        phone.act('type',dict(text='new'))
+        self.assertEqual(sent,['new'])
 
 if __name__=='__main__':unittest.main()
