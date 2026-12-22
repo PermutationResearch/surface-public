@@ -88,6 +88,49 @@ class Claims(unittest.TestCase):
 
 FIELD='<node class="android.widget.EditText" resource-id="app:id/%s" text="%s" password="%s" focused="%s" bounds="[0,%d][720,%d]" />'
 
+class Turning(unittest.TestCase):
+    def setUp(self):
+        self.size,self.sent='1080x2400',[]
+        def command(exe,*args,**kwargs):
+            line=args[-1]
+            if args[0]=='devices':return b'emulator-5580 device model:QA\n'
+            if 'uiautomator' in args:return b'<hierarchy rotation="1"></hierarchy>'
+            if line=='wm size':return b'Physical size: 1080x2400'
+            if 'density' in line:return b'420'
+            if 'dumpsys window displays' in line:
+                return ('    init=1080x2400 420dpi cur=%s app=1080x2400 rng=1080x1017-2400x2337'%self.size).encode()
+            if 'user-rotation' in line:self.size='2400x1080'
+            if line.startswith('input'):self.sent.append(line)
+            return b''
+        for name in ['devices.adb','transports.adb']:
+            mock=patch('surface_app.'+name,command)
+            mock.start()
+            self.addCleanup(mock.stop)
+        tmp=tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.app=Application(tmp.name,'adb',None)
+        self.addCleanup(self.app.close)
+    def act(self,**action):
+        return self.app.route('POST',['devices','emulator-5580','actions'],action)
+    def shown(self):
+        phone,=self.app.route('GET',['devices'],{})['devices']
+        return phone['width'],phone['height']
+    def test_a_turned_phone_can_be_touched_everywhere(self):
+        self.assertEqual(self.shown(),(1080,2400))
+        self.assertTrue(self.act(type='display',rotation=1)['ok'])
+        self.assertEqual(self.shown(),(2400,1080))
+        self.assertTrue(self.act(type='tap',x=2300,y=1000)['ok'])
+        self.assertFalse(self.act(type='tap',x=1000,y=2300)['ok'])
+        self.assertTrue(self.act(type='scroll',dy=400)['ok'])
+        self.assertEqual(self.sent,['input tap 2300 1000','input swipe 1200 740 1200 340 350'])
+    def test_a_phone_that_turned_by_itself_is_noticed(self):
+        self.shown()
+        self.size='2400x1080'
+        self.assertTrue(self.act(type='tap',x=2300,y=1000)['ok'])
+        self.size='1080x2400'
+        self.assertTrue(self.act(type='home',then='look')['ok'])
+        self.assertEqual(self.shown(),(1080,2400))
+
 class Typing(unittest.TestCase):
     def setUp(self):
         self.fields=[('name','old','false','true')]
