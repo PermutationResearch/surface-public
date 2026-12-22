@@ -120,9 +120,14 @@ fn one_order_is_carried_out_by_a_hundred_phones_at_once_each_deciding_for_itself
     let now = Arc::new(AtomicUsize::new(0));
     let most = Arc::new(AtomicUsize::new(0));
     let (mine, top) = (Arc::clone(&now), Arc::clone(&most));
+    // Each waits for enough others to think at the same time, so that a slow
+    // machine passes too. If they cannot, the check at the end fails.
+    let end = Instant::now() + Duration::from_secs(10);
     let model = PerPhone(move |question: &mut Question| {
         top.fetch_max(mine.fetch_add(1, Ordering::SeqCst) + 1, Ordering::SeqCst);
-        thread::sleep(Duration::from_millis(150));
+        while top.load(Ordering::SeqCst) <= 60 && Instant::now() < end {
+            thread::sleep(Duration::from_millis(5));
+        }
         mine.fetch_sub(1, Ordering::SeqCst);
         Ok(if question.prompt.contains("See you at four") {
             plan("done", json!({"text": "The chat is open"}))
