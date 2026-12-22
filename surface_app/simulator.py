@@ -36,6 +36,18 @@ def dimension(value, default=0):
     return min(8192, max(0, int(value))) if isinstance(value, (int, float)) else default
 
 
+def sides(style, name):
+    """Top, right, bottom and left of a `padding` or `margin`: the shorthands first, then each side."""
+    found = {}
+    for suffix, names in (('',('Top','Right','Bottom','Left')), ('Horizontal',('Right','Left')), ('Vertical',('Top','Bottom')),
+                          ('Top',('Top',)), ('Right',('Right',)), ('Bottom',('Bottom',)), ('Left',('Left',))):
+        value = style.get(name+suffix)
+        if isinstance(value, (int, float)):
+            low = -8192 if name == 'margin' else 0  # Only a margin may be negative.
+            found.update(dict.fromkeys(names, min(8192, max(low, int(value)))))
+    return [found.get(side, 0) for side in ('Top', 'Right', 'Bottom', 'Left')]
+
+
 class Layout:
     def __init__(self, state, screen):
         self.data = state
@@ -74,7 +86,9 @@ class Layout:
         children = []
         horizontal = style.get('flexDirection') == 'row'
         axis = 'width' if horizontal else 'height'
-        pad, gap = dimension(style.get('padding')), dimension(style.get('gap'))
+        gap = dimension(style.get('gap'))
+        top, right, bottom, left = sides(style, 'padding')
+        wide, tall = w-left-right, h-top-bottom
         for child in spec.get('children', []):
             repeats = values.get(child['repeatFrom'], []) if 'repeatFrom' in child else [{}]
             for record in repeats:
@@ -84,20 +98,25 @@ class Layout:
                 weight = dimension(css.get('flex'))
                 base = dimension(css.get(axis), 0 if weight else (110 if horizontal else 46))
                 if child.get('children') and not weight and axis not in css and not horizontal:
-                    base = 46 + 2*dimension(css.get('padding'))
-                children.append((child, dict(values, **record), weight, base))
+                    padding = sides(css, 'padding')
+                    base = 46 + padding[0] + padding[2]
+                children.append((child, dict(values, **record), weight, base, sides(css, 'margin')))
         amount = sum(t[2] for t in children)
-        available = max(0, (w if horizontal else h) - pad*2 - gap*(len(children)-1)
-                        - sum(t[3] for t in children))
-        cursor = pad
+        margins = sum(m[1]+m[3] if horizontal else m[0]+m[2] for *_, m in children)
+        available = max(0, (wide if horizontal else tall) - gap*(len(children)-1)
+                        - sum(t[3] for t in children) - margins)
+        cursor = left if horizontal else top
         if kind == 'ScrollView':
             cursor -= self.data['scroll'].get(key, 0)
             clip = max(clip[0], y), min(clip[1], y+h)
-        for child, env, weight, base in children:
+        for child, env, weight, base, (above, after, below, before) in children:
             size = base + (round(available*weight/amount) if amount else 0)
-            rect = (x+cursor, y+pad, size, h-pad*2) if horizontal else (x+pad, y+cursor, w-pad*2, size)
+            if horizontal:
+                rect = (x+cursor+before, y+top+above, size, tall-above-below)
+            else:
+                rect = (x+left+before, y+cursor+above, wide-before-after, size)
             self.layout(child, env, rect, clip, depth+1)
-            cursor += size + gap
+            cursor += size + gap + (before+after if horizontal else above+below)
 
 
 class Simulator:

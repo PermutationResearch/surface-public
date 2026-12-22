@@ -93,6 +93,32 @@ class Standalone(unittest.TestCase):
               Text("Keep")
             }"""), ['https://site/*ok*/', 'Keep'])
 
+    def frames(self, body):
+        """Where each named box of a screen lies, from the top left of the screen's body."""
+        app = dict(name='App', entry='main', screens=dict(main=dict(body=dict(body, testID='body'))))
+        (self.root/'App.json').write_text(json.dumps(app))
+        out = self.run_cli('run', '--spec', self.root/'App.json')
+        self.assertEqual(out.returncode, 0, out.stderr)
+        found = {n['testID']: n['frame'] for n in json.loads(out.stdout)['tree']}
+        zero = found['body']
+        return {k: (f['x']-zero['x'], f['y']-zero['y'], f['w'], f['h']) for k, f in found.items()}
+
+    def test_margins_and_padding_of_each_side(self):
+        def box(name, **style):
+            return dict(type='View', testID=name, style=style)
+        found = self.frames(dict(type='View', style=dict(padding=1, paddingHorizontal=10, paddingTop=5, paddingLeft=20),
+            children=[box('a', height=20), box('b', height=20, margin=3, marginTop=30, marginHorizontal=7, marginRight=9),
+                      box('c', height=20, marginTop=-4, marginLeft='auto'), box('rest', flex=1)]))
+        width, height = found['body'][2:]
+        self.assertEqual(found['a'], (20, 5, width-30, 20))
+        self.assertEqual(found['b'], (27, 55, width-30-16, 20))
+        self.assertEqual(found['c'], (20, 74, width-30, 20))
+        self.assertEqual(found['rest'], (20, 94, width-30, height-95))
+        found = self.frames(dict(type='View', style=dict(flexDirection='row', paddingLeft=4, gap=2),
+            children=[box('a', width=20, marginVertical=6), box('b', width=20, marginLeft=5, marginTop=8)]))
+        self.assertEqual(found['a'], (4, 6, 20, height-12))
+        self.assertEqual(found['b'], (31, 8, 20, height-8))
+
     def test_saved_samsung_fails_closed(self):
         out = self.run_cli('samsung')
         self.assertNotEqual(out.returncode, 0)
