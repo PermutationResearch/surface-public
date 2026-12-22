@@ -1,6 +1,11 @@
 package surface;
 
+import android.app.ActivityThread;
 import android.app.UiAutomation;
+import android.content.Context;
+import android.content.Intent;
+import android.content.pm.PackageManager;
+import android.content.pm.ResolveInfo;
 import android.graphics.Rect;
 import android.os.HandlerThread;
 import android.os.Looper;
@@ -39,6 +44,7 @@ public final class Helper {
     private static final int DEEPEST = 100;
 
     private static UiAutomation screen;
+    private static PackageManager packages;
 
     public static void main(String[] args) throws Exception {
         final HandlerThread events = new HandlerThread("events");
@@ -69,7 +75,11 @@ public final class Helper {
             String reply;
             try {
                 if (line.equals("tree")) {
-                    reply = "ok " + tree(events.getLooper());
+                    String tree = tree(events.getLooper());
+                    // Nothing is in front for a moment when a phone wakes.
+                    reply = tree == null ? "none" : "ok " + tree;
+                } else if (line.equals("apps")) {
+                    reply = "ok " + apps();
                 } else if (line.equals("rest") && screen != null) {
                     rest(REST_MS, SETTLE_LIMIT_MS);
                     reply = "ok ";
@@ -83,6 +93,22 @@ public final class Helper {
             }
             answer(out, reply);
         }
+    }
+
+    /** The apps of the home screen as package, tab, name, tab and so on. */
+    private static String apps() {
+        if (packages == null) {
+            Looper.prepareMainLooper();
+            Context system = ActivityThread.systemMain().getSystemContext();
+            packages = system.getPackageManager();
+        }
+        StringBuilder all = new StringBuilder();
+        Intent home = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER);
+        for (ResolveInfo app : packages.queryIntentActivities(home, 0)) {
+            all.append(app.activityInfo.packageName).append('\t')
+                    .append(String.valueOf(app.loadLabel(packages)).replaceAll("\\s+", " ")).append('\t');
+        }
+        return all.toString();
     }
 
     private static void answer(FileOutputStream out, String text) throws Exception {
@@ -125,7 +151,7 @@ public final class Helper {
             root = screen.getRootInActiveWindow();
         }
         if (root == null) {
-            throw new IllegalStateException("no window is in front");
+            return null;
         }
         StringBuilder xml = new StringBuilder(32768).append("<hierarchy>");
         Rect all = new Rect();

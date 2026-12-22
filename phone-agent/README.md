@@ -22,7 +22,35 @@ A key is shown once. Only its hash is kept. Then give it work:
 curl -H "Authorization: Bearer $KEY" -d '{"goal": "Which Android version is this phone on?"}' http://127.0.0.1:8792/v1/tasks
 ```
 
-Customers, phones and keys can be changed while the service runs.
+Customers, phones and keys can be changed while the service runs. `phone give` takes several phones at once.
+
+## Say it once, to every phone
+
+Open <http://127.0.0.1:8792> on this Mac and paste the two keys. Press **Speak**, say the order and stop talking. The text appears for you to check or correct. **Send** gives it to every phone that is on, or to one first, to try it. Typing works too.
+
+Each phone then has a task of its own: it looks at its own screen and the model decides its own next step, so phones that show different things take different ways. The page shows what each is doing, and **Stop all phones** ends the order before the next touch of each. A sleeping screen is woken and a lock screen without a code is put aside; with a code, the phone waits for a person. When several phones ask to make the same step, you see the screen of each and can answer them together. Look at the pictures first: the same button can stand under another name on another phone.
+
+The speech is turned into text on this Mac, by the speech model of macOS 26, and the recording is deleted at once. It needs Apple's command line tools the first time. English works from the start on a Mac set to English; for another language:
+
+```
+node src/main.mjs language get fr-CA    # macOS downloads it from Apple
+PHONE_AGENT_LANGUAGE=fr-CA npm start
+```
+
+Programs can do the same:
+
+| Request | What it does |
+| --- | --- |
+| `POST /v1/voice` | A WAV file, up to 8 MB. Gives back `text`, and starts nothing. |
+| `POST /v1/orders` | `goal`, and if you like `phones` (a list; without it, all of yours that are on), `max_steps`, `max_minutes` and your own `id`. |
+| `GET /v1/orders`, `GET /v1/orders/{order}` | The last 20 orders; or one, with how many phones are at each status and the task of each. |
+| `POST /v1/orders/{order}/pause`, `resume`, `cancel` | For all its phones. |
+
+### A hundred phones
+
+`PHONE_AGENT_PARALLEL` is how many phones work at the same time, 4 unless you set it, up to 100. The others wait for their turn. What sets the pace is the model: a hundred phones ask it a hundred questions at every step, so it needs a key whose limits allow that (`"kind": "anthropic"` or `"openai"`). `claude-code` starts a program for each question, so keep it to a few phones.
+
+Measured on an M4 Mac with 16 GB: a hundred stand-in phones behind the real Surface service, and a stand-in model that takes 3 seconds for each of its 4 answers per phone. All hundred opened Settings, went to About phone and gave the right version in 13.2 and 13.4 seconds, 12 of them the model's. Surface and its `adb` programs took about 600 MB. The spoken orders "Open settings" and "Go home" were carried out by two Android emulators, one of which was asleep. With Claude Opus 5.5 through Claude Code, given the screens' text and no pictures, the same two were asked aloud which Android version they are on. Both answers were right, 14 after 34 seconds and 13 after 63, in one run. A real model on more phones, one that sees the pictures here, and a hundred real phones have not been tried. Real phones also need enough powered USB hubs, or `adb` over the network.
 
 ## Models
 
@@ -79,7 +107,7 @@ Then the answer was reordered so the move comes first, and the move is made as s
 
 A step that asks Opus now takes about 4 to 6 seconds, of which Claude Code takes about 1.8 before Opus starts writing; one planned ahead about 3. The report at the end takes two calls, the answer and its check. The check now starts as soon as the answer says "done", and ends at its first yes, so the end takes about 5.5 to 8 seconds instead of 7 to 10. A check stopped at its yes reports no token counts, so a task's token total leaves those out. Each is a handful of runs, not a benchmark.
 
-A goal that is one plain command, such as "Go home", "Scroll down", "Open Settings" or "Open https://…", is made with no model at all.
+A goal that is one plain command, such as "Go home", "Scroll down", "Open WhatsApp" or "Open https://…", is made with no model at all. Android apps are found by the name the phone shows, in the phone's own language. When none has that name, or two do, the model goes on from there.
 
 `PHONE_AGENT_FAST` can name a faster model, in the same form, for the ordinary moves. The strong model then takes over after a move went wrong, for a step that needs the owner or a person, and the two check each other's report that the goal is reached. Through Claude Code it did not pay: Haiku 5.5 answered in about 3 seconds where Opus took about 3.3, because starting the program costs most of the time, and it chose longer ways. Two runs of each task, from Settings closed:
 
@@ -139,7 +167,7 @@ These hold whatever the model answers:
 
 - **It asks before a step that counts.** A button such as Send, Post, Follow, Buy, Delete or Accept, and Enter outside a search field, waits for the owner, as does any tap or swipe the model calls weighty. So does a long name that starts with such a word, such as "Send message to Priya and Ana". Text to type cannot hold a new line, which would press Enter. The task shows the exact step, what was typed and a picture. The yes is for that one step on that screen: it is used up before the phone is touched, and dropped if anything the screen says has changed, even a counter or a clock in the app. The model then asks again. A picture alone is not compared: on an app that lists no lines, turn on a text reader (OCR), or a change there goes unseen.
 - **A program cannot agree for the owner.** That takes the `approve` key. Keep it out of the program that gives tasks.
-- **It stops for a person** at a password field, a check for robots, a code, or a notice that the account is locked. It never signs in or gets past a check. Do that part on the phone, then `resume`.
+- **It stops for a person** at a phone locked with a PIN or the like, a password field, a check for robots, a code, or a notice that the account is locked. It never signs in or gets past a check. Do that part on the phone, then `resume`.
 
 The rules know English and French button names. A button with no name, or in another language, or a long one that names its action later on, is left to the model's own judgement, which can be wrong.
 
@@ -157,6 +185,21 @@ The rules know English and French button names. A button with no name, or in ano
 A task is `queued`, `running`, `waiting` for a yes or no, `needs_person`, `paused`, `done`, `failed` or `cancelled`. `reason` says why. A phone is kept on its screen for 15 minutes while a person is needed there (`PHONE_AGENT_HOLD_MINUTES`). When the program itself failed, such as a model that cannot be reached, the task waits for the operator but its phone goes back at once. Then it is freed, and a question nobody answered is withdrawn and the task paused.
 
 A task stays on the phone it began on. After a restart it goes on from its last step. If the program stopped in the middle of one, the model is told that the step may or may not have happened.
+
+## Notes about apps
+
+While an app is in front, the model is told two things about it:
+
+- **What the owner wrote**, such as "Priya is the one with the cat". It counts like the goal does, on every phone of that customer.
+- **What worked before.** When a task that asked a model ends well, its steps are kept for each app they were made in, such as `for "Which Android version is this?": tap "About phone"`. The model can then plan the whole way at once. The latest 5 for an app are kept, for one model of phone and version of Android, as the same app has other menus on another. This asks no model. What was typed is left out, but the goal and the names of what was tapped are kept, and those can hold a person's name.
+
+| Request | What it does |
+| --- | --- |
+| `GET /v1/notes` | All of them. Those with a `goal` are what worked. |
+| `POST /v1/notes` | `app`, the package name such as `com.whatsapp`, and `text` of up to 500 characters. Up to 20 for an app. |
+| `DELETE /v1/notes/{note}` | Forgets one. |
+
+A step that needs the owner's yes needs it again, whatever the notes say.
 
 ## Customers
 
@@ -189,6 +232,7 @@ The alias controls scheduling only. The service cannot verify who is signed into
 | `PHONE_AGENT_DIR` | `var` here, for the database |
 | `PHONE_AGENT_PORT` | 8792 |
 | `PHONE_AGENT_PARALLEL` | 4 tasks at once |
+| `PHONE_AGENT_LANGUAGE` | `en-US`, for speech |
 | `PHONE_AGENT_MODEL`, `PHONE_AGENT_EYES`, `PHONE_AGENT_OCR` | Claude; none; none. See above. |
 | `SURFACE_URL` | `http://127.0.0.1:8787` |
 | `SURFACE_TOKEN`, or `SURFACE_OPTCHAT_DIR` with the `access-token` file | `../var/optchat` |
