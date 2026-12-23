@@ -179,9 +179,7 @@ fn call_external_solver(_picture: Option<&Picture>, kind: &str) -> Result<Value,
         "image-challenge" | "text-challenge" => {
             Ok(json!({"type": "type", "text": "solved-placeholder"}))
         }
-        "checkbox" => {
-            Ok(json!({"type": "tap", "x": 100, "y": 200}))
-        }
+        "checkbox" => Ok(json!({"type": "tap", "x": 100, "y": 200})),
         _ => Err(Fail::Program(format!("unknown challenge kind: {kind}"))),
     }
 }
