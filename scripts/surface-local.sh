@@ -3,8 +3,8 @@
 set -eu
 cd "$(dirname "$0")/.."
 export SURFACE_IOS_MACHINE="${SURFACE_IOS_MACHINE:-SurfaceLocal16}"
-# The VM needs fast random I/O: run it from the internal SSD. When it is not in
-# use it is parked on the LaCie; copy it back to the SSD before booting it.
+# The VM needs fast random I/O. It runs from the internal SSD, or stays on the
+# LaCie with what it changes and reads kept on the SSD: see scripts/ios-disk.py.
 ssd_home="$HOME/Library/Application Support/Surface/ios"
 parked_home=/Volumes/SurfaceIOS/surface-vphone-parked
 if [ -z "${SURFACE_IOS_HOME:-}" ]; then

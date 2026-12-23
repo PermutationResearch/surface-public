@@ -20,6 +20,8 @@ pub(crate) struct VPhone {
 }
 
 const REPLY: Duration = Duration::from_secs(15);
+/// The first start of an app reads much, and the disk can be a slow one.
+const LAUNCH: Duration = Duration::from_secs(60);
 
 fn request(socket: &Path, message: Value) -> Result<Value, String> {
     request_in(socket, message, REPLY)
@@ -51,6 +53,8 @@ fn request_in(socket: &Path, message: Value, limit: Duration) -> Result<Value, S
         let told = [
             "push",
             "apps.install",
+            "apps.launch",
+            "screen.unlock",
             "logs.crashes",
             "logs.crash",
             "logs.syslog",
@@ -309,10 +313,26 @@ impl IosDevice for VPhone {
         self.tap(button.center())
     }
     fn launch(&self, app: &str) -> Result<(), String> {
-        self.act("apps.launch", json!({"bundle_id":app}))
+        self.unlock()?;
+        let params = json!({"bundle_id":app});
+        rpc_in(&self.socket, "apps.launch", params, LAUNCH).map(|_| ())
     }
     fn open_url(&self, url: &str) -> Result<(), String> {
+        self.unlock()?;
         self.act("apps.open_url", json!({"url":url}))
+    }
+
+    /// Nothing can be opened from the lock screen, where it is after each start.
+    fn unlock(&self) -> Result<(), String> {
+        let info = rpc(&self.socket, "device.info", json!({}))?;
+        let is = |name: &str| info["lock"][name] == true;
+        if !is("locked") && !is("screen_off") {
+            return Ok(());
+        }
+        if is("passcode_enabled") {
+            return Err("this iPhone is locked, and its passcode is for a person to enter".into());
+        }
+        rpc_in(&self.socket, "screen.unlock", json!({}), LAUNCH).map(|_| ())
     }
 
     /// The phone deletes the file once the app is installed.

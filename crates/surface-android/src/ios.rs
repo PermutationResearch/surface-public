@@ -37,6 +37,10 @@ pub(crate) trait IosDevice: Send + Sync {
     fn back(&self) -> Result<(), String>;
     fn launch(&self, app: &str) -> Result<(), String>;
     fn open_url(&self, url: &str) -> Result<(), String>;
+    /// Turn its screen on and leave the lock screen. An error when only a person can.
+    fn unlock(&self) -> Result<(), String> {
+        Ok(())
+    }
     fn install(&self, _ipa: &Path) -> Result<(), String> {
         Err(VM_ONLY.into())
     }
