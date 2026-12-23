@@ -67,6 +67,8 @@ jobs:
           node scripts/test-workspace.cjs
           node scripts/test-wall.cjs
           node scripts/test-ios-vm.cjs ./surface --browser
+          node scripts/test-ios-vm.cjs target/release/surface --browser
+          python scripts/test-ios-launcher.py
       - uses: actions/upload-artifact@v4
         with:
           name: surface-${{ runner.os }}-${{ runner.arch }}

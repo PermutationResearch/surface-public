@@ -16,6 +16,7 @@ pub mod host;
 pub mod hvf;
 pub mod hvf_binding;
 mod ios;
+pub mod ipa;
 #[cfg(unix)]
 pub mod iphone;
 pub mod layers;
@@ -55,6 +56,8 @@ const QUICK: Duration = Duration::from_secs(60);
 const SLOW: Duration = Duration::from_secs(25);
 /// The longest wait for an app to be put on a phone.
 const INSTALL_LIMIT: Duration = Duration::from_secs(300);
+/// Between two readings of a screen that something is awaited on.
+const WAIT_STEP: Duration = Duration::from_millis(250);
 /// Phones that an app is put on at the same time. Android compiles it then, and
 /// all emulators do that on this one computer.
 const INSTALLS: usize = 16;
@@ -1031,15 +1034,57 @@ impl Phone {
         out
     }
 
+    /// Whether this phone takes an IPA rather than an APK.
+    pub fn is_ios(&self) -> bool {
+        self.sim.is_some()
+    }
+
+    /// The reports of apps that crashed on an iPhone, the newest first.
+    pub fn crashes(&self) -> Result<Value, String> {
+        self.iphone()?.crashes()
+    }
+
+    /// One of those reports, by its name.
+    pub fn crash(&self, name: &str) -> Result<Value, String> {
+        self.iphone()?.crash(name)
+    }
+
+    /// What an iPhone's apps and system write down while this waits.
+    pub fn system_log(&self, value: &Value) -> Result<Value, String> {
+        let seconds = value.get("seconds").and_then(Value::as_f64).unwrap_or(2.0);
+        if !(0.1..=30.0).contains(&seconds) {
+            return Err("seconds is 0.1 to 30".into());
+        }
+        self.iphone()?.system_log(seconds, word(value, "process"))
+    }
+
+    fn iphone(&self) -> Result<&dyn ios::IosDevice, String> {
+        self.check_ready()?;
+        self.sim
+            .as_deref()
+            .ok_or_else(|| "only an iPhone VM has these".into())
+    }
+
     /// Put an app from this computer on the phone and open it. This is not an
     /// action, as one names no files of this computer. `value` says who asks.
     pub fn install(&self, app: &str, file: &Path, value: &Value) -> Value {
         let _turn = lock(&self.turn);
         self.run(value, || {
-            if self.sim.is_some() {
-                return Err("an APK needs an Android phone".into());
+            let ipa = file.extension().is_some_and(|kind| kind == "ipa");
+            if ipa != self.is_ios() {
+                return Err(match ipa {
+                    true => "an IPA needs an iPhone".into(),
+                    false => "an APK needs an Android phone".into(),
+                });
             }
             self.say(format!("Installing {app}"));
+            if let Some(phone) = &self.sim {
+                phone.install(file)?;
+                return phone.launch(app).map_or_else(
+                    |why| Err(format!("installed {app}, but it was not opened: {why}")),
+                    |()| Ok(format!("installed and opened {app}")),
+                );
+            }
             let done = self.adb.install(&self.serial, file, INSTALL_LIMIT);
             done.map_err(|why| apk::refusal(&why))?;
             // A keyboard or a widget has nothing to open.
@@ -1181,6 +1226,9 @@ impl Phone {
             "look" => {
                 Err("to look at the screen use GET look, or \"then\": \"look\" in an action".into())
             }
+            "wait" if query.is_set() || value.get("until").is_some() => {
+                self.wait_until(value, &query)
+            }
             "wait" => {
                 self.say("Waiting");
                 sleep(Duration::from_millis(
@@ -1213,6 +1261,51 @@ impl Phone {
                 }
                 None => Err(format!("unknown action {other}")),
             },
+        }
+    }
+
+    /// Wait until what the query finds is on the screen, or no longer is.
+    fn wait_until(&self, value: &Value, query: &Query) -> Result<String, String> {
+        if !query.is_set() {
+            return Err("wait until needs a query".into());
+        }
+        let gone = match value.get("until").map(Value::as_str) {
+            None | Some(Some("visible")) => false,
+            Some(Some("gone")) => true,
+            _ => return Err("until is visible or gone".into()),
+        };
+        let what = describe(query);
+        self.say(match gone {
+            true => format!("Waiting for {what} to go"),
+            false => format!("Waiting for {what}"),
+        });
+        let given = value.get("ms").and_then(Value::as_u64);
+        let limit = Duration::from_millis(given.unwrap_or(10_000).min(30_000));
+        let began = Instant::now();
+        loop {
+            self.check_ready()?;
+            let layers = self.layers();
+            if let Ok(layers) = &layers {
+                match layers.find(query) {
+                    Some(layer) if !gone => {
+                        self.point(layer.center());
+                        return Ok(format!("found {}", layers.name(layer)));
+                    }
+                    // A window that is not there yet lists nothing at all, which
+                    // does not tell that this one thing went away.
+                    None if gone && !layers.is_empty() => return Ok(format!("{what} is gone")),
+                    _ => {}
+                }
+            }
+            if began.elapsed() >= limit {
+                layers?;
+                let seconds = limit.as_secs_f32();
+                return Err(match gone {
+                    true => format!("{what} was still there after {seconds} s"),
+                    false => format!("{what} did not appear in {seconds} s"),
+                });
+            }
+            sleep(WAIT_STEP.min(limit.saturating_sub(began.elapsed())));
         }
     }
 
@@ -3708,6 +3801,68 @@ printf '%s\n' "$0" /bin/sh 4 sh "$0/emulator" "$0" -no-window > avd/emu-launch-p
         let before = trees();
         assert!(look().contains("New"));
         assert_eq!(trees(), before + 1);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_wait_ends_when_something_appears_or_goes() {
+        let dir = pretend_dir("wait-until");
+        let phones = pretend(&dir);
+        // It loads, then it is ready. While `empty` is there, so is no window.
+        give_reader(
+            &dir,
+            r#"tree) echo x >> trees; n=$(wc -l < trees); [ -e stay ] && n=1
+  [ -e empty ] && { echo "surface ok <hierarchy><node bounds='[0,0][9,9]'></node></hierarchy>"; continue; }
+  t=Ready; [ $n -lt 3 ] && t=Loading
+  echo "surface ok <hierarchy><node package='org.chat' text='$t' enabled='true' bounds='[0,0][90,90]'></node></hierarchy>";;
+  rest) echo "surface ok ";;"#,
+        );
+        let phone = phones.get("emulator-5554").expect("the phone");
+        let wait = |more: Value| {
+            let mut act = json!({"type": "wait"});
+            let fields = act.as_object_mut().unwrap();
+            fields.extend(more.as_object().unwrap().clone());
+            let out = phone.act(&act);
+            (
+                out["ok"] == true,
+                out["detail"].as_str().unwrap().to_owned(),
+            )
+        };
+        let trees = || {
+            let read = fs::read_to_string(dir.join("trees")).unwrap();
+            read.lines().count()
+        };
+        let gone = wait(json!({"until": "gone", "query": {"label": "Loading"}}));
+        assert_eq!(gone, (true, "Loading is gone".into()));
+        assert_eq!(trees(), 3, "it ends as soon as it is gone");
+
+        // Longer than a reading of the screen itself waits for something on it.
+        let empty = EMPTY_LIMIT + Duration::from_millis(500);
+        fs::write(dir.join("empty"), "").unwrap();
+        let began = Instant::now();
+        thread::scope(|scope| {
+            scope.spawn(|| {
+                sleep(empty);
+                fs::remove_file(dir.join("empty")).unwrap();
+            });
+            assert!(wait(json!({"until": "gone", "query": {"label": "Loading"}})).0);
+            assert!(began.elapsed() >= empty, "an empty screen tells nothing");
+        });
+
+        fs::write(dir.join("trees"), "").unwrap();
+        let ready = wait(json!({"query": {"label": "Ready"}}));
+        assert_eq!(ready, (true, "found Ready".into()));
+        assert_eq!(trees(), 3, "it ends as soon as it is there");
+
+        fs::write(dir.join("stay"), "").unwrap();
+        let (ok, why) = wait(json!({"until": "visible", "query": {"label": "Ready"}, "ms": 300}));
+        assert!(!ok && why.contains("did not appear in 0.3 s"), "{why}");
+        let (ok, why) = wait(json!({"until": "gone", "query": {"label": "Loading"}, "ms": 300}));
+        assert!(!ok && why.contains("still there"), "{why}");
+        assert!(!wait(json!({"until": "gone"})).0, "of what?");
+        assert!(!wait(json!({"until": "soon", "query": {"label": "x"}})).0);
+        assert_eq!(wait(json!({"ms": 1})), (true, "waited".into()));
         let _ = fs::remove_dir_all(dir);
     }
 

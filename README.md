@@ -37,7 +37,7 @@ Open [the simulators](http://127.0.0.1:8787/canvas). Copy the token from the che
 
 **New simulator** also opens an app file: an APK or IPA whose screens are web pages, as Capacitor makes them. Its web code runs offline in a private Chrome, which has to be installed (or named in `SURFACE_CHROME`), on macOS and Linux. The same works in a terminal, where `--script` and `--png` are optional:
 
-**Install app** puts any APK on one Android phone or on all that are on, and says for each phone that refused it why. An app that comes in several parts (`.apks`, `.xapk`, `.aab`) has to be made into one APK first.
+**Install app** puts any APK on one Android phone or on all that are on, or an IPA on an iPhone VM, and says for each phone that refused it why. An app that comes in several parts (`.apks`, `.xapk`, `.aab`) has to be made into one APK first.
 
 ```bash
 surface run --spec app.ipa --script steps.json --png screen.png
@@ -93,6 +93,8 @@ On the two default external volumes, the launcher keeps the pinned release bundl
 The source fork lives in `source/` under the VM home. A dedicated iOS volume can reuse the original SurfaceAndroid fork and release archive when mounted. Its base is [vphone-cli 3.1.1](https://github.com/Lakr233/vphone-cli/tree/ca6644837e20ada2c931de0c5a9ed4bafee5ae6e), commit `ca6644837e20ada2c931de0c5a9ed4bafee5ae6e`. The launcher keeps local commits, checks ancestry and never pulls on startup. Preserve [the MIT notice](https://github.com/Lakr233/vphone-cli/blob/3.1.1/LICENSE) and third-party notices when redistributing. Apple firmware is separate and stays outside this checkout.
 
 By default the launcher uses the pinned release bundle after SHA-256 and code signature checks during setup. To compile the local fork, use `scripts/ios-vm.sh build-host` with Xcode installed, then `export SURFACE_IOS_HOST=source` before creating or starting a VM. A missing source build fails explicitly. You can run the prebuilt host without compiling it. The standard creation path checks first boot and then stops the VM. A failed create leaves its files intact for diagnosis. Check [the pinned VM guide](https://github.com/Lakr233/vphone-cli/blob/3.1.1/Documents/en/machines/create-and-run.md) before retrying a stage.
+
+With the iPhone stopped, `scripts/ios-vm.sh copy Surface16-2` makes another one that can run beside it, with an identity of its own. Choose it with `SURFACE_IOS_MACHINE=Surface16-2`, and give its dashboard another `SURFACE_IOS_PORT`. `scripts/ios-vm.sh keep clean` saves the state of the disk under a name, `back clean` returns to it and drops what was done since, and `kept` lists the names. On an APFS volume neither takes space until something on the disk changes. Each iPhone that runs needs memory of its own.
 
 With a running VM, run `scripts/ios-vm.sh check` for a read-only check of discovery, pixels and accessibility through the standalone device routes. It prints the version, dimensions and layer count.
 

@@ -2,6 +2,7 @@
 //! guest credentials or generic RPC forwarding are exposed to Surface clients.
 use crate::ios::IosDevice;
 use crate::layers::{Layer, Layers};
+use crate::{ipa, INSTALL_LIMIT};
 use serde_json::{json, Value};
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -18,10 +19,16 @@ pub(crate) struct VPhone {
     scale: f32,
 }
 
+const REPLY: Duration = Duration::from_secs(15);
+
 fn request(socket: &Path, message: Value) -> Result<Value, String> {
+    request_in(socket, message, REPLY)
+}
+
+fn request_in(socket: &Path, message: Value, limit: Duration) -> Result<Value, String> {
     let exchange = || -> std::io::Result<Vec<u8>> {
         let mut stream = UnixStream::connect(socket)?;
-        let timeout = Some(Duration::from_secs(15));
+        let timeout = Some(limit);
         stream.set_read_timeout(timeout)?;
         stream.set_write_timeout(timeout)?;
         writeln!(stream, "{message}")?;
@@ -40,21 +47,50 @@ fn request(socket: &Path, message: Value) -> Result<Value, String> {
             .as_str()
             .or(message["t"].as_str())
             .unwrap_or("command");
-        return Err(format!("iPhone VM refused {name}"));
+        // Of these the reason says what to do, and holds nothing typed.
+        let told = [
+            "push",
+            "apps.install",
+            "logs.crashes",
+            "logs.crash",
+            "logs.syslog",
+        ];
+        let why = reply["error"].as_str().filter(|_| told.contains(&name));
+        return Err(match why {
+            Some(why) => format!("iPhone VM refused {name}: {why}"),
+            None => format!("iPhone VM refused {name}"),
+        });
     }
     Ok(reply)
 }
 
 fn rpc(socket: &Path, method: &str, params: Value) -> Result<Value, String> {
-    let mut reply = request(
+    rpc_in(socket, method, params, REPLY)
+}
+
+fn rpc_in(socket: &Path, method: &str, params: Value, limit: Duration) -> Result<Value, String> {
+    let mut reply = request_in(
         socket,
         json!({"t":"rpc","method":method,"params":params,"screen":false}),
+        limit,
     )?;
     Ok(reply["result"].take())
 }
 
 fn number(value: &Value) -> f32 {
     value.as_f64().unwrap_or_default() as f32
+}
+
+/// Whether version `a` comes before `b`, as 9.3 does before 26.
+fn older(a: &str, b: &str) -> bool {
+    let parts = |version: &str| {
+        let mut parts = [0u32; 3];
+        for (part, text) in parts.iter_mut().zip(version.split('.')) {
+            *part = text.parse().unwrap_or(0);
+        }
+        parts
+    };
+    parts(a) < parts(b)
 }
 
 impl VPhone {
@@ -277,5 +313,62 @@ impl IosDevice for VPhone {
     }
     fn open_url(&self, url: &str) -> Result<(), String> {
         self.act("apps.open_url", json!({"url":url}))
+    }
+
+    /// The phone deletes the file once the app is installed.
+    fn install(&self, ipa: &Path) -> Result<(), String> {
+        let needs = ipa::about(ipa)?.needs;
+        if older(&self.version, &needs) {
+            return Err(format!(
+                "this app needs iOS {needs}, and this iPhone has {}",
+                self.version
+            ));
+        }
+        let ipa = std::path::absolute(ipa).map_err(|err| err.to_string())?;
+        let name = ipa.file_name().unwrap_or_default().to_string_lossy();
+        let there = format!("/private/var/tmp/surface-{name}");
+        let put = json!({"t":"push","local":ipa,"path":there,"mode":"644"});
+        let done = request_in(&self.socket, put, INSTALL_LIMIT).and_then(|_| {
+            let params = json!({"path":there});
+            rpc_in(&self.socket, "apps.install", params, INSTALL_LIMIT)
+        });
+        if done.is_err() {
+            // It may never have arrived, and then there is nothing to delete.
+            let _ = self.act("files.remove", json!({"path":there}));
+        }
+        done.map(|_| ())
+    }
+
+    fn crashes(&self) -> Result<Value, String> {
+        let list = rpc(&self.socket, "logs.crashes", json!({"limit":200}))?;
+        let one = |report: &Value| json!({"name": report["name"], "process": report["process"], "bytes": report["size"], "at": report["mtime"]});
+        let list = list["crashes"].as_array().map(Vec::as_slice);
+        Ok(json!({"crashes": list.unwrap_or_default().iter().map(one).collect::<Vec<_>>()}))
+    }
+
+    /// Only a report that the phone lists is read, as it would read any file.
+    fn crash(&self, name: &str) -> Result<Value, String> {
+        let list = rpc(&self.socket, "logs.crashes", json!({"limit":1000}))?;
+        let mut reports = list["crashes"].as_array().into_iter().flatten();
+        let path = reports
+            .find(|report| report["name"] == name)
+            .map(|report| report["path"].clone())
+            .ok_or("this iPhone has no such report")?;
+        let report = rpc(&self.socket, "logs.crash", json!({"path":path}))?;
+        Ok(json!({"name": name, "text": report["content"], "cut": report["truncated"]}))
+    }
+
+    fn system_log(&self, seconds: f64, process: &str) -> Result<Value, String> {
+        let mut params = json!({"seconds":seconds,"max_lines":500});
+        if !process.is_empty() {
+            params["process"] = process.into();
+        }
+        let limit = REPLY + Duration::from_secs_f64(seconds);
+        let log = rpc_in(&self.socket, "logs.syslog", params, limit)?;
+        // Told in a reply that says it worked.
+        if let Some(why) = log["error"].as_str() {
+            return Err(why.into());
+        }
+        Ok(json!({"lines": log["entries"], "cut": log["truncated"]}))
     }
 }

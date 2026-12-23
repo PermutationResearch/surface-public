@@ -179,7 +179,33 @@ serve() {
     < <(exec python3 scripts/ios-progress.py "$VPHONE_LIBRARY_ROOT/$name" "$cache" "$log")
 }
 
+# These keep or put back the disk, which only holds together while nothing runs.
+stopped() {
+  [[ -d "$VPHONE_LIBRARY_ROOT/$name" ]] || fail "There is no iPhone named $name."
+  ! running || fail "Stop $name first."
+  lock_setup
+}
+
 case ${1:-help} in
+  copy)
+    copy=${2:-}
+    [[ "$copy" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]*$ ]] || fail "Name the copy: $0 copy Surface16-2"
+    [[ ! -e "$VPHONE_LIBRARY_ROOT/$copy" ]] || fail "$copy already exists."
+    stopped
+    # With the same identity the two could not run side by side.
+    run_cli vm clone "$name" "$copy" --new-identity
+    echo "Start it with: SURFACE_IOS_MACHINE=$copy $0 start"
+    ;;
+  keep|back)
+    [[ -n ${2:-} ]] || fail "Name the saved state: $0 $1 clean"
+    stopped
+    if [[ "$1" == keep ]]; then
+      run_cli vm snapshot create "$name" "$2"
+    else
+      run_cli vm snapshot revert "$name" "$2"
+    fi
+    ;;
+  kept) run_cli vm snapshot list "$name" ;;
   fork)
     prepare
     if [[ ! -e "$source_dir" ]]; then
@@ -263,6 +289,6 @@ case ${1:-help} in
   serve) serve ;;
   up) start; serve ;;
   stop) run_cli vm stop "$name" ;;
-  *) echo "Usage: $0 {fork|runtime|build-host|build|dfu-check|create|create-cached|restore-prepared|install|resume|status|check|start|serve|up|stop}"
+  *) echo "Usage: $0 {fork|runtime|build-host|build|dfu-check|create|create-cached|restore-prepared|install|resume|status|check|start|serve|up|stop|copy NAME|keep NAME|back NAME|kept}"
      [[ ${1:-help} == help ]] ;;
 esac

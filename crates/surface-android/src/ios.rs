@@ -1,6 +1,7 @@
 //! Shared controls for iOS targets. Surface uses display pixels throughout.
 use crate::{layers::Layers, simulator::Simulator};
 use serde_json::Value;
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 /// The launcher sends one JSON sample per line. Reading the firmware disk
@@ -36,7 +37,22 @@ pub(crate) trait IosDevice: Send + Sync {
     fn back(&self) -> Result<(), String>;
     fn launch(&self, app: &str) -> Result<(), String>;
     fn open_url(&self, url: &str) -> Result<(), String>;
+    fn install(&self, _ipa: &Path) -> Result<(), String> {
+        Err(VM_ONLY.into())
+    }
+    fn crashes(&self) -> Result<Value, String> {
+        Err(VM_ONLY.into())
+    }
+    fn crash(&self, _name: &str) -> Result<Value, String> {
+        Err(VM_ONLY.into())
+    }
+    fn system_log(&self, _seconds: f64, _process: &str) -> Result<Value, String> {
+        Err(VM_ONLY.into())
+    }
 }
+
+/// Apps made for iPhones do not run in Apple's simulator.
+const VM_ONLY: &str = "this needs an iPhone VM, not the iOS Simulator";
 
 impl IosDevice for Simulator {
     fn model(&self) -> &'static str {

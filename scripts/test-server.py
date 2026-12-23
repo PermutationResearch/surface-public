@@ -4,6 +4,7 @@ import io
 import json
 import os
 from pathlib import Path
+import plistlib
 import sqlite3
 import struct
 import subprocess
@@ -39,6 +40,15 @@ def apk(package, extra=b"", split=False):
     with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as package:
         package.writestr("AndroidManifest.xml", struct.pack("<HHI", 3, 8, 8+len(pool)+len(element)) + pool + element)
         package.writestr("extra", extra, zipfile.ZIP_STORED)
+    return out.getvalue()
+
+
+def ipa(app, **about):
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as package:
+        # One of its extensions, which is not the app.
+        package.writestr("Payload/A.app/PlugIns/B.appex/Info.plist", plistlib.dumps(dict(CFBundleIdentifier="no")))
+        package.writestr("Payload/A.app/Info.plist", plistlib.dumps(dict(about, CFBundleIdentifier=app), fmt=plistlib.FMT_BINARY))
     return out.getvalue()
 
 
@@ -243,6 +253,24 @@ class Server(unittest.TestCase):
         self.assertEqual(os.listdir(file.parent), [])
 
     @unittest.skipIf(PYTHON, "the Python app installs nothing on phones")
+    def test_apps_for_iphones(self):
+        kind = dict(AUTH, **{"Content-Type": "application/octet-stream"})
+        folder = Path(self.temp.name, "apps")
+        saved = self.request("android-apps", ipa("org.example.my-app"), kind)
+        self.assertEqual((saved["id"], saved["platform"]), ("org.example.my-app", "ios"))
+        # One id can be an app for both kinds of phone.
+        self.request("android-apps", ipa("org.example.app"), kind)
+        self.request("android-apps", apk("org.example.app"), kind)
+        kept = self.request("android-apps")["apps"]
+        self.assertEqual([(app["id"], app["platform"]) for app in kept],
+                         [("org.example.app", "android"), ("org.example.app", "ios"), ("org.example.my-app", "ios")])
+        for bad in ("../../escape", "", "plain"):
+            self.assertIn("damaged", self.request("android-apps", ipa(bad), kind, status=422)["detail"])
+        self.request("android-apps/org.example.app", method="DELETE")
+        self.request("android-apps/org.example.app", method="DELETE", status=404)
+        self.assertEqual(os.listdir(folder), ["org.example.my-app.ipa"])
+
+    @unittest.skipIf(PYTHON, "the Python app installs nothing on phones")
     def test_an_upload_that_stops_leaves_nothing(self):
         import socket
         with socket.create_connection(("127.0.0.1", self.port), timeout=9) as line:
@@ -259,7 +287,7 @@ class Server(unittest.TestCase):
         folder = Path(self.temp.name, "var/native-releases")
         folder.mkdir(parents=True)
         (folder/"Click-Counter-1.0.0.apk").write_text("changed")
-        self.assertEqual(self.request("android-apps")["apps"], [dict(id="counter", name="Click Counter", own=False, bytes=7)])
+        self.assertEqual(self.request("android-apps")["apps"], [dict(id="counter", name="Click Counter", platform="android", own=False, bytes=7)])
         self.assertIn("differs", self.request("android-apps/counter/install", {"devices": ["gone"]}, status=422)["detail"])
         self.request("android-apps/counter", method="DELETE", status=404)
         self.assertTrue((folder/"Click-Counter-1.0.0.apk").exists())
