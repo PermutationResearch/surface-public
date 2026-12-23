@@ -10,6 +10,24 @@ const { createInterface } = require("node:readline");
 const { setTimeout: delay } = require("node:timers/promises");
 const { crc32, deflateSync } = require("node:zlib");
 
+// An IPA with little more than what says which app it is.
+function ipa(id, needs) {
+  const name = Buffer.from("Payload/A.app/Info.plist");
+  const body = Buffer.from(`<?xml version="1.0"?><plist version="1.0"><dict><key>CFBundleIdentifier</key><string>${id}</string><key>MinimumOSVersion</key><string>${needs}</string></dict></plist>`);
+  const head = Buffer.alloc(30), list = Buffer.alloc(46), end = Buffer.alloc(22);
+  head.writeUInt32LE(0x04034b50); list.writeUInt32LE(0x02014b50); end.writeUInt32LE(0x06054b50);
+  for (const [part, at] of [[head, 14], [list, 16]]) {
+    part.writeUInt32LE(crc32(body), at);
+    part.writeUInt32LE(body.length, at + 4);
+    part.writeUInt32LE(body.length, at + 8);
+    part.writeUInt16LE(name.length, at + 12);
+  }
+  end.writeUInt16LE(1, 8); end.writeUInt16LE(1, 10);
+  end.writeUInt32LE(list.length + name.length, 12);
+  end.writeUInt32LE(head.length + name.length + body.length, 16);
+  return Buffer.concat([head, name, body, list, name, end]);
+}
+
 const width = 1179, height = 2556;
 function chunk(name, bytes) {
   const out = Buffer.alloc(12 + bytes.length);
@@ -33,7 +51,8 @@ const png = frame();
 const token = require("node:crypto").randomBytes(24).toString("hex");
 const device = "/ios-vm-Fixture";
 const events = [];
-let lossless = true;
+let lossless = true, broken = false;
+const report = "/var/mobile/Library/Logs/CrashReporter/My App-2026-12-22-101500.ips";
 
 function answer(q, dir) {
   switch(q.t) {
@@ -44,6 +63,10 @@ function answer(q, dir) {
         writeFileSync(q.path, png);
       }
       return {ok:true, image:"preview", result:{lossless, screen:{width,height,scale:1/3,point_scale:3}}};
+    case "push":
+      assert.ok(readFileSync(q.local).includes("CFBundleIdentifier"), "the phone gets the app itself");
+      events.push(["push", q.path]);
+      return {ok:true, result:{path:q.path}};
     case "key":
       events.push(q.name);
       return {ok:true};
@@ -55,6 +78,17 @@ function answer(q, dir) {
           {identifier:"general",label:"General",frame:{x:10,y:20,width:200,height:40},clickable:true,role:"button"},
           {identifier:"password",label:"Password",value:"never-share",role:"secureTextField",frame:{x:10,y:75,width:140,height:36}}
         ]}};
+        case "apps.install":
+          events.push([q.method,q.params]);
+          return broken ? {ok:false,error:"no space left"} : {ok:true,result:{}};
+        case "logs.crashes": return {ok:true,result:{count:1,crashes:[{path:report,name:report.split("/").pop(),process:"My App",size:9,mtime:5}]}};
+        case "logs.crash":
+          assert.equal(q.params.path,report);
+          return {ok:true,result:{content:"it crashed",truncated:false}};
+        case "logs.syslog":
+          events.push([q.method,q.params]);
+          return {ok:true,result:{entries:[{message:"hello"}],truncated:false}};
+        case "files.remove":
         case "input.tap": case "input.swipe": case "input.long_press":
         case "input.type": case "apps.launch": case "apps.open_url":
           events.push([q.method,q.params]);
@@ -130,6 +164,60 @@ async function checkProgress(url, input) {
   } finally { await browser.close(); }
 }
 
+async function checkApps(url, request) {
+  const send = async (path, body, type = "application/json") => {
+    const reply = await fetch(url + "/v1/android-apps" + path, {method:"POST",
+      headers:{Authorization:"Bearer "+token,"Content-Type":type}, body});
+    return reply.json();
+  };
+  const install = async id => (await send(`/${id}/install`, JSON.stringify({devices:["ios-vm-Fixture"],by:"You"}))).phones[0];
+  const upload = data => send("", data, "application/octet-stream");
+  events.length = 0;
+  await upload(ipa("org.example.my-app","17.0"));
+  const done = await install("org.example.my-app");
+  assert.ok(done.ok, done.detail);
+  const there = "/private/var/tmp/surface-org.example.my-app.ipa";
+  const put = [["push",there],["apps.install",{path:there}]];
+  assert.deepEqual(events,[...put,["apps.launch",{bundle_id:"org.example.my-app"}]]);
+
+  events.length = 0;
+  broken = true;
+  assert.match((await install("org.example.my-app")).detail,/no space left/);
+  assert.deepEqual(events,[...put,["files.remove",{path:there}]],"a failed install leaves nothing behind");
+  events.length = 0;
+  await upload(ipa("org.example.newer","27.0"));
+  assert.match((await install("org.example.newer")).detail,/needs iOS 27.0.*has 26.6.2/);
+  assert.deepEqual(events,[],"nothing is sent that cannot run");
+
+  const crashes = (await (await request(device+"/crashes")).json()).crashes;
+  assert.deepEqual(crashes,[{name:"My App-2026-12-22-101500.ips",process:"My App",bytes:9,at:5}]);
+  assert.equal((await (await request(device+"/crashes",{name:crashes[0].name})).json()).text,"it crashed");
+  assert.equal((await request(device+"/crashes",{name:"../../../etc/passwd"})).status,400);
+  const log = await (await request(device+"/system-log",{seconds:0.5,process:"My App"})).json();
+  assert.deepEqual(log.lines,[{message:"hello"}]);
+  assert.deepEqual(events,[["logs.syslog",{seconds:0.5,max_lines:500,process:"My App"}]]);
+  assert.equal((await request(device+"/system-log",{seconds:600})).status,400);
+  console.log("Apps passed install, a failed install, the iOS version, crash reports and logs");
+}
+
+async function checkInstallPage(url, ipaFile) {
+  const browser = await require("playwright").chromium.launch({channel:process.env.CHROME_CHANNEL});
+  try {
+    const page = await browser.newPage();
+    const errors = [];
+    page.on("pageerror", e => errors.push(e.message));
+    await page.goto(url);
+    await page.click("#install-open");
+    await page.setInputFiles("#install-file",{name:"My.ipa",mimeType:"application/octet-stream",buffer:ipaFile});
+    await page.click("#install-start");
+    await page.getByText("Done: installed and opened org.example.page").waitFor();
+    const kept = await page.locator("#install-app option:checked").textContent();
+    assert.equal(kept,"org.example.page, iPhone");
+    assert.deepEqual(errors,[]);
+    console.log("The page installed an IPA on the iPhone");
+  } finally { await browser.close(); }
+}
+
 async function run() {
   const dir = mkdtempSync("/tmp/surface-vm-");
   const folder = join(dir,"Fixture"), path = join(folder,"vphone.sock");
@@ -171,7 +259,11 @@ async function run() {
     assert.equal((await shot()).status,400,"JPEG fallback must not pass for native PNG");
     lossless=true;
     assert.equal((await fetch(url+"/v1/devices")).status,401);
-    if(process.argv.includes("--browser")) await checkBrowser(url);
+    // Only the Rust server installs apps on phones. It has a page of its own,
+    // while these browser checks are for the standalone app's.
+    const apps = await fetch(url+"/v1/android-apps",{headers:{Authorization:"Bearer "+token}});
+    const browser = process.argv.includes("--browser");
+    if(browser && !apps.ok) await checkBrowser(url);
     const tree = await (await request(device+"/tree")).json();
     assert.equal(tree.layers[1].password,true);
     assert.ok(!JSON.stringify(tree).includes("never-share"));
@@ -195,9 +287,14 @@ async function run() {
       ["input.long_press",{x:10,y:30,seconds:0.7}],["input.type",{text:"café",delay_ms:0}],
       "return",["apps.launch",{bundle_id:"com.apple.Preferences"}],"home"
     ]);
+    if(apps.ok) {
+      await checkApps(url,request);
+      broken = false;
+      if(browser) await checkInstallPage(url,ipa("org.example.page","17.0"));
+    }
     await new Promise(resolve=>host.close(resolve));
     await waitForCount(0);
-    if(process.argv.includes("--browser")) await checkProgress(url,server.stdin);
+    if(browser && !apps.ok) await checkProgress(url,server.stdin);
     console.log("Socket fixture passed discovery, geometry, lossless PNG, layers, gestures, typing, app launch, Home and disconnect");
   } finally {
     if (server.pid && server.exitCode === null) {

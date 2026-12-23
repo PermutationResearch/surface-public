@@ -182,7 +182,7 @@ fn serve_request(
         if media_type(&req) != "application/octet-stream" {
             return Err(ApiError(
                 415,
-                "send the APK as application/octet-stream".into(),
+                "send the APK or IPA as application/octet-stream".into(),
             ));
         }
         // Its size has no use for a limit on the whole, only on each wait.

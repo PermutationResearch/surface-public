@@ -1,4 +1,4 @@
-//! Android apps kept on this computer, to be put on any number of phones: those
+//! Apps for Android phones and iPhones kept on this computer, to be put on any number of phones: those
 //! that somebody sent, and published ones to try things with, which
 //! `scripts/fetch-native-releases.py` downloads.
 use crate::{
@@ -14,11 +14,16 @@ use std::{
     io,
     path::{Path, PathBuf},
 };
-use surface_android::{apk, Phones};
+use surface_android::{apk, ipa, Phones};
 
 pub const PATH: &str = "/v1/android-apps";
 /// Large enough for a game. It goes to the disk as it comes in, not to memory.
 pub const MAX_APP: usize = 1 << 30;
+/// How the file of an app ends, and what it runs on.
+type Kind = (&'static str, &'static str);
+const APK: Kind = ("apk", "android");
+const IPA: Kind = ("ipa", "ios");
+const PLATFORMS: [Kind; 2] = [APK, IPA];
 const PUBLISHED: &str = "var/native-releases";
 
 #[derive(Deserialize)]
@@ -71,18 +76,19 @@ impl Apps {
             .flatten()
             .filter_map(|entry| {
                 let name = entry.file_name().into_string().ok()?;
-                let id = name.strip_suffix(".apk")?;
+                let (id, kind) = name.rsplit_once('.')?;
+                let platform = PLATFORMS.iter().find(|(of, _)| *of == kind)?.1;
                 let bytes = entry.metadata().ok()?.len();
-                Some(json!({"id": id, "name": id, "own": true, "bytes": bytes}))
+                Some(json!({"id": id, "name": id, "platform": platform, "own": true, "bytes": bytes}))
             })
             .collect();
-        own.sort_by_key(|app| app["id"].to_string());
+        own.sort_by_key(|app| (app["id"].to_string(), app["platform"].to_string()));
         let mut published: Vec<_> = releases()
             .into_iter()
             .filter(|(_, release)| release.file.ends_with(".apk"))
             .filter_map(|(id, release)| {
                 let bytes = fs::metadata(self.published.join(release.file)).ok()?.len();
-                Some(json!({"id": id, "name": release.name, "own": false, "bytes": bytes}))
+                Some(json!({"id": id, "name": release.name, "platform": "android", "own": false, "bytes": bytes}))
             })
             .collect();
         published.sort_by_key(|app| app["name"].to_string());
@@ -90,7 +96,7 @@ impl Apps {
         json!({"apps": own})
     }
 
-    /// Keep an APK. A new build of an app takes the place of the one before.
+    /// Keep an APK or IPA. A new build of an app takes the place of the one before.
     pub fn save(&self, write: impl FnOnce(&mut File) -> Result<()>) -> Result<Value> {
         fs::create_dir_all(&self.folder).map_err(ApiError::storage)?;
         let upload = Upload(self.folder.join(format!("{}.part", random_id()?)));
@@ -98,17 +104,22 @@ impl Apps {
         write(&mut file)?;
         file.sync_all().map_err(ApiError::storage)?;
         drop(file);
-        let id = apk::app_id(&upload.0).map_err(|why| ApiError(422, why))?;
-        fs::rename(&upload.0, self.own(&id)).map_err(ApiError::storage)?;
-        Ok(json!({"id": id, "name": id, "own": true}))
+        let no = |why| ApiError(422, why);
+        let (id, kind) = match ipa::is_ipa(&upload.0).map_err(no)? {
+            true => (ipa::about(&upload.0).map_err(no)?.id, IPA),
+            false => (apk::app_id(&upload.0).map_err(no)?, APK),
+        };
+        fs::rename(&upload.0, self.own(&id, kind)).map_err(ApiError::storage)?;
+        Ok(json!({"id": id, "name": id, "platform": kind.1, "own": true}))
     }
 
-    fn own(&self, id: &str) -> PathBuf {
-        self.folder.join(format!("{id}.apk"))
+    fn own(&self, id: &str, kind: Kind) -> PathBuf {
+        self.folder.join(format!("{id}.{}", kind.0))
     }
 
-    /// The file of an app, which for a published one is the file that was published.
-    fn find(&self, id: &str) -> Result<PathBuf> {
+    /// The file of an app for that kind of phone, which for a published one is the
+    /// file that was published.
+    fn find(&self, id: &str, kind: Kind) -> Result<PathBuf> {
         if let Some(release) = releases().remove(id) {
             let file = self.published.join(&release.file);
             let bytes = fs::read(&file).map_err(|_| ApiError::missing())?;
@@ -119,8 +130,8 @@ impl Apps {
             return Ok(file);
         }
         // An id never holds what could lead to another folder.
-        let plain = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '_');
-        let file = self.own(id);
+        let plain = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-');
+        let file = self.own(id, kind);
         match id.chars().all(plain) && file.is_file() {
             true => Ok(file),
             false => Err(ApiError::missing()),
@@ -138,7 +149,13 @@ impl Apps {
         match (method, parts.as_slice()) {
             ("GET", []) => Ok(ok(self.list())),
             ("DELETE", [id]) if !releases().contains_key(*id) => {
-                fs::remove_file(self.find(id)?).map_err(ApiError::storage)?;
+                let files: Vec<_> = PLATFORMS.map(|kind| self.find(id, kind)).into();
+                if files.iter().all(Result::is_err) {
+                    return Err(ApiError::missing());
+                }
+                for file in files.into_iter().flatten() {
+                    fs::remove_file(file).map_err(ApiError::storage)?;
+                }
                 Ok(ok(json!({"ok": true})))
             }
             ("POST", [id, "install"]) => {
@@ -149,9 +166,27 @@ impl Apps {
                     serials.ok_or_else(|| ApiError::bad("name the phones in `devices`"))?;
                 serials.sort_unstable();
                 serials.dedup();
-                let file = self.find(id)?;
-                let app = apk::app_id(&file).map_err(|why| ApiError(422, why))?;
-                let out = phones.install(&app, &file, &serials, &value);
+                // An app can be kept for both kinds of phone under one id.
+                let ios = |serial: &&str| phones.get(serial).is_some_and(|phone| phone.is_ios());
+                let (iphones, androids): (Vec<_>, Vec<_>) = serials.into_iter().partition(ios);
+                let mut out = Vec::new();
+                for (serials, kind, other) in [(androids, APK, IPA), (iphones, IPA, APK)] {
+                    if serials.is_empty() {
+                        continue;
+                    }
+                    // With only the other kind, each phone says that it needs its own.
+                    let file = self.find(id, kind).or_else(|why| match why.0 {
+                        404 => self.find(id, other),
+                        _ => Err(why),
+                    })?;
+                    let app = match file.extension().is_some_and(|kind| kind == IPA.0) {
+                        true => ipa::about(&file).map(|about| about.id),
+                        false => apk::app_id(&file),
+                    };
+                    let app = app.map_err(|why| ApiError(422, why))?;
+                    out.append(&mut phones.install(&app, &file, &serials, &value));
+                }
+                out.sort_by_key(|one| one["id"].to_string());
                 let good = out.iter().filter(|one| one["ok"] == true).count();
                 Ok(ok(
                     json!({"ok": good == out.len(), "installed": good, "phones": out}),

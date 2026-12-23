@@ -14,13 +14,12 @@ const MAX_LIST: u64 = 64 << 20;
 const MAX_MANIFEST: u64 = 8 << 20;
 
 const NOT_AN_APK: &str =
-    "this is not an APK. A bundle (.aab, .apks or .xapk) has to be made into one APK first";
-const DAMAGED: &str = "the APK is damaged";
+    "this is not an APK or IPA. A bundle (.aab, .apks or .xapk) has to be made into one APK first";
+pub(crate) const DAMAGED: &str = "the app's file is damaged";
 
 /// The app's id, such as `org.example.app`.
 pub fn app_id(file: &Path) -> Result<String, String> {
-    let mut file = File::open(file).map_err(|err| format!("the APK cannot be read: {err}"))?;
-    let manifest = manifest(&mut file)?;
+    let manifest = member(file, |name| name == MANIFEST)?.ok_or(NOT_AN_APK)?;
     let (id, split) = about(&manifest).ok_or(DAMAGED)?;
     if split {
         return Err("this is one part of an app that comes in several, choose its full APK".into());
@@ -55,11 +54,20 @@ fn part(file: &mut File, at: u64, size: u64) -> Result<Vec<u8>, String> {
     }
 }
 
-fn manifest(file: &mut File) -> Result<Vec<u8>, String> {
+/// The first file in the archive with a name like that. None also when this is
+/// no archive.
+pub(crate) fn member(
+    file: &Path,
+    wanted: impl Fn(&[u8]) -> bool,
+) -> Result<Option<Vec<u8>>, String> {
+    let file = &mut File::open(file).map_err(|err| format!("the app cannot be read: {err}"))?;
     let size = file.metadata().map_err(|err| err.to_string())?.len();
     let tail = part(file, size.saturating_sub(END), size.min(END))?;
     let end = tail.windows(4).rposition(|four| four == b"PK\x05\x06");
-    let end = &tail[end.ok_or(NOT_AN_APK)?..];
+    let Some(end) = end else {
+        return Ok(None);
+    };
+    let end = &tail[end..];
     let (length, from) = (number(end, 12, 4), number(end, 16, 4));
     let (length, from) = length.zip(from).ok_or(DAMAGED)?;
     if length as u64 > MAX_LIST {
@@ -70,7 +78,7 @@ fn manifest(file: &mut File) -> Result<Vec<u8>, String> {
     while list.get(at..at + 4) == Some(b"PK\x01\x02") {
         let field = |offset, size| number(&list, at + offset, size).ok_or(DAMAGED);
         let (name, extra, comment) = (field(28, 2)?, field(30, 2)?, field(32, 2)?);
-        if list.get(at + 46..at + 46 + name) == Some(MANIFEST) {
+        if list.get(at + 46..at + 46 + name).is_some_and(&wanted) {
             let (method, packed, header) = (field(10, 2)?, field(20, 4)?, field(42, 4)? as u64);
             let head = part(file, header, 30)?;
             let skip = number(&head, 26, 2).zip(number(&head, 28, 2));
@@ -80,17 +88,17 @@ fn manifest(file: &mut File) -> Result<Vec<u8>, String> {
             }
             let packed = part(file, header + skip as u64, packed as u64)?;
             if method == 0 {
-                return Ok(packed);
+                return Ok(Some(packed));
             }
             let mut out = Vec::new();
             let read = DeflateDecoder::new(&packed[..])
                 .take(MAX_MANIFEST)
                 .read_to_end(&mut out);
-            return read.map(|_| out).map_err(|_| DAMAGED.into());
+            return read.map(|_| Some(out)).map_err(|_| DAMAGED.into());
         }
         at += 46 + name + extra + comment;
     }
-    Err(NOT_AN_APK.into())
+    Ok(None)
 }
 
 /// The `package` of a compiled manifest, and whether it is that of a split.

@@ -282,7 +282,7 @@
 
 <dialog id="install" aria-labelledby="install-title"><form method="dialog">
   <h2 id="install-title">Install an app</h2>
-  <label>An APK file<input id="install-file" type="file" accept=".apk"></label>
+  <label>An APK or IPA file<input id="install-file" type="file" accept=".apk,.ipa"></label>
   <label id="install-kept">Or one that is kept here<select id="install-app"></select></label>
   <label>On<select id="install-on"></select></label>
   <p class="soft" id="install-text" role="status"></p>
@@ -661,8 +661,8 @@ async function openPackage(file) {
   toast(`Opening ${file.name}`);
   try {
     const reply = await ask("/builds", { method: "POST", headers: { "Content-Type": "application/octet-stream" }, body: file });
-    // An ordinary Android app runs on a phone instead.
-    if (reply.status === 422 && /\.apk$/i.test(file.name) && !$("install-open").hidden) return openInstall(file);
+    // An ordinary app runs on a phone instead.
+    if (reply.status === 422 && /\.(apk|ipa)$/i.test(file.name) && !$("install-open").hidden) return openInstall(file);
     if (!reply.ok) throw new Error((await reply.json()).detail);
   } catch (error) {
     toast(error.message);
@@ -672,11 +672,14 @@ async function openPackage(file) {
 
 // ---- apps for phones -----------------------------------------------------------
 
-const androids = () => [...phones.values()].map((p) => p.data).filter((d) => !isSim(d) && !isIOS(d) && isOn(d));
+// Apple's own simulator takes no apps that were made for iPhones.
+const takesApps = (d) => !isSim(d) && (!isIOS(d) || d.id.startsWith("ios-vm-"));
+const takers = () => [...phones.values()].map((p) => p.data).filter((d) => takesApps(d) && isOn(d));
+const platformOf = (d) => (isIOS(d) ? "ios" : "android");
 let kept = [], installing = false;
 async function loadKept(select) {
   kept = (await api("/android-apps")).apps;
-  $("install-app").replaceChildren(h("option", { value: "", textContent: "Choose" }), ...kept.map((app) => h("option", { value: app.id, textContent: `${app.name}${app.own ? "" : ", a sample"}` })));
+  $("install-app").replaceChildren(h("option", { value: "", textContent: "Choose" }), ...kept.map((app) => h("option", { value: app.id, textContent: `${app.name}${app.platform === "ios" ? ", iPhone" : ""}${app.own ? "" : ", a sample"}` })));
   $("install-app").value = select ?? "";
   $("install-kept").hidden = !kept.length;
   drawInstall();
@@ -687,7 +690,7 @@ function drawInstall() {
   $("install-start").textContent = installing ? "Installing" : "Install";
 }
 async function openInstall(file) {
-  const all = androids(), one = all.find((d) => d.id === chosen);
+  const all = takers(), one = all.find((d) => d.id === chosen);
   const choices = all.map((d) => h("option", { value: d.id, textContent: d.name }));
   if (all.length > 1) choices.unshift(h("option", { value: "", textContent: `All ${all.length} phones` }));
   $("install-on").replaceChildren(...choices);
@@ -704,12 +707,10 @@ async function openInstall(file) {
 }
 async function startInstall() {
   const file = $("install-file").files[0], on = $("install-on").value;
-  const devices = on ? [on] : androids().map((d) => d.id);
-  let app = $("install-app").value;
+  let app = $("install-app").value, platform = kept[$("install-app").selectedIndex - 1]?.platform;
   const say = (text) => ($("install-text").textContent = text);
   $("install-failed").replaceChildren();
-  if (!file && !app) return say("Choose an APK file first.");
-  if (!devices.length) return say("No Android phone is on.");
+  if (!file && !app) return say("Choose an APK or IPA file first.");
   installing = true;
   drawInstall();
   try {
@@ -718,10 +719,12 @@ async function startInstall() {
       const reply = await ask("/android-apps", { method: "POST", headers: { "Content-Type": "application/octet-stream" }, body: file });
       const saved = await reply.json();
       if (!reply.ok) throw new Error(saved.detail);
-      app = saved.id;
+      ({ id: app, platform } = saved);
       $("install-file").value = "";
       await loadKept(app);
     }
+    const devices = on ? [on] : takers().filter((d) => platformOf(d) === platform).map((d) => d.id);
+    if (!devices.length) throw new Error(platform === "ios" ? "No iPhone is on." : "No Android phone is on.");
     const many = devices.length > 1;
     say(many ? `Installing ${app} on ${devices.length} phones, a few at a time. You can close this window.` : `Installing ${app}`);
     const out = await api(`/android-apps/${app}/install`, { devices, by: "You" });
@@ -1481,7 +1484,7 @@ async function refresh() {
     return;
   }
   $("add-phone").hidden = real.can_start === false;
-  $("install-open").hidden = !real.devices.some((d) => !isIOS(d));
+  $("install-open").hidden = !real.devices.some(takesApps);
   problem = real.problem;
   setup = real.ios_setup;
   const list = [...real.devices, ...sims.sessions.map(simulated).sort((a, b) => a.number - b.number)];
