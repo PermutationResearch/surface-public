@@ -155,18 +155,26 @@ const MOST_STEPS: usize = 30;
 
 /// Scans the current screen for a robot / challenge pattern.
 fn detect_robot_check(seen: &Seen) -> Option<&'static str> {
+    // Only match when the screen itself is a challenge widget,
+    // not when the words appear in ordinary content.
     let lines: Vec<_> = seen.lines.iter().map(|l| l.name.to_lowercase()).collect();
-    let text = lines.join(" ");
 
-    if text.contains("i'm not a robot")
-        || text.contains("i am not a robot")
-        || text.contains("verify you are human")
-        || lines
-            .iter()
-            .any(|l| l.contains("captcha") && (l.contains("image") || l.contains("click")))
-    {
+    // Exact or near-exact challenge labels only.
+    let is_challenge_label = |s: &str| {
+        s == "i'm not a robot"
+            || s == "i am not a robot"
+            || s == "verify you are human"
+            || s == "verify"
+            || s == "i'm not a robot checkbox"
+    };
+
+    if lines.iter().any(|l| is_challenge_label(l)) {
         Some("image-challenge")
-    } else if text.contains("checkbox") && text.contains("robot") {
+    } else if lines
+        .iter()
+        .any(|l| l == "checkbox" || l.contains("recaptcha") || l.contains("hcaptcha"))
+        && lines.iter().any(|l| l.contains("robot"))
+    {
         Some("checkbox")
     } else {
         None
@@ -521,7 +529,10 @@ fn follow(next: &Next, seen: &Seen) -> Result<Move, String> {
         at: &at,
     };
     let made = resolve(&plan, &on)?;
-    if made.weighty || (plan.weighty && plan.commits()) {
+    let weighty = made.weighty
+        || (plan.weighty && plan.commits())
+        || made.act["type"].as_str() == Some("erase_app");
+    if weighty {
         return Err("the owner must agree to it first".into());
     }
     let taps = matches!(plan.action.as_str(), "tap" | "long_press");
@@ -995,7 +1006,10 @@ fn judge(turn: &mut Turn) -> Result<Out, Fail> {
         Ok(made) => made,
         Err(why) => return Ok(step_out(plan.action, format!("refused, {why}"))),
     };
-    if made.weighty || (plan.weighty && plan.commits()) {
+    let weighty = made.weighty
+        || (plan.weighty && plan.commits())
+        || made.act["type"].as_str() == Some("erase_app");
+    if weighty {
         if fast {
             // The owner is asked only about steps the strong model chose.
             state.strong = true;
