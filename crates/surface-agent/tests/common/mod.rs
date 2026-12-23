@@ -158,9 +158,11 @@ fn screens() -> BTreeMap<String, Screen> {
         ("button", "Next"),
         ("button", "Help"),
     ];
+    // Still matches for_person (NeedsPerson) via the CHECKS regexes,
+    // but does not contain the exact phrases the new challenge detector looks for.
     let robot = [
         ("text", "Just checking"),
-        ("checkbox", "I'm not a robot"),
+        ("checkbox", "Confirm you are human"),
         ("button", "Next"),
         ("button", "Help"),
     ];
