@@ -1,5 +1,7 @@
 """Register, vector and stack operations used by the ARM64 interpreter."""
-from math import ceil, floor, copysign, inf, isfinite, isnan
+from fractions import Fraction
+import math
+from math import ceil, floor, copysign, inf, isfinite, isnan, nan, nextafter
 from struct import pack, unpack, unpack_from
 
 from .native import signed
@@ -71,6 +73,11 @@ def transfer(image, x, v, sp, op):
     base = sp if n==31 else x[n]
     pair = op&0x3a000000==0x28000000
     vector = op&(1<<26)
+    if not pair and op&0xc4c00000==0xc0800000 and (op&(1<<24) or op>>10&3==(2 if op&(1<<21) else 0)):
+        return sp  # PRFM and PRFUM only advise the processor.
+    if op&0x3ffffc00==0x38bfc000:
+        x[d] = read(image,base,1<<(op>>30))  # LDAPR
+        return sp
     writeback = post = False
     if pair:
         width = (4<<(op>>30) if vector else (8 if op>>31 else 4))
@@ -84,6 +91,9 @@ def transfer(image, x, v, sp, op):
         if op&(1<<24):
             delta = ((op>>10)&4095)*width
         elif op&(1<<21):
+            if op>>10&3!=2:
+                # Atomic operations and signed pointers share these encodings.
+                raise ValueError(f'Unsupported ARM64 memory opcode {op:#010x}')
             index = x[m]
             if not op&(1<<13):
                 index &= 0xffffffff
@@ -102,7 +112,7 @@ def transfer(image, x, v, sp, op):
             image.memory[addr] = GLOBALS.get(base,base)
             image.external_data[base] = addr
         base = image.external_data[base]
-    addr = (base if post else base+delta) & ((1<<64)-1)
+    addr = (base if post else base+delta) & ((1<<56)-1)   # The top byte of an address is ignored.
     for reg in regs:
         if not vector and (pair and op>>30==1 or not pair and op&(1<<23)):
             if reg!=31:
@@ -127,7 +137,42 @@ def transfer(image, x, v, sp, op):
 
 
 def away(value):
-    return int(copysign(floor(abs(value)+0.5),value))
+    whole = int(abs(value))
+    return int(copysign(whole+(abs(value)-whole>=0.5),value))
+
+
+def fused(n,m,a,wide):
+    """n*m+a, rounded once."""
+    if not (isfinite(n) and isfinite(m)):
+        return n*m+a
+    if not isfinite(a):
+        return a
+    if not wide:
+        # The product of two singles is exact. When the sum is not, an odd last bit keeps the second rounding right.
+        product = n*m
+        total = product+a
+        part = total-product
+        error = (product-(total-part))+(a-part)
+        return nextafter(total,copysign(inf,error)) if error and not bits(total)&1 else total
+    try:
+        return math.fma(n,m,a)
+    except (AttributeError,OverflowError):   # Python before 3.13 has no fma.
+        exact = Fraction(n)*Fraction(m)+Fraction(a)
+    try:
+        # A result of zero takes its sign from the operands, a tiny one from the exact value.
+        return copysign(float(exact),exact) if exact else n*m+a
+    except OverflowError:
+        return inf if exact>0 else -inf
+
+
+def extreme(values,raw,wide,largest):
+    """FMAXNM and FMINNM: a quiet NaN loses to a number, and -0 is less than 0."""
+    quiet = 1<<(51 if wide else 22)
+    numbers = [value for value in values if not isnan(value)]
+    if len(numbers)<2:
+        signalling = any(isnan(value) and not bit&quiet for value,bit in zip(values,raw))
+        return nan if signalling or not numbers else numbers[0]
+    return (max if largest else min)(numbers,key=lambda value: (value,copysign(1,value)))
 
 
 def float_immediate(imm):
@@ -175,11 +220,17 @@ def floating(op, x, v):
     elif unary in (0x1e22c000,0x1e224000):
         value = scalar(op^0x400000,real(op,v[n][0]))
     elif unary==0x1e204000:
-        value = v[n][0]
+        value = low(op,v[n][0])
     elif unary in (0x1e20c000,0x1e214000,0x1e24c000,0x1e254000,0x1e25c000,0x1e264000,0x1e274000):
-        function = {0x1e20c000:abs,0x1e214000:lambda x:-x,0x1e24c000:ceil,0x1e254000:floor,
-                    0x1e25c000:int,0x1e264000:away,0x1e274000:round}[unary]
-        value = scalar(op,function(real(op,v[n][0])))
+        number = real(op,v[n][0])
+        if unary==0x1e20c000:
+            number = abs(number)
+        elif unary==0x1e214000:
+            number = -number
+        elif isfinite(number):
+            function = {0x1e24c000:ceil,0x1e254000:floor,0x1e25c000:int,0x1e264000:away,0x1e274000:round}[unary]
+            number = copysign(function(number),number)
+        value = scalar(op,number)
     elif op&0xffe0fc00==0x4ea01c00 and n==m:
         v[d] = v[n]
         return
@@ -194,10 +245,13 @@ def floating(op, x, v):
         value = bits(immediate) if op&(1<<29) else scalar(0,immediate)*0x100000001
         v[d] = (value,value if op&(1<<30) else 0)
         return
-    elif op>>24==0x1f:
-        product = real(op,v[n][0])*real(op,v[m][0])
-        add = real(op,v[a][0])
-        value = scalar(op,(-1 if op&(1<<21) else 1)*(add + (-product if op&32768 else product)))
+    elif op>>24==0x1f and not op&(1<<23):
+        left,right,add = (real(op,v[i][0]) for i in (n,m,a))
+        if op&(1<<21):
+            add = -add
+        if bool(op&(1<<21))!=bool(op&32768):
+            left = -left
+        value = scalar(op,fused(left,right,add,op&0x400000))
     else:
         left,right = real(op,v[n][0]),real(op,v[m][0])
         if binary==0x1e202800:
@@ -207,11 +261,10 @@ def floating(op, x, v):
         elif binary==0x1e200800:
             result = left*right
         elif binary==0x1e201800:
-            result = left/right if right else (copysign(inf,left*right) if left else float('nan'))
-        elif binary==0x1e206800:
-            result = max(left,right)
-        elif binary==0x1e207800:
-            result = min(left,right)
+            result = (left/right if right else nan if isnan(left) or not left
+                      else copysign(inf,left)*copysign(1,right))
+        elif binary in (0x1e206800,0x1e207800):
+            result = extreme((left,right),(v[n][0],v[m][0]),op&0x400000,binary==0x1e206800)
         elif binary==0x7ea0d400:
             result = abs(left-right)
         else:
@@ -226,7 +279,19 @@ def real(op,value):
     return unpack('<f',pack('<I',value&0xffffffff))[0]
 
 
+def low(op,value):
+    """The part of a register that a single or a double takes up."""
+    return value&(0xffffffffffffffff if op&0x400000 else 0xffffffff) if isinstance(value,int) else value
+
+
 def scalar(op,value):
     if op&0x400000:
         return bits(value)
-    return unpack('<I',pack('<f',value))[0]
+    if isinstance(value,int) and value.bit_length()>53:
+        # Python rounds to a double first. An odd last bit keeps the second rounding right.
+        spare = value.bit_length()-53
+        value = (value>>spare | bool(value&((1<<spare)-1)))<<spare
+    try:
+        return unpack('<I',pack('<f',value))[0]
+    except OverflowError:
+        return unpack('<I',pack('<f',copysign(inf,value)))[0]

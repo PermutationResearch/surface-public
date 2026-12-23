@@ -1,5 +1,5 @@
 """Bounded ARM64 interpreter with independent register frames and guest memory."""
-from .arm_memory import STACK, floating, transfer, read, write, real
+from .arm_memory import STACK, floating, low, transfer, read, write, real
 from .native import divide, signed
 
 MASK = (1 << 32)-1
@@ -89,6 +89,8 @@ def execute(image, pc, args, depth, vectors=None, *, context=None, output=None):
             sp = transfer(image,x,v,sp,op)
         elif op&0x3f000000==0x08000000:
             # Acquire/release and exclusive loads/stores are serialized by the interpreter.
+            if op&(1<<23) and op&(1<<21):
+                raise ValueError(f'Unsupported ARM64 compare and swap {op:#010x} at {pc:#x}')
             base = sp if n==31 else x[n]
             size = 1<<(op>>30)
             regs = [d,(op>>10)&31] if op&(1<<21) else [d]
@@ -108,7 +110,7 @@ def execute(image, pc, args, depth, vectors=None, *, context=None, output=None):
                 b = 0. if op&8 and not op&1024 else real(op,v[m][0])
                 flags = a<b,a==b,not a<b,not (a<=b or a>b)
         elif op&0xffa00c00==0x1e200c00:
-            v[d] = v[n] if condition(flags,op>>12&15) else v[m]
+            v[d] = (low(op,v[n if condition(flags,op>>12&15) else m][0]),0)
         elif top in (0x1e,0x1f,0x4e,0x4f,0x6f,0x9e,0x2f,0x0f,0x7e,0x5e):
             floating(op,x,v)
         elif op==0xd503201f:
@@ -149,7 +151,7 @@ def execute(image, pc, args, depth, vectors=None, *, context=None, output=None):
             elif not top&32 and (immediate or extended):
                 sp = result
         elif top&0x7e==0x36:
-            if (x[d]>>(m+32*(op>>31)))&1==top&1:
+            if (x[d]>>((op>>19&31)+32*(op>>31)))&1==top&1:
                 next_pc = pc+4*signed((op>>5)&0x3fff,14)
         elif op&0x1f800000==0x13000000:
             x[d] = bitfield(op,x[n],x[d],width)
@@ -173,9 +175,12 @@ def execute(image, pc, args, depth, vectors=None, *, context=None, output=None):
                     value = ~value
             kind = op>>29&3
             lhs = x[n]
-            x[d] = ((lhs|value) if kind==1 else (lhs^value) if kind==2 else (lhs&value)) & mask
+            result = ((lhs|value) if kind==1 else (lhs^value) if kind==2 else (lhs&value)) & mask
             if kind==3:
-                flags = bool(x[d]>>(width-1)),x[d]==0,False,False
+                flags = bool(result>>(width-1)),result==0,False,False
+            elif d==31 and op&(1<<28):
+                sp = result
+            x[d] = result
         elif top==0x54:
             if condition(flags,op&15):
                 next_pc = pc+4*signed((op>>5)&0x7ffff,19)
@@ -203,6 +208,8 @@ def execute(image, pc, args, depth, vectors=None, *, context=None, output=None):
                         raise ValueError('Native subroutine nesting exceeded')
                     returns.append(next_pc)
                 next_pc = target
+        elif op>>24==0xd8:
+            pass   # PRFM only advises the processor.
         elif op&0x3b000000==0x18000000:
             addr = pc+4*signed((op>>5)&0x7ffff,19)
             if op&(1<<26):
