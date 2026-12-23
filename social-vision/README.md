@@ -39,7 +39,7 @@ The 64 starter screens are labelled **Sample**. They are stock photographs place
 - Click the screen to tap, drag to swipe, and use Back, Home, Recents and Enter.
 - Type into the focused field. Android's text input takes plain ASCII; paste accents and emoji on the phone.
 - Give the agent a goal. It reads the screen's accessibility elements (and the screenshot text when an app lists few), asks the local model for one action, does it, and repeats for up to 12 steps. **Stop** ends the run.
-- The agent asks before a step that counts: a button such as Send, Post, Like, Buy or Delete, a button whose name does not say what it does, such as OK or an icon without a label, and Enter outside a search field. **Yes** is for that one step on that screen: it is dropped if anything on the screen has changed. **No** ends the run.
+- The agent asks before a step that counts: a button such as Send, Post, Like, Buy or Delete, a button whose name does not say what it does, such as OK or an icon without a label, a swipe left or right over such a button, any swipe over words such as "slide to pay", and Enter outside a search field. **Yes** is for that one step on that screen: it is dropped if anything on the screen has changed. **No** ends the run.
 - Name a phone, for example by client and account. Names stay in this browser.
 
 The same phones are also on Surface's own page, with live video, layers and notes. Setup: install Android platform-tools (`adb`), turn on USB debugging in the phone's Developer options, plug it in and accept the prompt on the phone. `SOCIAL_VISION_ADB` points at a different `adb`. `SOCIAL_VISION_PHONE_MODEL` picks another Ollama model for the agent; the default 1.5 B model handles single obvious steps and loses the thread on longer tasks.
@@ -51,7 +51,7 @@ Agents and scripts use the same bridge from the command line:
     node phones.mjs screen <phone> out.png
     node phones.mjs act <phone> '{"type":"tap","x":540,"y":1200}'
 
-Actions are `tap`, `swipe`, `key`, `text` and `open` (an app package). These do what they are told and ask nobody, as do your own taps on the page. Only the agent's steps wait for a yes. The rules know English and French button names, also when they are only drawn on the picture, and do not cover swipes: in an app where a swipe likes or deletes, stay with the phone.
+Actions are `tap`, `swipe`, `key`, `text` and `open` (an app package). These do what they are told and ask nobody, as do your own taps on the page. Only the agent's steps wait for a yes. The rules know English and French button names, also when they are only drawn on the picture, and cover a swipe only by the words on its way: in an app where a swipe likes or deletes without saying so, stay with the phone.
 
 Every action and agent step is appended to a Surface chat for that phone (`var/phone-chats.json` maps phones to chat IDs), so the history survives restarts; typed text is logged by length only. The wall is reachable from this Mac only, like the rest of the dashboard.
 

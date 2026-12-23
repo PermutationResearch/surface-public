@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { bridge, checkSerial, command, parseDevices, parseTree } from "../phones.mjs";
 import { answer, needsYes, parsePlan, planPrompt, step } from "../phone-agent.mjs";
+import { isSearch, isWeighty } from "../screen.mjs";
 
 const fake = fileURLToPath(new URL("./fake-adb.mjs", import.meta.url));
 const log = join(mkdtempSync(join(tmpdir(), "phones-")), "adb.log");
@@ -174,6 +175,47 @@ test("a button that is only drawn on the picture is asked about too", () => {
   // A small button is not what the rest of the picture is drawn on.
   screen.elements.push({ id: 2, label: "Rules", clickable: true, editable: false, box: [400, 800, 600, 1000] });
   assert.equal(needsYes(tap, screen, ["Subscribe"]), null);
+});
+
+test("the words that count are the ones of the phone agent", () => {
+  const rust = readFileSync(new URL("../../crates/surface-agent/src/screen.rs", import.meta.url), "utf8");
+  const listed = /const WEIGHTY: &str = "([^"]+)"/.exec(rust)[1].match(/\p{L}+/gu);
+  assert.ok(listed.length > 80);
+  for (const word of listed) assert.ok(isWeighty(word), word);
+  for (const name of ["Log out", "Sign out", "Discard", "Cancel subscription", "Clear all", "Empty Trash", "Annuler l'abonnement", "Yes, I want to delete my account"])
+    assert.ok(isWeighty(name), name);
+  for (const name of ["Cancel", "Clear", "Sign in", "Settings", "Priya: please send me the papers before Monday"]) assert.ok(!isWeighty(name), name);
+});
+
+test("only a field to search in takes Enter unasked", () => {
+  for (const name of ["Search", "org search_box", "Search messages", "Find a recipe", "url_bar", "Address bar"]) assert.ok(isSearch(name), name);
+  for (const name of ["", "Message Findlay", "Message Curly", "Message Search Team message_input"]) assert.ok(!isSearch(name), name);
+});
+
+test("a swipe over a slider that pays waits for the owner, a scroll over a feed does not", async () => {
+  const at = (text, box) => pretend(`<node text="" class="a.View" clickable="false" bounds="[0,0][1000,2000]">${node(text, box)}</node>` + node("One", "[0,0][9,9]") + node("Two", "[0,0][9,9]") + node("Three", "[0,0][9,9]"));
+  const asks = async (phone, direction, read) => Boolean((await plan(phone, { action: "swipe", direction }, read)).ask);
+  const middle = "[100,950][900,1050]";
+  assert.equal(await asks(at("Slide to pay", middle), "right"), true);
+  assert.equal(await asks(at("Swipe up to send", middle), "up"), true);
+  assert.equal(await asks(at("Delete", middle), "left"), true);
+  assert.equal(await asks(at("Like", middle), "up"), false);
+  assert.equal(await asks(at("Slide to pay", "[100,100][900,200]"), "right"), false);
+  const drawn = (...text) => asks(pretend(node("", "[0,0][1000,2000]")), "right", async () => ({ text }));
+  assert.equal(await drawn("Slide to pay"), true);
+  assert.equal(await drawn("Like", "Share"), false);
+});
+
+test("Stop after a yes keeps the phone untouched", async () => {
+  const phone = pretend();
+  const { ask } = await plan(phone, { action: "tap", id: 2 });
+  const stop = new AbortController();
+  const { tree } = phone;
+  phone.tree = async () => (stop.abort(), tree());
+  await assert.rejects(answer(phone, "P1", { id: ask.id, yes: true }, stop.signal), { name: "AbortError" });
+  const planned = step(phone, "P1", { goal: "Look" }, stop.signal, async () => '{"action":"tap","id":4}', async () => ({ text: [] }));
+  await assert.rejects(planned, { name: "AbortError" });
+  assert.deepEqual(phone.acts, []);
 });
 
 test("a yes acts once, a no never", async () => {

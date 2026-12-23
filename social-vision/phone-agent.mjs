@@ -115,9 +115,20 @@ export function needsYes(act, { elements }, seen = []) {
     const field = elements.find((e) => e.focused && e.editable);
     return field && isSearch(field.purpose) ? null : "Enter can send what was typed.";
   }
+  const labels = (list) => list.filter((e) => !e.editable && e.label).map((e) => e.label);
+  const weighty = "It sends, buys, deletes or agrees to something, or others will see it.";
+  if (act.type === "swipe") {
+    const [left, right] = [act.x1, act.x2].sort((a, b) => a - b);
+    const [top, bottom] = [act.y1, act.y2].sort((a, b) => a - b);
+    const passed = labels(elements.filter(({ box: [x1, y1, x2, y2] }) => right >= x1 && left < x2 && bottom >= y1 && top < y2));
+    // Up and down scroll, over anything, and nobody says where the words are
+    // that are only on the picture. Both count when they say to slide.
+    const slides = (name) => /\b(?:slide|swipe|gliss)/i.test(name);
+    const counts = top === bottom ? passed : passed.filter(slides);
+    return [...counts, ...seen.filter(slides)].some(isWeighty) ? weighty : null;
+  }
   if (act.type !== "tap") return null;
   const within = ({ x, y }, [x1, y1, x2, y2]) => x >= x1 && y >= y1 && x < x2 && y < y2;
-  const labels = (list) => list.filter((e) => !e.editable && e.label).map((e) => e.label);
   // Inner boxes are listed after the ones around them, so the last button under
   // the finger is the one that gets the tap.
   const under = elements.filter((e) => within(act, e.box));
@@ -126,7 +137,6 @@ export function needsYes(act, { elements }, seen = []) {
   // A button without a name is known by the text on it.
   let own = target?.label ? [target.label] : labels(under.slice(under.indexOf(target) + 1));
   if (!own.length && target) own = labels(elements.filter((e) => within(e, target.box)));
-  const weighty = "It sends, buys, deletes or agrees to something, or others will see it.";
   if ([...labels(under), ...own].some(isWeighty)) return weighty;
   // An app that draws its own buttons does not list them, and nobody says where
   // on the picture such a text is. So any of them can be the one touched, unless
@@ -168,6 +178,7 @@ export async function step(phones, serial, input, signal, ask = askModel, read =
     open.set(serial, { id, act: plan.act, note: out.note, log: out.log, mark: screen.mark, seen: steady(seen) });
     return { ...out, log: "asked the owner: " + out.log, ask: { id, why } };
   }
+  signal?.throwIfAborted();
   await phones.act(serial, plan.act);
   return out;
 }
@@ -184,6 +195,8 @@ export async function answer(phones, serial, input, signal, read = inspect) {
   const { screen, seen } = await look(phones, serial, signal, read);
   if (screen.mark !== asked.mark || JSON.stringify(steady(seen)) !== JSON.stringify(asked.seen))
     return said("not done, the screen has changed since you were asked: ");
+  // Stop can come while the screen is read once more.
+  signal?.throwIfAborted();
   await phones.act(serial, asked.act);
   return said("");
 }
