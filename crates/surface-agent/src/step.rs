@@ -155,17 +155,17 @@ const MOST_STEPS: usize = 30;
 
 /// Scans the current screen for a robot / challenge pattern.
 fn detect_robot_check(seen: &Seen) -> Option<&'static str> {
-    // The existing for_person path already stops on real checks.
-    // Only catch patterns that for_person does not already catch.
-    let text = seen.look.screen.to_lowercase();
-    if text.contains("i'm not a robot")
-        || text.contains("i am not a robot")
-        || text.contains("captcha")
-    {
-        Some("text-challenge")
-    } else {
-        None
-    }
+    // Only whole line names that look like a check, not ordinary text that mentions one.
+    let labels = seen.lines.iter().map(|line| line.name.as_str());
+    let strong = labels.any(|label| {
+        let lower = label.to_lowercase();
+        lower == "i'm not a robot"
+            || lower == "i am not a robot"
+            || lower.starts_with("captcha")
+            || lower.contains("verify you are human")
+            || lower.contains("confirm you are human")
+    });
+    strong.then_some("text-challenge")
 }
 
 /// External solver call-out. Replace the body with your real solver endpoint.
