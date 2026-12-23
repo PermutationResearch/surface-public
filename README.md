@@ -155,7 +155,9 @@ surface phone start Pixel_A --small --slim
 surface phone start Lite_A --lite
 surface phone slim Pixel_A --keep maps,messages
 surface phone unslim Pixel_A
-surface phone stop Pixel_A
+surface phone copy Pixel_A Pixel_B Pixel_C
+surface phone start Pixel_A Pixel_B Pixel_C --small
+surface phone stop --all
 ```
 
 Surface puts a small helper in `/data/local/tmp` on the phone, which reads the screen in about 30 ms. Android's own `uiautomator dump` takes two seconds, and is used when the helper cannot run. Android lets one program at a time read the screen, so other test tools can do it a minute after Surface last did. The helper's source is in `crates/surface-android/helper`, and `build.sh` there builds it again after a change.
@@ -165,6 +167,18 @@ A phone needs about 3 GB of free memory, and a new one about 4 GB the first time
 `--small`, or **Small phone** on the page, gives the phone 1.5 GB of memory instead of 2.5 GB, which takes about 0.9 GB less of the computer's. It suits one or two apps at a time, best with slim mode. A small phone keeps no saved state, which frees about 2.5 GB of disk, so every start takes about 20 seconds instead of a few. It keeps its apps and data whichever way it starts. Android 14 gets slow and ends apps with less memory than that, so Surface offers nothing smaller on that Android.
 
 `--lite`, or **Lite phone** on the page, makes a new phone from the Android that Google builds for automated tests, and gives it 1 GB of memory. With an app open it takes about 1.6 GB of the computer's memory and 0.6 GB of disk. That Android is bare: it has no Google apps or services, no launcher, no settings app and no on-screen keyboard, so it suits an app that needs none of them. It is also built not to draw its screen, which Surface switches back on when the phone starts. A phone stays what it was made as, and a lite one starts in about 15 seconds every time. Get the image once with `sdkmanager "system-images;android-34;aosp_atd;x86_64"`, which takes 8 GB of disk shared by all lite phones.
+
+**Copy**, or `surface phone copy`, makes more phones from one that you prepared: install the apps, sign in, turn it off, and copy it as often as you need. A copy has the same apps, data, accounts and Android identity as the first, and is on its own from then on. An app may sign one of them out, or not allow the same account on several phones. Without a new name it is called `Pixel_A_2` and so on. On a disk that clones files, as a Mac's does, a copy takes little room until the two differ; on others it is a full copy.
+
+`start` and `stop` take several names, and `stop --all` or **Stop all** turns off every phone on this computer. Phones that do not fit in memory wait for their turn, as below.
+
+**All phones**, beside **Control**, repeats what you do on the chosen phone on every other phone that is on. A tap on something with a name is made on what has that name there, wherever it is. A phone that does not show it is left alone, and the page says which. A tap on something without a name, a swipe and a scroll go to the same place in proportion to the screen. Agents do the same with `POST /v1/devices/actions`, giving `phones` as a list of ids or `"all"`, and `actions`. To give every phone a goal instead of steps, use an order to [`surface agent`](crates/surface-agent/README.md).
+
+**Procedures** are steps kept under a name, up to 200, to run on many phones now or later. `POST /v1/procedures` keeps one, as `{"name": "morning", "actions": [...]}`, and `POST /v1/procedures/morning/run` with `{"agent": "me", "phones": "all"}` runs it. Surface writes down after each step how far each phone came, so a phone that stopped goes on from there, also after a restart, and one that is through does nothing. If Surface ended in the middle of a step, it does not guess whether that step happened: it asks you to look and to run it with `from`, the number of the step to begin at. `"from": 1` does it all again. Over MCP the tools are `keep_procedure` and `run_procedure`. Surface does not solve robot checks, and signing in stays with you.
+
+At most a quarter of the computer's cores, and at least two, start a phone at the same moment. The others wait and follow by themselves. `adb` looks for up to 64 emulators instead of its usual 16; an `adb` server that already ran before Surface keeps its own limit until `adb kill-server`, and `ADB_LOCAL_TRANSPORT_MAX_PORT` sets another.
+
+**LDPlayer** on Windows: Surface finds `ldconsole.exe` in `C:\LDPlayer`, or where `SURFACE_LDPLAYER` says (`off` leaves it out). Its instances are then in the same list under their own titles, and start, stop and copy like the others. Turn on ADB debugging in the instance's settings if it stays on **Starting**. This was tested with a stand-in for `ldconsole.exe` only, not yet with LDPlayer itself.
 
 `surface phone run` gives a test run a phone of its own. It makes a new one, runs the command after `--`, removes the phone and exits with the command's exit code:
 
