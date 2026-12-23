@@ -206,7 +206,7 @@ export class Session {
   }
 
   async press(id) {
-    await this.pause();
+    if (this.delayMs > 0 || this.delayJitter > 0) await this.pause();
     this.note = null;
     const answer = this.system.dialog && ANSWERS.find((a) => a.id === id);
     if (answer) {
@@ -234,7 +234,7 @@ export class Session {
   }
 
   async type(id, text) {
-    await this.pause();
+    if (this.delayMs > 0 || this.delayJitter > 0) await this.pause();
     this.note = null;
     const fn = this.target(id).onChangeText;
     if (typeof fn !== "function") throw new Error(id + " has no onChangeText");
@@ -256,7 +256,7 @@ export class Session {
 
   // Press the keyboard's return key.
   async pressReturn() {
-    await this.pause();
+    if (this.delayMs > 0 || this.delayJitter > 0) await this.pause();
     this.note = null;
     this.refresh();
     const { keyboard } = this.system;
