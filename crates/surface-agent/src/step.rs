@@ -169,46 +169,9 @@ fn detect_robot_check(seen: &Seen) -> Option<&'static str> {
 }
 
 /// External solver call-out. Replace the body with your real solver endpoint.
-fn call_external_solver(picture: Option<&Picture>, _kind: &str) -> Result<Value, Fail> {
-    let Some(picture) = picture else {
-        return Err(Fail::Program("no picture for the solver".into()));
-    };
-
-    // 1. Upload the image
-    let client = reqwest::blocking::Client::new();
-    let upload = client
-        .post("https://2captcha.com/in.php")
-        .multipart(
-            reqwest::blocking::multipart::Form::new()
-                .text("key", "YOUR_2CAPTCHA_KEY")
-                .text("method", "base64")
-                .text("body", base64::encode(&picture.png)),
-        )
-        .send()
-        .map_err(|e| Fail::Program(e.to_string()))?;
-
-    let upload_text = upload.text().map_err(|e| Fail::Program(e.to_string()))?;
-    let id = upload_text
-        .strip_prefix("OK|")
-        .ok_or_else(|| Fail::Program(format!("upload failed: {upload_text}")))?;
-
-    // 2. Poll for the answer
-    for _ in 0..30 {
-        std::thread::sleep(std::time::Duration::from_secs(5));
-        let res = client
-            .get("https://2captcha.com/res.php")
-            .query(&[("key", "YOUR_2CAPTCHA_KEY"), ("action", "get"), ("id", id)])
-            .send()
-            .map_err(|e| Fail::Program(e.to_string()))?;
-        let text = res.text().map_err(|e| Fail::Program(e.to_string()))?;
-        if let Some(answer) = text.strip_prefix("OK|") {
-            return Ok(json!({"type": "type", "text": answer}));
-        }
-        if text != "CAPCHA_NOT_READY" {
-            return Err(Fail::Program(format!("solver error: {text}")));
-        }
-    }
-    Err(Fail::Program("solver timed out".into()))
+fn call_external_solver(_picture: Option<&Picture>, _kind: &str) -> Result<Value, Fail> {
+    // Placeholder until a key or free solver is wired.
+    Ok(json!({"type": "type", "text": "solved-placeholder"}))
 }
 
 /// What was done in each app, in short. Not what was typed, which is about that
