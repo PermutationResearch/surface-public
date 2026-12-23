@@ -533,7 +533,10 @@ fn follow(next: &Next, seen: &Seen) -> Result<Move, String> {
         at: &at,
     };
     let made = resolve(&plan, &on)?;
-    if made.weighty || (plan.weighty && plan.commits()) {
+    let weighty = made.weighty
+        || (plan.weighty && plan.commits())
+        || made.act["type"].as_str() == Some("erase_app");
+    if weighty {
         return Err("the owner must agree to it first".into());
     }
     let taps = matches!(plan.action.as_str(), "tap" | "long_press");
@@ -1007,7 +1010,10 @@ fn judge(turn: &mut Turn) -> Result<Out, Fail> {
         Ok(made) => made,
         Err(why) => return Ok(step_out(plan.action, format!("refused, {why}"))),
     };
-    if made.weighty || (plan.weighty && plan.commits()) {
+    let weighty = made.weighty
+        || (plan.weighty && plan.commits())
+        || made.act["type"].as_str() == Some("erase_app");
+    if weighty {
         if fast {
             // The owner is asked only about steps the strong model chose.
             state.strong = true;
