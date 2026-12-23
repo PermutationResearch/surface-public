@@ -140,6 +140,35 @@ fn connect(url: &Url, until: Instant) -> io::Result<TcpStream> {
     Err(why)
 }
 
+/// Each request leaves a port behind that rests for a while after it. With many
+/// phones at work a new connection can be given one of those and fail, on
+/// Windows above all. Nothing was sent then, so it is safe to try once more.
+fn with_a_free_port<T>(
+    until: Instant,
+    stop: &Stop,
+    mut connect: impl FnMut() -> io::Result<T>,
+) -> io::Result<T> {
+    let until = until.min(Instant::now() + CONNECT);
+    let mut pause = Duration::from_millis(20);
+    loop {
+        let error = match connect() {
+            Err(error) if no_port(&error) => error,
+            other => return other,
+        };
+        let wait = pause.mul_f64(apart());
+        if Instant::now() + wait >= until || stop.sleep(wait).is_err() {
+            return Err(error);
+        }
+        pause = (pause * 2).min(Duration::from_millis(500));
+    }
+}
+
+fn no_port(error: &io::Error) -> bool {
+    use io::ErrorKind::{AddrInUse, AddrNotAvailable};
+    // Without a code it is our own, for a name that has no address.
+    error.raw_os_error().is_some() && matches!(error.kind(), AddrInUse | AddrNotAvailable)
+}
+
 /// `Err(None)` when it was stopped, else what went wrong.
 pub fn send(request: &Request) -> Result<Reply, Option<String>> {
     let reply = exchange(request);
@@ -158,7 +187,7 @@ pub fn send(request: &Request) -> Result<Reply, Option<String>> {
 fn exchange(request: &Request) -> io::Result<Reply> {
     let until = Instant::now() + request.timeout;
     let url = split(request.url).ok_or_else(|| io::Error::other("that is no web address"))?;
-    let stream = connect(&url, until)?;
+    let stream = with_a_free_port(until, request.stop, || connect(&url, until))?;
     stream.set_nodelay(true)?;
     let mine = stream.try_clone()?;
     let _hook = request.stop.then(move || {
@@ -381,4 +410,58 @@ pub fn post_json_after(post: Post, pause: Duration) -> Result<Value, Fail> {
         post.stop.sleep(wait.mul_f64(apart() + 0.25))?;
     }
     unreachable!("the last try returns")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// As this system says it, with its own code.
+    fn in_use() -> io::Error {
+        let held = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        std::net::TcpListener::bind(held.local_addr().unwrap()).unwrap_err()
+    }
+
+    fn soon() -> Instant {
+        Instant::now() + Duration::from_millis(200)
+    }
+
+    #[test]
+    fn a_connection_without_a_free_port_is_tried_again() {
+        let mut tries = 0;
+        let far = Instant::now() + Duration::from_secs(30);
+        let got = with_a_free_port(far, &Stop::default(), || {
+            tries += 1;
+            if tries < 4 {
+                Err(in_use())
+            } else {
+                Ok(tries)
+            }
+        });
+        assert_eq!(got.unwrap(), 4);
+
+        let none = with_a_free_port(soon(), &Stop::default(), || Err::<(), _>(in_use()));
+        assert_eq!(none.unwrap_err().kind(), io::ErrorKind::AddrInUse);
+    }
+
+    #[test]
+    fn nothing_else_is_tried_again_and_a_stop_ends_it() {
+        let mut tries = 0;
+        let refused = with_a_free_port(soon(), &Stop::default(), || {
+            tries += 1;
+            Err::<(), _>(io::ErrorKind::ConnectionRefused.into())
+        });
+        assert!(refused.is_err());
+        assert_eq!(tries, 1);
+
+        let stop = Stop::default();
+        stop.stop();
+        tries = 0;
+        let stopped = with_a_free_port(soon(), &stop, || {
+            tries += 1;
+            Err::<(), _>(in_use())
+        });
+        assert!(stopped.is_err());
+        assert_eq!(tries, 1);
+    }
 }
