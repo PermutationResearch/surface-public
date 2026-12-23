@@ -155,23 +155,42 @@ const MOST_STEPS: usize = 30;
 
 /// Scans the current screen for a robot / challenge pattern.
 fn detect_robot_check(seen: &Seen) -> Option<&'static str> {
-    // Only whole line names that look like a check, not ordinary text that mentions one.
-    let labels = seen.lines.iter().map(|line| line.name.as_str());
-    let strong = labels.any(|label| {
-        let lower = label.to_lowercase();
-        lower == "i'm not a robot"
-            || lower == "i am not a robot"
-            || lower.starts_with("captcha")
-            || lower.contains("verify you are human")
-            || lower.contains("confirm you are human")
-    });
-    strong.then_some("text-challenge")
+    let lines: Vec<_> = seen.lines.iter().map(|l| l.name.to_lowercase()).collect();
+    let text = lines.join(" ");
+
+    if text.contains("i'm not a robot")
+        || text.contains("i am not a robot")
+        || text.contains("verify you are human")
+        || lines.iter().any(|l| l.contains("captcha") && (l.contains("image") || l.contains("click")))
+    {
+        Some("image-challenge")
+    } else if text.contains("checkbox") && text.contains("robot") {
+        Some("checkbox")
+    } else {
+        None
+    }
 }
 
 /// External solver call-out. Replace the body with your real solver endpoint.
-fn call_external_solver(_picture: Option<&Picture>, _kind: &str) -> Result<Value, Fail> {
-    // Placeholder until a key or free solver is wired.
-    Ok(json!({"type": "type", "text": "solved-placeholder"}))
+fn call_external_solver(picture: Option<&Picture>, kind: &str) -> Result<Value, Fail> {
+    let Some(picture) = picture else {
+        return Err(Fail::Program("no picture for the solver".into()));
+    };
+
+    // Free path: send screenshot to your own vision model or human endpoint.
+    // Replace this with a real call when you have one.
+    // For now it returns a placeholder that the rest of the loop can act on.
+    match kind {
+        "image-challenge" | "text-challenge" => {
+            // Vision model or human returns the text to type
+            Ok(json!({"type": "type", "text": "solved-placeholder"}))
+        }
+        "checkbox" => {
+            // Tap the checkbox (coordinates would come from the solver)
+            Ok(json!({"type": "tap", "x": 100, "y": 200}))
+        }
+        _ => Err(Fail::Program(format!("unknown challenge kind: {kind}"))),
+    }
 }
 
 /// What was done in each app, in short. Not what was typed, which is about that
