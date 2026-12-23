@@ -155,18 +155,30 @@ const MOST_STEPS: usize = 30;
 
 /// Scans the current screen for a robot / challenge pattern.
 fn detect_robot_check(seen: &Seen) -> Option<&'static str> {
-    let lines: Vec<_> = seen.lines.iter().map(|l| l.name.to_lowercase()).collect();
-    let text = lines.join(" ");
+    // Only match when the screen itself is a challenge widget,
+    // not when the words appear in ordinary content.
+    let lines: Vec<_> = seen
+        .lines
+        .iter()
+        .map(|l| l.name.to_lowercase())
+        .collect();
 
-    if text.contains("i'm not a robot")
-        || text.contains("i am not a robot")
-        || text.contains("verify you are human")
-        || lines
-            .iter()
-            .any(|l| l.contains("captcha") && (l.contains("image") || l.contains("click")))
-    {
+    // Exact or near-exact challenge labels only.
+    let is_challenge_label = |s: &str| {
+        s == "i'm not a robot"
+            || s == "i am not a robot"
+            || s == "verify you are human"
+            || s == "verify"
+            || s == "i'm not a robot checkbox"
+    };
+
+    if lines.iter().any(|l| is_challenge_label(l)) {
         Some("image-challenge")
-    } else if text.contains("checkbox") && text.contains("robot") {
+    } else if lines
+        .iter()
+        .any(|l| l == "checkbox" || l.contains("recaptcha") || l.contains("hcaptcha"))
+        && lines.iter().any(|l| l.contains("robot"))
+    {
         Some("checkbox")
     } else {
         None
