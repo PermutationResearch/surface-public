@@ -386,7 +386,9 @@ impl Phone {
     /// on a sleeping phone go nowhere, and Android calls them done all the same.
     /// With a code, Android then asks for it, which an agent leaves to a person.
     fn wake_screen(&self) {
-        if self.sim.is_some() {
+        if let Some(phone) = &self.sim {
+            let locked = phone.unlock().is_err();
+            lock(&self.state).locked = locked;
             return;
         }
         // Then until an app is in front, which takes a slow phone seconds. The

@@ -94,7 +94,19 @@ The source fork lives in `source/` under the VM home. A dedicated iOS volume can
 
 By default the launcher uses the pinned release bundle after SHA-256 and code signature checks during setup. To compile the local fork, use `scripts/ios-vm.sh build-host` with Xcode installed, then `export SURFACE_IOS_HOST=source` before creating or starting a VM. A missing source build fails explicitly. You can run the prebuilt host without compiling it. The standard creation path checks first boot and then stops the VM. A failed create leaves its files intact for diagnosis. Check [the pinned VM guide](https://github.com/Lakr233/vphone-cli/blob/3.1.1/Documents/en/machines/create-and-run.md) before retrying a stage.
 
-With the iPhone stopped, `scripts/ios-vm.sh copy Surface16-2` makes another one that can run beside it, with an identity of its own. Choose it with `SURFACE_IOS_MACHINE=Surface16-2`, and give its dashboard another `SURFACE_IOS_PORT`. `scripts/ios-vm.sh keep clean` saves the state of the disk under a name, `back clean` returns to it and drops what was done since, and `kept` lists the names. On an APFS volume neither takes space until something on the disk changes. Each iPhone that runs needs memory of its own.
+With the iPhone stopped, `scripts/ios-vm.sh copy Surface16-2` makes another one that can run beside it, with an identity of its own. Choose it with `SURFACE_IOS_MACHINE=Surface16-2`, and give its dashboard another `SURFACE_IOS_PORT`. `scripts/ios-vm.sh keep clean` saves the state of the disk under a name, `back clean` returns to it and drops what was done since (it asks first, and a script needs `--sure`), and `kept` lists the names. On an APFS volume neither takes space until something on the disk changes. Each iPhone that runs needs memory of its own.
+
+**With little room on the Mac.** An iPhone's disk takes about 20 GB, and on a spinning drive it is too slow to use. `scripts/ios-disk.py` leaves the disk image on that drive and keeps only what the iPhone changes on the Mac, in what macOS calls a shadow file. What iOS reads to start can be copied there too, once:
+
+```bash
+python3 scripts/ios-disk.py open      # attach /Volumes/LaCie/SurfaceIOS.sparsebundle
+scripts/surface-local.sh start
+python3 scripts/ios-disk.py learn     # for ten minutes, or until Ctrl-C: note what it reads
+scripts/surface-local.sh stop
+python3 scripts/ios-disk.py warm      # copy that to the Mac
+```
+
+Run `learn`, `stop` and `warm` again if it is still slow to start. Afterwards `open` and `start` are enough. On an M4 Mac with the image on a USB hard disk, this took 4.5 GB of the Mac instead of 20. `status` shows how much it is now. It grows as the iPhone is used, so keep a few GB free. The shadow file belongs to the image as it is: always attach the image with `open`, as a change made without it means the two no longer fit, and `open` then refuses. `forget --sure` drops all that changed and frees the space. `SURFACE_IOS_IMAGE` names another image.
 
 With a running VM, run `scripts/ios-vm.sh check` for a read-only check of discovery, pixels and accessibility through the standalone device routes. It prints the version, dimensions and layer count.
 

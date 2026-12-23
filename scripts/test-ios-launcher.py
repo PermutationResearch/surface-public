@@ -21,7 +21,7 @@ class Launcher(unittest.TestCase):
 
     def run_with(self, *words):
         env = dict(os.environ, SURFACE_IOS_HOME=str(self.root), SURFACE_IOS_MACHINE="Phone", SURFACE_IOS_HOST="release")
-        done = subprocess.run(["bash", LAUNCHER, *words], env=env, capture_output=True, text=True, timeout=60)
+        done = subprocess.run(["bash", LAUNCHER, *words], env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60)
         asked = self.root/"asked"
         lines = asked.read_text().splitlines() if asked.exists() else []
         asked.unlink(missing_ok=True)
@@ -39,7 +39,11 @@ class Launcher(unittest.TestCase):
 
     def test_a_state_is_kept_and_put_back(self):
         self.assertEqual(self.run_with("keep", "clean")[:2], (0, ["vm snapshot create Phone clean"]))
-        self.assertEqual(self.run_with("back", "clean")[:2], (0, ["vm snapshot revert Phone clean"]))
+        self.assertEqual(self.run_with("back", "clean", "--sure")[:2], (0, ["vm snapshot revert Phone clean --force"]))
+        # The host would ask, and wait for an answer that nobody can give.
+        code, asked, said = self.run_with("back", "clean")
+        self.assertEqual((code, asked), (1, []))
+        self.assertIn("--sure", said)
         self.assertEqual(self.run_with("kept")[:2], (0, ["vm snapshot list Phone"]))
         self.assertEqual(self.run_with("back")[:2], (1, []))
 

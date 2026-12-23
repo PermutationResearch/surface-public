@@ -36,6 +36,10 @@ if [[ "$root" == /Volumes/SurfaceAndroid/surface-vphone || "$root" == /Volumes/S
     archive="$original/VPhone-$version.zip"
   fi
 fi
+# A home moved elsewhere can do without a host of its own.
+if [[ ! -e "$runtime" && -d "$HOME/Library/Application Support/Surface/vphone-$version" ]]; then
+  runtime="$HOME/Library/Application Support/Surface/vphone-$version"
+fi
 bundle="$runtime/VPhone.bundle"
 built="$source_dir/.build/XcodeBundle/Build/Products/Debug/VPhone.bundle"
 case ${SURFACE_IOS_APP:-standalone} in
@@ -201,7 +205,11 @@ case ${1:-help} in
     stopped
     if [[ "$1" == keep ]]; then
       run_cli vm snapshot create "$name" "$2"
+    elif [[ ${3:-} == --sure ]]; then
+      run_cli vm snapshot revert "$name" "$2" --force
     else
+      # The host asks first, and without a terminal it would wait for ever.
+      [[ -t 0 ]] || fail "This drops all that changed since. Add --sure: $0 back $2 --sure"
       run_cli vm snapshot revert "$name" "$2"
     fi
     ;;
@@ -289,6 +297,6 @@ case ${1:-help} in
   serve) serve ;;
   up) start; serve ;;
   stop) run_cli vm stop "$name" ;;
-  *) echo "Usage: $0 {fork|runtime|build-host|build|dfu-check|create|create-cached|restore-prepared|install|resume|status|check|start|serve|up|stop|copy NAME|keep NAME|back NAME|kept}"
+  *) echo "Usage: $0 {fork|runtime|build-host|build|dfu-check|create|create-cached|restore-prepared|install|resume|status|check|start|serve|up|stop|copy NAME|keep NAME|back NAME [--sure]|kept}"
      [[ ${1:-help} == help ]] ;;
 esac

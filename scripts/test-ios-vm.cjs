@@ -51,7 +51,7 @@ const png = frame();
 const token = require("node:crypto").randomBytes(24).toString("hex");
 const device = "/ios-vm-Fixture";
 const events = [];
-let lossless = true, broken = false;
+let lossless = true, broken = false, lock = {};
 const report = "/var/mobile/Library/Logs/CrashReporter/My App-2026-12-22-101500.ips";
 
 function answer(q, dir) {
@@ -72,7 +72,11 @@ function answer(q, dir) {
       return {ok:true};
     case "rpc":
       switch (q.method) {
-        case "device.info": return {ok:true, result:{ios_version:"26.6.2",screen:{width:393,height:852,scale:3}}};
+        case "device.info": return {ok:true, result:{ios_version:"26.6.2",screen:{width:393,height:852,scale:3},lock}};
+        case "screen.unlock":
+          events.push(q.method);
+          lock = {};
+          return {ok:true,result:{}};
         case "apps.foreground": return {ok:true,result:{bundle_id:"com.apple.Preferences"}};
         case "ui.tree": return {ok:true,result:{elements:[
           {identifier:"general",label:"General",frame:{x:10,y:20,width:200,height:40},clickable:true,role:"button"},
@@ -247,6 +251,18 @@ async function checkMcp(binary, url, dir, request) {
   assert.match(await call("claim"),new RegExp("^Yours: " + phone));
   assert.equal(await holder(),"mcp-test");
   assert.match(await call("look",{phone}),/^Look \d+, .*\n[^]*General/);
+  // It is locked after each start. Only a person has its passcode.
+  const open = {phone,actions:[{type:"open",app:"org.example.app"}]};
+  events.length = 0;
+  lock = {locked:true,passcode_enabled:true};
+  assert.match(await call("act",open,true),/for a person to enter/);
+  assert.deepEqual(events,[]);
+  lock = {locked:true,passcode_enabled:false};
+  await call("act",open);
+  assert.deepEqual(events,["screen.unlock",["apps.launch",{bundle_id:"org.example.app"}]]);
+  lock = {screen_off:true};
+  await call("claim",{phone});
+  assert.equal(events.at(-1),"screen.unlock");
   const before = events.length;
   const done = await call("act",{phone,actions:[
     {type:"wait",query:{testID:"general"}}, {type:"tap",query:{testID:"general"}}
