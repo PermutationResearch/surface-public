@@ -236,6 +236,20 @@ curl -fsS -H "$auth" -X DELETE "$base/sessions/$sid"
 
 Check the action report's `ok`, `code`, `detail` and `claims`, even for HTTP 200. Record the observed `revision` on an action to reject stale decisions. See [the API and persistence notes](ARCHITECTURE.md) for screenshot comparisons, waits, limits and recovery.
 
+### As MCP tools
+
+`surface mcp` gives an agent program such as Claude Code the phones of a running `surface serve` as tools: `phones`, `claim`, `release`, `look`, `act`, `screenshot`, `apps`, `install`, `crashes` and `system_log`. Most programs take it in this form:
+
+```json
+{"mcpServers": {"surface": {
+  "command": "/path/to/surface",
+  "args": ["mcp", "--agent", "reply-check"],
+  "env": {"SURFACE_OPTCHAT_DIR": "/path/to/surface-public/var/optchat"}
+}}}
+```
+
+`SURFACE_OPTCHAT_DIR` is the folder that the server keeps its files in, with its key. `--url` names another port. The tools act as one agent, with the name after `--agent`, and what it claimed is released when the program closes. They reach only a Surface on the same computer. They cannot start or stop a phone, or erase an app. The program sees all that is on a phone's screen, and the model behind it does too.
+
 ## Run checks
 
 ```bash
