@@ -48,7 +48,11 @@ impl Phone {
             state.activity.end(false, &clip(word(value, "detail"), 400));
             state.activity.count
         };
-        Ok(json!({"step": step, "picture": self.keep_picture(step)}))
+        let picture = self.keep_picture(step);
+        if let Some(claim) = &mut lock(&self.state).claim {
+            claim.rest();
+        }
+        Ok(json!({"step": step, "picture": picture}))
     }
 
     fn keep_picture(&self, step: u64) -> bool {

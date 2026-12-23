@@ -3244,6 +3244,21 @@ printf '%s\n' "$0" /bin/sh 4 sh "$0/emulator" "$0" -no-window > avd/emu-launch-p
 
     #[cfg(unix)]
     #[test]
+    fn a_phone_is_free_again_after_its_agent_gave_up_and_went_away() {
+        let dir = pretend_dir("gave-up-claim");
+        let phones = pretend(&dir);
+        phones.claim(&json!({"agent": "A"})).unwrap();
+        let phone = phones.get("emulator-5554").unwrap();
+        phone.gave_up(&json!({"agent": "A"})).unwrap();
+        let other = || phones.claim(&json!({"agent": "B"}));
+        assert!(other().is_err(), "its time starts again");
+        lock(&phone.state).claim.as_mut().unwrap().until = Instant::now();
+        assert!(other().is_ok(), "nobody works on it");
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn each_phone_answers_for_its_own_install() {
         let dir = pretend_dir("installs");
         let phones = pretend(&dir);
