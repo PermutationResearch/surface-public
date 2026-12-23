@@ -8,7 +8,7 @@ use http::{each, Client, Server};
 use serde_json::{json, Value};
 use std::{
     sync::{
-        atomic::{AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
         Arc,
     },
     thread,
@@ -463,11 +463,17 @@ fn a_warning_on_two_phones_leaves_the_others_at_work() {
 
 #[test]
 fn a_phone_that_waits_for_its_owner_is_paused_with_the_rest_and_freed() {
-    let model = PerPhone(|question: &mut Question| {
-        Ok(match question.prompt.contains("Send") {
-            true => tap(4),
-            false => plan("wait", json!({})),
-        })
+    let shown = Arc::new(AtomicBool::new(false));
+    let checks = Arc::clone(&shown);
+    let model = PerPhone(move |question: &mut Question| {
+        if question.prompt.contains("Send") {
+            return Ok(tap(4));
+        }
+        // The others would stop by themselves after ten steps that change nothing.
+        while !checks.load(Ordering::SeqCst) {
+            question.stop.sleep(Duration::from_millis(5))?;
+        }
+        Ok(plan("wait", json!({})))
     });
     let set = set_up(4, model, None, |options| options);
     let phones = &set.server.phones;
@@ -478,6 +484,7 @@ fn a_phone_that_waits_for_its_owner_is_paused_with_the_rest_and_freed() {
     for id in &set.serials[..3] {
         phones.show(id, "robot");
     }
+    shown.store(true, Ordering::SeqCst);
     let body = set.settled(&made["order"], |counts| {
         counts["needs_person"] == 3 && counts["paused"] == 1
     });
