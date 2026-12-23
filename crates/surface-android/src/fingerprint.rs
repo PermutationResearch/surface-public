@@ -3,6 +3,8 @@
 //! String and input-device leaks are fixed with adb. MIDR_EL1 and CNTFRQ_EL0
 //! only move if the emulator binary or an HVF trap is changed; this records
 //! the values that trap should return.
+//!
+//! Identity properties can be overridden per call.
 
 use std::time::Duration;
 
@@ -13,11 +15,28 @@ pub struct Fingerprint {
     /// true = pretend to be a Qualcomm device.
     /// false = leave Apple values alone.
     pub target_qualcomm: bool,
+    /// Optional overrides for product / device identity.
+    pub model: Option<String>,
+    pub brand: Option<String>,
+    pub device: Option<String>,
+    pub name: Option<String>,
+    pub manufacturer: Option<String>,
+    pub hardware: Option<String>,
+    pub platform: Option<String>,
 }
 
 impl Fingerprint {
     pub fn new(target_qualcomm: bool) -> Self {
-        Self { target_qualcomm }
+        Self {
+            target_qualcomm,
+            model: None,
+            brand: None,
+            device: None,
+            name: None,
+            manufacturer: None,
+            hardware: None,
+            platform: None,
+        }
     }
 
     /// Values an HVF / custom-emulator MRS trap should return.
@@ -33,22 +52,69 @@ impl Fingerprint {
     }
 
     /// Run after `sys.boot_completed` is 1.
+    /// Applies the Qualcomm defaults or any overrides supplied on this instance.
     pub fn apply(&self, adb: &Adb, serial: &str) -> Result<(), String> {
-        if !self.target_qualcomm {
-            return Ok(());
-        }
+        let model = self.model.as_deref().unwrap_or(if self.target_qualcomm {
+            "SM-S916B"
+        } else {
+            ""
+        });
+        let brand = self.brand.as_deref().unwrap_or(if self.target_qualcomm {
+            "samsung"
+        } else {
+            ""
+        });
+        let device = self.device.as_deref().unwrap_or(if self.target_qualcomm {
+            "dm2q"
+        } else {
+            ""
+        });
+        let name = self.name.as_deref().unwrap_or(if self.target_qualcomm {
+            "Galaxy-S23"
+        } else {
+            ""
+        });
+        let manufacturer = self.manufacturer.as_deref().unwrap_or(if self.target_qualcomm {
+            "samsung"
+        } else {
+            ""
+        });
+        let hardware = self.hardware.as_deref().unwrap_or(if self.target_qualcomm {
+            "qcom"
+        } else {
+            ""
+        });
+        let platform = self.platform.as_deref().unwrap_or(if self.target_qualcomm {
+            "kalama"
+        } else {
+            ""
+        });
 
-        let props = [
-            ("ro.product.model", "SM-S916B"),
-            ("ro.product.device", "dm2q"),
-            ("ro.product.name", "dm2qxxx"),
-            ("ro.product.brand", "samsung"),
-            ("ro.product.manufacturer", "samsung"),
-            ("ro.boot.qemu.avd_name", ""),
-            ("ro.kernel.qemu", "0"),
-            ("ro.hardware", "qcom"),
-            ("ro.board.platform", "kalama"),
-        ];
+        let mut props: Vec<(&str, &str)> = Vec::new();
+
+        if !model.is_empty() {
+            props.push(("ro.product.model", model));
+        }
+        if !device.is_empty() {
+            props.push(("ro.product.device", device));
+        }
+        if !brand.is_empty() {
+            props.push(("ro.product.brand", brand));
+        }
+        if !manufacturer.is_empty() {
+            props.push(("ro.product.manufacturer", manufacturer));
+        }
+        if self.target_qualcomm {
+            props.push(("ro.product.name", "dm2qxxx"));
+            props.push(("ro.boot.qemu.avd_name", ""));
+            props.push(("ro.kernel.qemu", "0"));
+        }
+        if !hardware.is_empty() {
+            props.push(("ro.hardware", hardware));
+        }
+        if !platform.is_empty() {
+            props.push(("ro.board.platform", platform));
+        }
 
         for (key, value) in props {
             let _ = adb.shell(
@@ -58,16 +124,18 @@ impl Fingerprint {
             );
         }
 
-        let _ = adb.shell(
-            serial,
-            "settings put global device_name Galaxy-S23",
-            Duration::from_secs(5),
-        );
-        let _ = adb.shell(
-            serial,
-            "settings put secure bluetooth_name Galaxy-S23",
-            Duration::from_secs(5),
-        );
+        if !name.is_empty() {
+            let _ = adb.shell(
+                serial,
+                &format!("settings put global device_name {name}"),
+                Duration::from_secs(5),
+            );
+            let _ = adb.shell(
+                serial,
+                &format!("settings put secure bluetooth_name {name}"),
+                Duration::from_secs(5),
+            );
+        }
 
         // Drop the virtual mouse node when present.
         let _ = adb.shell(
