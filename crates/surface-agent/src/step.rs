@@ -163,12 +163,11 @@ fn detect_robot_check(seen: &Seen) -> Option<&'static str> {
         .collect::<Vec<_>>();
     let joined = lines.join(" ");
     if text.contains("i'm not a robot")
+        || text.contains("i am not a robot")
         || text.contains("verify you")
         || text.contains("captcha")
-        || (text.contains("robot") && text.contains("check"))
-        || joined.contains("verify")
-        || joined.contains("continue")
         || joined.contains("i'm not a robot")
+        || joined.contains("verify you")
     {
         Some("text-challenge")
     } else {
