@@ -155,25 +155,24 @@ const MOST_STEPS: usize = 30;
 
 /// Scans the current screen for a robot / challenge pattern.
 fn detect_robot_check(seen: &Seen) -> Option<&'static str> {
-    // Only match when the screen itself is a challenge widget,
-    // not when the words appear in ordinary content.
+    // Only match challenge-specific labels. Generic "Verify" buttons
+    // (email confirmation, phone confirm, etc.) are left alone.
+    // Real "I'm not a robot" / "Verify you are human" screens are already
+    // stopped by for_person before this runs, so they never reach here.
     let lines: Vec<_> = seen.lines.iter().map(|l| l.name.to_lowercase()).collect();
 
-    // Exact or near-exact challenge labels only.
-    let is_challenge_label = |s: &str| {
-        s == "i'm not a robot"
-            || s == "i am not a robot"
-            || s == "verify you are human"
-            || s == "verify"
-            || s == "i'm not a robot checkbox"
+    let is_challenge = |s: &str| {
+        s == "i'm not a robot checkbox"
+            || s.contains("recaptcha")
+            || s.contains("hcaptcha")
+            || s.contains("captcha")
+            || (s.contains("verify") && (s.contains("human") || s.contains("robot")))
     };
 
-    if lines.iter().any(|l| is_challenge_label(l)) {
+    if lines.iter().any(|l| is_challenge(l)) {
         Some("image-challenge")
-    } else if lines
-        .iter()
-        .any(|l| l == "checkbox" || l.contains("recaptcha") || l.contains("hcaptcha"))
-        && lines.iter().any(|l| l.contains("robot"))
+    } else if lines.iter().any(|l| l == "checkbox")
+        && lines.iter().any(|l| l.contains("robot") || l.contains("captcha"))
     {
         Some("checkbox")
     } else {
