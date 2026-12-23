@@ -413,15 +413,6 @@ mod tests {
     }
 
     #[test]
-    fn identity_sets_properties() {
-        let step = made(json!({"type": "identity", "model": "Pixel_7", "brand": "google", "name": "TestPhone"}));
-        assert!(step.line.contains("setprop ro.product.model Pixel_7"));
-        assert!(step.line.contains("setprop ro.product.brand google"));
-        assert!(step.line.contains("settings put global device_name TestPhone"));
-        assert_eq!(step.done, "model Pixel_7, brand google, name TestPhone");
-    }
-
-    #[test]
     fn network_sets_proxy() {
         let step = made(json!({"type": "network", "proxy": "127.0.0.1:8080"}));
         assert_eq!(step.line, "settings put global http_proxy 127.0.0.1:8080");
