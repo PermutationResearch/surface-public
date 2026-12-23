@@ -2,8 +2,6 @@
 //!
 //! The emulator keeps two things in the phone's folder: a lock, which a normal
 //! close removes and a crash leaves behind, and the command it was started with.
-//!
-//! Per-instance network exit can be injected at start.
 
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
@@ -57,7 +55,7 @@ impl Emulator {
 
     /// Start it as it was started before, on the same port so it keeps its id.
     /// `fresh` leaves its saved state out, as that of a frozen phone is frozen.
-    /// `proxy` injects an HTTP proxy flag when present.
+    /// Optional `proxy` is injected as `-http-proxy` when non-empty.
     pub fn start(&self, fresh: bool, proxy: Option<&str>) -> Result<Child, String> {
         let file = self.folder.join("emu-launch-params.txt");
         let text = fs::read_to_string(&file)
@@ -68,10 +66,7 @@ impl Emulator {
             add(&mut args, ["-no-snapshot-load".into()]);
         }
         if let Some(proxy) = proxy.filter(|p| !p.is_empty()) {
-            add(
-                &mut args,
-                ["-http-proxy".into(), proxy.to_string()],
-            );
+            add(&mut args, ["-http-proxy".into(), proxy.to_string()]);
         }
         run(&local(&program), &args, self.output.as_deref())
     }
