@@ -113,7 +113,9 @@ class WebSession:
         elif kind in ('backspace','enter'):
             key, code = ('Enter',13) if kind=='enter' else ('Backspace',8)
             for event in ('keyDown','keyUp'):
-                self.render.call('Input.dispatchKeyEvent',type=event,key=key,code=key,windowsVirtualKeyCode=code)
+                # Enter sends a form only when it comes with its text.
+                text = '\r' if (kind,event)==('enter','keyDown') else ''
+                self.render.call('Input.dispatchKeyEvent',type=event,key=key,code=key,windowsVirtualKeyCode=code,text=text)
         elif kind=='back':
             self.render.evaluate('window.surfaceBack()')
         elif kind=='reload':

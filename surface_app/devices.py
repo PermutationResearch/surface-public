@@ -73,6 +73,14 @@ class Phone:
                     answering=True, power='on', agent=self.agent(), last=self.last,
                     open_notes=sum(not n['done'] for n in self.notes), **{dev.platform: dev.version})
 
+    def see_app(self):
+        """Which app is in front, unless the phone is busy with an action."""
+        if self.lock.acquire(False):
+            try:
+                self.app = self.io.foreground()
+            finally:
+                self.lock.release()
+
     def observe(self):
         self.look += 1
         self.seen = self.io.tree()
@@ -140,6 +148,11 @@ class Phone:
             self.log.append(dict(action=self.last, ok=result['ok'], agent=agent, time=time.time()))
             if not result['ok']:
                 break
+        try:
+            self.see_app()
+        except (OSError, Failure):
+            pass  # The actions were made all the same.
+        result['app'] = self.app
         if result['ok'] and data.get('then') == 'look':
             result.update(self.observe())
         return result
@@ -214,8 +227,13 @@ class Devices:
             return dev
         return None
 
-    def discover(self):
+    def discover(self, wait=False):
+        """Look for phones. One look at a time is enough for everybody: `wait` is for
+        those who need what it finds, and not only what is known already."""
         if not self.lock.acquire(False):
+            if wait:
+                with self.lock:
+                    pass
             return
         try:
             active = {}
@@ -243,7 +261,7 @@ class Devices:
                     if not phone or (isinstance(dev,Android) and (dev.target!=phone.io.target or phone.io.replaced())):
                         dev.identify()
                         phone = Phone(dev, self.folder, phone or self.away.get(dev.id))
-                        phone.app = dev.foreground()
+                    phone.see_app()
                     active[dev.id] = phone
                 except (Failure, OSError, ValueError, KeyError, TypeError, IndexError):
                     problems.append(f'{dev.name} is not responding')
@@ -260,7 +278,7 @@ class Devices:
             return dict(devices=[p.summary() for p in self.phones.values()],
                         problem=self.problem, ios_setup=self.progress)
         if parts == ['claim'] and method == 'POST':
-            self.discover()
+            self.discover(wait=True)
             if not data.get('agent'):
                 raise Failure(400, 'Agent required')
             target = data.get('id')
@@ -277,7 +295,7 @@ class Devices:
                         return p.summary()
             raise Failure(409, 'No free phone')
         if parts and parts[0] not in self.phones:
-            self.discover()
+            self.discover(wait=True)
         if method == 'POST' and parts[1:] == ['release'] and parts[0] in self.away:
             return self.away[parts[0]].route(method, parts[1:], data)
         if not parts or parts[0] not in self.phones:

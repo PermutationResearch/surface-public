@@ -39,9 +39,25 @@ async function readJson(req, limit = 100_000) {
   const len = Number(req.headers["content-length"]);
   if (len > limit) throw new Error("Request too large.");
   const chunks = [];
-  for await (const chunk of req) chunks.push(chunk);
+  let size = 0;
+  // A body sent in chunks does not say how long it is.
+  for await (const chunk of req) {
+    size += chunk.length;
+    if (size > limit) throw new Error("Request too large.");
+    chunks.push(chunk);
+  }
   const text = Buffer.concat(chunks).toString("utf8");
   return text ? JSON.parse(text) : {};
+}
+
+const LOCAL = ["127.0.0.1", "localhost", "[::1]"];
+
+// Whether a web page of another site sent this. Opening a screen runs its code,
+// so that is for programs and pages on this computer only.
+function isForeign({ origin, "sec-fetch-site": site }) {
+  if (site === "cross-site") return true;
+  if (origin === undefined) return false;
+  return !URL.canParse(origin) || !LOCAL.includes(new URL(origin).hostname);
 }
 
 function send(res, status, body) {
@@ -59,10 +75,10 @@ export function createRnServer() {
 
   return createServer({ requestTimeout: 15000 }, async (req, res) => {
     const hostname = (req.headers.host || "").replace(/:\d+$/, "");
-    if (!["127.0.0.1", "localhost", "[::1]"].includes(hostname)) {
+    if (!LOCAL.includes(hostname) || isForeign(req.headers)) {
       return send(res, 403, { error: "Local control plane only." });
     }
-    if (req.method === "POST" && !req.headers["content-type"]?.includes("application/json")) {
+    if (req.method === "POST" && req.headers["content-type"]?.split(";")[0].trim().toLowerCase() !== "application/json") {
       return send(res, 415, { error: "Send application/json." });
     }
 

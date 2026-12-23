@@ -146,6 +146,23 @@ install_restored() {
   fi
   echo 'CFW VM created. Run the launcher with start.' | tee -a "$log"
 }
+# Finish a saved install. Downloads and restores nothing.
+resume() {
+  if running; then exec scripts/ios-vm.sh check; fi
+  lock_setup
+  [[ -f "$root/$name.restore.log" ]] || fail "A completed restore is required. No firmware was changed."
+  if ! tail -c 8192 "$log" 2>/dev/null | grep -Fq 'CFW VM created.'; then
+    echo 'Stay at the Mac to approve guest disk mounts as they appear.'
+    install_restored
+  fi
+  echo '=== First boot check ===' >> "$log"
+  # The iPhone outlives this script, so it must not keep the lock.
+  if ! (exec 9>&-; start && scripts/ios-vm.sh check); then
+    echo 'Error: first boot was not verified. Check VM status.' | tee -a "$log" >&2
+    return 1
+  fi
+  echo 'CFW VM created. Surface live check passed.' >> "$log"
+}
 start() {
   if ! running; then
     run_cli vm launch "$name" --detach
@@ -204,6 +221,7 @@ case ${1:-help} in
   dfu-check) run_cli dfu-check ;;
   restore-prepared) lock_setup; restore_prepared ;;
   install) lock_setup; install_restored ;;
+  resume) resume ;;
   create|create-cached)
     [[ ! -e "$VPHONE_LIBRARY_ROOT/$name" ]] || fail "$name already exists. Use status or start."
     [[ "$cache" = /* ]] || fail "Set SURFACE_IOS_IPSWS to an absolute directory."
@@ -238,15 +256,13 @@ case ${1:-help} in
   check)
     running || fail "Start $name before checking it."
     [[ -x "$bin" ]] || fail "Run $0 build first."
-    if [[ "$bin" == ./surface ]]; then
-      exec "$bin" ios check
-    fi
-    exec node scripts/test-ios-vm.cjs "$bin" --live
+    export SURFACE_IOS_HOME="$root" SURFACE_IOS_MACHINE="$name"
+    exec "$bin" ios check
     ;;
   start) start ;;
   serve) serve ;;
   up) start; serve ;;
   stop) run_cli vm stop "$name" ;;
-  *) echo "Usage: $0 {fork|runtime|build-host|build|dfu-check|create|create-cached|restore-prepared|install|status|check|start|serve|up|stop}"
+  *) echo "Usage: $0 {fork|runtime|build-host|build|dfu-check|create|create-cached|restore-prepared|install|resume|status|check|start|serve|up|stop}"
      [[ ${1:-help} == help ]] ;;
 esac

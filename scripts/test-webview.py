@@ -1,6 +1,7 @@
 """Protocol tests using a local package, an isolated temporary profile and no network."""
 from io import BytesIO
 from pathlib import Path
+import socket
 import sys
 import tempfile
 import unittest
@@ -11,13 +12,13 @@ from surface_app.application import Application
 from surface_app.httpd import Failure
 
 
-def package():
+def package(page=None):
     buf = BytesIO()
     with ZipFile(buf, 'w') as archive:
         archive.writestr('AndroidManifest.xml', 'test')
         archive.writestr('classes.dex', 'test')
         archive.writestr('assets/capacitor.config.json','{"appName":"Files","appId":"local.files"}')
-        archive.writestr('assets/public/index.html','<button>Start</button><p></p><script src="/app.js"></script>')
+        archive.writestr('assets/public/index.html',page or '<button>Start</button><p></p><script src="/app.js"></script>')
         archive.writestr('assets/public/app.js', """
         const report = value => document.querySelector('p').textContent = value;
         const call = (method,extra={}) => Capacitor.nativePromise('Preferences', method, {key:'count',...extra});
@@ -53,6 +54,32 @@ class WebView(unittest.TestCase):
         second = launch()
         result = self.app.route('POST',second+['actions'],{'type':'assert','contains':'empty'})
         self.assertTrue(result['ok'],result)
+
+    def launch(self, script):
+        page = '<!doctype html><title>Test</title><button id=b>Go</button><p id=out>waiting</p><script>'
+        page += "const out=t=>document.getElementById('out').textContent=t;"+script+'</script>'
+        app = self.app.route('POST', ['builds'], package(page))
+        return ['sessions', app['id']]
+
+    def test_a_dialog_does_not_freeze_the_app(self):
+        path = self.launch("""document.getElementById('b').onclick=()=>{
+            alert('Saved');out('answers '+confirm('Delete it all?')+' '+prompt('Name?'))}""")
+        result = self.app.route('POST',path+['actions'],{'actions':[
+            {'type':'tap','query':{'label':'Go'}},
+            {'type':'wait','contains':'answers false null'}]})
+        self.assertTrue(result['ok'],result)
+
+    def test_a_call_between_browsers_reaches_nobody(self):
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as server:
+            server.bind(('127.0.0.1', 0))
+            path = self.launch("""const pc=new RTCPeerConnection({iceServers:[{urls:'stun:127.0.0.1:%d'}]});
+                pc.createDataChannel('x');pc.createOffer().then(o=>pc.setLocalDescription(o));
+                setTimeout(()=>out('tried'),2000);""" % server.getsockname()[1])
+            result = self.app.route('POST',path+['actions'],{'type':'wait','contains':'tried'})
+            self.assertTrue(result['ok'],result)
+            server.setblocking(False)
+            with self.assertRaises(BlockingIOError):
+                server.recvfrom(2048)
 
     def test_invalid_zip_does_not_create_session(self):
         with self.assertRaises(Failure) as error:

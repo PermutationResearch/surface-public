@@ -30,6 +30,15 @@ pub struct Layer {
 }
 
 impl Layer {
+    /// How many characters the field holds. An empty one shows its hint as text.
+    pub(crate) fn held(&self) -> usize {
+        if !self.text.is_empty() && self.text == self.hint {
+            0
+        } else {
+            self.length
+        }
+    }
+
     pub fn role(&self) -> &'static str {
         let class = self.class.rsplit('.').next().unwrap_or("");
         match class {

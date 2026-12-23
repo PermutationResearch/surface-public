@@ -169,6 +169,11 @@ class Turning(unittest.TestCase):
         self.assertFalse(self.act(type='tap',x=1000,y=2300)['ok'])
         self.assertTrue(self.act(type='scroll',dy=400)['ok'])
         self.assertEqual(self.sent,['input tap 2300 1000','input swipe 1200 740 1200 340 350'])
+    def test_a_swipe_can_hold_first(self):
+        self.shown()
+        self.assertTrue(self.act(type='swipe',**{'from':[500,900],'to':[500,300],'ms':800,'hold':True})['ok'])
+        self.assertTrue(self.act(type='swipe',**{'from':[500,900],'to':[500,300],'ms':800})['ok'])
+        self.assertEqual(self.sent,['input draganddrop 500 900 500 300 800','input swipe 500 900 500 300 800'])
     def test_a_phone_that_turned_by_itself_is_noticed(self):
         self.shown()
         self.size='2400x1080'
@@ -184,11 +189,12 @@ class Typing(unittest.TestCase):
         def command(exe,*args,**kwargs):
             if args[0]=='devices':return b'emulator-5580 device model:QA\n'
             if 'uiautomator' in args:
-                rows=[FIELD%(*f,i*100,i*100+100) for i,f in enumerate(self.fields)]
+                rows=[FIELD%(name,text.replace('\n','&#10;'),*more,i*100,i*100+100) for i,(name,text,*more) in enumerate(self.fields)]
                 return ('<hierarchy>'+''.join(rows)+'</hierarchy>').encode()
             if 'size' in args[-1]:return b'720x1280'
             if 'density' in args[-1]:return b'320'
             if args[-1].startswith('input'):self.sent.append(args[-1])
+            if args[-1].startswith('input keyevent'):self.press(args[-1].split()[2:])
             return b''
         for name in ['devices.adb','transports.adb']:self.patch('surface_app.'+name,command)
         self.patch('surface_app.devices.time.sleep',lambda seconds:None)
@@ -200,6 +206,13 @@ class Typing(unittest.TestCase):
         mock=patch(name,new)
         mock.start()
         self.addCleanup(mock.stop)
+    def press(self,keys):
+        # The cursor is at the end of the first line, where 123 puts it.
+        for i,(name,text,password,focused) in enumerate(self.fields):
+            if focused=='true':
+                line,end,rest=text.partition('\n')
+                after=(end+rest)[keys.count('112'):]
+                self.fields[i]=(name,line[:max(0,len(line)-keys.count('67'))]+after,password,focused)
     def type(self,**fields):
         self.sent.clear()
         return self.app.route('POST',['devices','emulator-5580','actions'],dict(type='type',**fields))
@@ -228,6 +241,11 @@ class Typing(unittest.TestCase):
         self.assertFalse(self.type(text='caf\u00e9',replace=True)['ok'])
         self.assertFalse(self.type(replace=True)['ok'])
         self.assertEqual(self.sent,[])
+    def test_a_long_text_of_several_lines_is_replaced_whole(self):
+        self.fields=[('note','one\n'+'x'*700+'\nend','false','true')]
+        self.assertTrue(self.type(text='new',replace=True)['ok'])
+        self.assertEqual(self.fields[0][1],'')
+        self.assertEqual(self.sent[-1],'input text new')
     def test_an_iphone_field_is_emptied_first(self):
         phone,sent=IPhone('/tmp/vm/socket'),[]
         phone.request=lambda **msg:sent.append(msg.get('name') or msg['params']['text']) or {}

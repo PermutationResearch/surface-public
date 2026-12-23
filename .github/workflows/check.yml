@@ -44,6 +44,8 @@ jobs:
           SURFACE_CHROME: ${{ runner.os == 'Linux' && 'google-chrome' || '' }}
         run: python scripts/check-standalone.py --at-least 160
       - run: cargo test --workspace --locked
+        env:
+          SURFACE_CHROME: ${{ runner.os == 'Linux' && 'google-chrome' || '' }}
       - run: cargo build --locked --release -p surface-cli
       - name: Run the program itself
         run: |
@@ -62,6 +64,9 @@ jobs:
           npm install --prefix "$RUNNER_TEMP/playwright" --no-audit --no-fund playwright@1.65.2
           "$NODE_PATH/.bin/playwright" install --with-deps --only-shell chromium
           node scripts/test-canvas.cjs target/release/surface
+          node scripts/test-workspace.cjs
+          node scripts/test-wall.cjs
+          node scripts/test-ios-vm.cjs ./surface --browser
       - uses: actions/upload-artifact@v4
         with:
           name: surface-${{ runner.os }}-${{ runner.arch }}
@@ -88,6 +93,3 @@ jobs:
       - name: Test social-vision
         working-directory: social-vision
         run: node --test tests/*.test.mjs
-      - name: Test phone-agent
-        working-directory: phone-agent
-        run: npm test

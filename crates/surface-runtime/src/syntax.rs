@@ -5,7 +5,8 @@
 //! style arrays, and a `Pressable` callback of the form
 //! `({ pressed }) => ({ prop: pressed ? on : off })`. The resting branch is
 //! the style that gets painted. The pressed branch stays on the node for a
-//! later press-down frame.
+//! later press-down frame. Any other condition is only known at run time and
+//! counts as not met, as most state is when a screen opens.
 
 use std::collections::BTreeMap;
 
@@ -20,9 +21,11 @@ type Styles = Map<String, Value>;
 const MAX_DEPTH: usize = 64;
 
 pub fn parse_jsx(source: &str) -> Result<NodeSpec, String> {
-    let cleaned = strip_comments(source, true)?;
+    let (cleaned, root) = strip_comments(source, true)?;
     let styles = extract_stylesheets(&cleaned)?;
-    let start = cleaned.find('<').ok_or("jsx has no element")?;
+    let start = root
+        .or_else(|| cleaned.find('<'))
+        .ok_or("jsx has no element")?;
     let mut parser = Parser {
         text: &cleaned,
         i: start,
@@ -36,7 +39,7 @@ pub fn parse_jsx(source: &str) -> Result<NodeSpec, String> {
 }
 
 pub fn parse_swiftui(source: &str) -> Result<NodeSpec, String> {
-    let cleaned = strip_comments(source, false)?;
+    let (cleaned, _) = strip_comments(source, false)?;
     let styles = BTreeMap::new();
     let mut parser = Parser {
         text: &cleaned,
@@ -73,6 +76,60 @@ struct Parser<'a> {
     text: &'a str,
     i: usize,
     styles: &'a BTreeMap<String, Styles>,
+}
+
+/// The characters that JSX text and plain attributes write by name or number.
+fn unescape(text: &str) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(at) = rest.find('&') {
+        out.push_str(&rest[..at]);
+        rest = &rest[at..];
+        let named = rest.find(';').and_then(|end| {
+            let name = &rest[1..end];
+            let ch = match name {
+                "amp" => '&',
+                "lt" => '<',
+                "gt" => '>',
+                "quot" => '"',
+                "apos" => '\'',
+                "nbsp" => '\u{a0}',
+                "copy" => '\u{a9}',
+                "hellip" => '\u{2026}',
+                "ndash" => '\u{2013}',
+                "mdash" => '\u{2014}',
+                "lsquo" => '\u{2018}',
+                "rsquo" => '\u{2019}',
+                "ldquo" => '\u{201c}',
+                "rdquo" => '\u{201d}',
+                "bull" => '\u{2022}',
+                "middot" => '\u{b7}',
+                "times" => '\u{d7}',
+                _ => {
+                    let number = name.strip_prefix('#')?;
+                    let code = match number.strip_prefix(['x', 'X']) {
+                        Some(hex) => u32::from_str_radix(hex, 16),
+                        None => number.parse(),
+                    };
+                    char::from_u32(code.ok()?)?
+                }
+            };
+            Some((ch, end + 1))
+        });
+        let (ch, len) = named.unwrap_or(('&', 1));
+        out.push(ch);
+        rest = &rest[len..];
+    }
+    out + rest
+}
+
+/// What React Native passes on from a text to the texts in it.
+fn text_style(style: &StyleSpec) -> StyleSpec {
+    StyleSpec {
+        color: style.color.clone(),
+        font_size: style.font_size,
+        ..StyleSpec::default()
+    }
 }
 
 impl<'a> Parser<'a> {
@@ -174,19 +231,24 @@ impl<'a> Parser<'a> {
                     break;
                 }
                 let attr = self.ident()?;
+                // One without a value is only `true`, which none that is read here can be.
                 if !self.eat("=") {
-                    return Err(format!("missing value for {attr}"));
+                    if is_read(&attr) {
+                        return Err(format!("missing value for {attr}"));
+                    }
+                    continue;
                 }
                 self.skip();
                 if self.rest().starts_with('{') {
                     let body = self.delimited('{', '}')?;
                     apply_attr(&mut node, &attr, &body, self.styles)?;
                 } else {
-                    let value = self.string()?;
+                    let value = unescape(&self.string()?);
                     apply_attr(&mut node, &attr, &value, self.styles)?;
                 }
             }
         }
+        let named = !node.label.is_empty();
         loop {
             self.skip();
             if self.eat("</") {
@@ -203,14 +265,30 @@ impl<'a> Parser<'a> {
             } else {
                 let start = self.i;
                 self.i += self.rest().find('<').unwrap_or(self.rest().len());
-                let text = self.text[start..self.i].trim();
-                if !text.is_empty() {
-                    if node.text.is_empty() {
-                        node.text = text.to_string();
+                let text = unescape(self.text[start..self.i].trim());
+                if text.is_empty() {
+                    continue;
+                }
+                if node.kind == "Text" && !node.children.is_empty() {
+                    // It comes after the texts that are inside this one.
+                    node.children.push(NodeSpec {
+                        kind: "Text".into(),
+                        label: text.clone(),
+                        text,
+                        style: text_style(&node.style),
+                        ..NodeSpec::default()
+                    });
+                    continue;
+                }
+                let add = |all: &mut String| {
+                    if !all.is_empty() {
+                        all.push(' ');
                     }
-                    if node.label.is_empty() {
-                        node.label = text.to_string();
-                    }
+                    all.push_str(&text);
+                };
+                add(&mut node.text);
+                if !named {
+                    add(&mut node.label);
                 }
             }
         }
@@ -319,6 +397,23 @@ impl<'a> Parser<'a> {
         }
         Ok(node)
     }
+}
+
+/// The attributes that `apply_attr` takes something from.
+fn is_read(name: &str) -> bool {
+    matches!(
+        name,
+        "testID"
+            | "testId"
+            | "placeholder"
+            | "name"
+            | "src"
+            | "label"
+            | "repeatFrom"
+            | "onPress"
+            | "onClick"
+            | "style"
+    )
 }
 
 fn apply_attr(
@@ -473,6 +568,9 @@ enum Lit {
         yes: Box<Lit>,
         no: Box<Lit>,
     },
+    Not(Box<Lit>),
+    /// Worked out from these when the app runs.
+    Runtime(Vec<Lit>),
     Empty,
 }
 
@@ -536,19 +634,55 @@ impl<'a> Src<'a> {
     }
 
     fn parse_expression(&mut self) -> Lit {
-        let primary = self.parse_primary();
-        self.skip();
+        const SIGNS: [&str; 16] = [
+            "===", "!==", "==", "!=", "<=", ">=", "&&", "||", "??", "<", ">", "+", "-", "*", "/",
+            "%",
+        ];
+        let mut terms = vec![self.parse_term()];
+        let mut last = "";
+        while let Some(sign) = SIGNS.into_iter().find(|sign| self.eat(sign)) {
+            last = sign;
+            terms.push(self.parse_term());
+        }
+        let whole = |mut terms: Vec<Lit>| match terms.len() {
+            1 => terms.remove(0),
+            _ => Lit::Runtime(terms),
+        };
+        let choice = |cond: Lit, yes: Lit, no: Lit| {
+            let (cond, yes, no) = match cond {
+                Lit::Not(cond) => (cond, no, yes),
+                cond => (Box::new(cond), yes, no),
+            };
+            Lit::Tern {
+                cond,
+                yes: Box::new(yes),
+                no: Box::new(no),
+            }
+        };
         if self.eat("?") {
             let yes = self.parse_value();
             self.eat(":");
             let no = self.parse_value();
-            return Lit::Tern {
-                cond: Box::new(primary),
-                yes: Box::new(yes),
-                no: Box::new(no),
-            };
+            return choice(whole(terms), yes, no);
         }
-        primary
+        if last == "&&" {
+            let yes = terms.pop().unwrap_or(Lit::Empty);
+            return choice(whole(terms), yes, Lit::Empty);
+        }
+        whole(terms)
+    }
+
+    fn parse_term(&mut self) -> Lit {
+        let mut not = false;
+        while self.eat("!") {
+            not = !not;
+        }
+        let term = self.parse_primary();
+        if not {
+            Lit::Not(Box::new(term))
+        } else {
+            term
+        }
     }
 
     fn parse_primary(&mut self) -> Lit {
@@ -647,7 +781,7 @@ impl<'a> Src<'a> {
 
     fn dotted(&mut self) -> String {
         let mut name = self.ident();
-        while self.eat(".") {
+        while self.eat("?.") || self.eat(".") {
             name.push('.');
             name.push_str(&self.ident());
         }
@@ -707,6 +841,7 @@ fn styles_from_lit(lit: &Lit, sheets: &BTreeMap<String, Styles>) -> (Styles, Opt
             let (pressed, _) = styles_from_lit(yes, sheets);
             (idle, Some(pressed))
         }
+        Lit::Tern { no, .. } => styles_from_lit(no, sheets),
         Lit::Name(name) => (sheets.get(name).cloned().unwrap_or_default(), None),
         _ => (Styles::new(), None),
     }
@@ -718,11 +853,16 @@ fn mentions_pressed(lit: &Lit) -> bool {
         Lit::Tern { cond, yes, no } => {
             mentions_pressed(cond) || mentions_pressed(yes) || mentions_pressed(no)
         }
+        Lit::Not(term) => mentions_pressed(term),
+        Lit::Runtime(terms) => terms.iter().any(mentions_pressed),
         _ => false,
     }
 }
 
 fn apply_prop(style: &mut Styles, key: &str, value: &Lit, sheets: &BTreeMap<String, Styles>) {
+    if let Lit::Tern { no, .. } = value {
+        return apply_prop(style, key, no, sheets);
+    }
     if let Lit::Name(name) = value {
         if let Some(other) = sheets.get(name) {
             style.extend(other.clone());
@@ -820,16 +960,17 @@ enum Place {
     Text,
 }
 
-fn strip_comments(source: &str, jsx: bool) -> Result<String, String> {
+/// The source without its comments, and where its first JSX element starts.
+fn strip_comments(source: &str, jsx: bool) -> Result<(String, Option<usize>), String> {
     let mut out = String::with_capacity(source.len());
-    let mut chars = source.chars().peekable();
-    let mut seen_root = false;
+    let mut chars = source.chars();
+    let mut root = None;
     let mut places = vec![Place::Code {
         braces: 0,
         from: None,
     }];
     while let Some(ch) = chars.next() {
-        let next = chars.peek().copied();
+        let next = chars.clone().next();
         let in_text = matches!(places.last(), Some(Place::Text));
         match (ch, next) {
             ('/', Some('/')) if !in_text => {
@@ -845,7 +986,8 @@ fn strip_comments(source: &str, jsx: bool) -> Result<String, String> {
                 chars.next();
                 loop {
                     let c = chars.next().ok_or("unclosed block comment")?;
-                    if c == '*' && chars.next_if_eq(&'/').is_some() {
+                    if c == '*' && chars.as_str().starts_with('/') {
+                        chars.next();
                         break;
                     }
                 }
@@ -876,9 +1018,8 @@ fn strip_comments(source: &str, jsx: bool) -> Result<String, String> {
                 ('<', Some(Place::Text)) => places.push(Place::Tag {
                     closing: next == Some('/'),
                 }),
-                // The parser takes the first `<` as the root.
-                ('<', Some(Place::Code { .. })) if !seen_root || starts_element(&out, next) => {
-                    seen_root = true;
+                ('<', Some(Place::Code { .. })) if starts_element(&out, chars.as_str()) => {
+                    root.get_or_insert(out.len());
                     places.push(Place::Tag { closing: false });
                 }
                 ('>', Some(Place::Tag { closing })) => {
@@ -918,15 +1059,26 @@ fn strip_comments(source: &str, jsx: bool) -> Result<String, String> {
         }
         out.push(ch);
     }
-    Ok(out)
+    Ok((out, root))
 }
 
-/// Whether a `<` in code opens an element. After a value it compares or names a type.
-fn starts_element(before: &str, next: Option<char>) -> bool {
+/// Whether a `<` in code opens an element. After a value it compares or names a
+/// type, as in `useState<string>`. The one of an arrow function's own types,
+/// `<T,>`, is followed by a comma or `extends`.
+fn starts_element(before: &str, after: &str) -> bool {
     let before = before.trim_end();
-    let after_value = before.ends_with(|c: char| c.is_alphanumeric() || "_$)]}'\"`".contains(c));
-    next.is_some_and(|c| c.is_alphabetic() || matches!(c, '_' | '>'))
-        && (!after_value || before.ends_with("return"))
+    let word = before
+        .rsplit(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | '$')))
+        .next()
+        .unwrap_or_default();
+    let value = !word.is_empty() || before.ends_with([')', ']', '}', '"', '\'', '`']);
+    let name = after
+        .find(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | '.')))
+        .unwrap_or(after.len());
+    let next = after[name..].trim_start();
+    let types = next.starts_with(',') || next.starts_with("extends ");
+    let tag = after.starts_with(|c: char| c == '>' || c == '_' || c.is_alphabetic());
+    tag && !types && (!value || matches!(word, "return" | "default"))
 }
 
 fn is_ident(byte: u8) -> bool {
@@ -1073,6 +1225,90 @@ mod input_tests {
         assert_eq!(tree.style.padding, Some(4.0));
         assert_eq!(tree.children.len(), 2);
         assert_eq!(tree.children[1].test_id, "last");
+    }
+
+    #[test]
+    fn types_and_comparisons_are_not_elements() {
+        for before in [
+            "const [name, setName] = useState<string>(''); return ",
+            "const all: Map<string, Array<number>> = new Map<string, Array<number>>(); return (",
+            "const same = <T,>(x: T) => x; const App: FC<Props> = () => ",
+            "const same = <T extends object>(x: T) => x; export default ",
+            "if (count < limit || 3 < count) { return null } const a = \"<b>\"; return ",
+        ] {
+            let node = parse_jsx(&format!("{before}<View><Text>Hi</Text></View>")).unwrap();
+            assert_eq!(node.kind, "View", "{before}");
+            assert_eq!(node.children[0].text, "Hi", "{before}");
+        }
+    }
+
+    #[test]
+    fn comments_are_found_after_a_type() {
+        let node = parse_jsx(
+            "const [a] = useState<string>(''); // don't <b>\nreturn <View>{/* <Text>No</Text> */}<Text>https://a</Text></View>",
+        )
+        .unwrap();
+        assert_eq!(node.kind, "View");
+        assert_eq!(node.children.len(), 1);
+        assert_eq!(node.children[0].text, "https://a");
+    }
+
+    #[test]
+    fn an_attribute_needs_no_value() {
+        let node = parse_jsx("<TextInput multiline testID=\"note\" autoFocus/>").unwrap();
+        assert_eq!(node.test_id, "note");
+    }
+
+    #[test]
+    fn a_condition_known_only_at_run_time_counts_as_not_met() {
+        const SHEET: &str = "const s = StyleSheet.create({ base: { gap: 1, padding: 1 }, on: { gap: 2 }, off: { gap: 3 } });";
+        let node = |style: &str| parse_jsx(&format!("{SHEET} <View style={{{style}}}/>")).unwrap();
+        for (style, gap) in [
+            ("[s.base, selected && s.on]", 1.0),
+            ("[s.base, a && b > 2 && s.on]", 1.0),
+            ("[s.base, !selected && s.off]", 3.0),
+            ("[s.base, selected ? s.on : s.off]", 3.0),
+            ("[s.base, tab === 'home' ? s.on : s.off]", 3.0),
+            ("selected ? s.on : s.off", 3.0),
+            ("!selected ? s.on : s.off", 2.0),
+            ("{ gap: tab?.name === 'home' ? 2 : 3, padding: 4 }", 3.0),
+        ] {
+            let node = node(style);
+            assert_eq!(node.style.gap, Some(gap), "{style}");
+            assert!(node.pressed_style.is_none(), "{style}");
+        }
+        let after = node("{ gap: tab === 'home' ? 2 : 3, padding: 4 }").style;
+        assert_eq!(after.padding, Some(4.0), "the next style is still read");
+        let press = node("({ pressed }) => [s.base, pressed && s.on]");
+        assert_eq!(press.style.gap, Some(1.0));
+        assert_eq!(press.pressed_style.unwrap().gap, Some(2.0));
+    }
+
+    #[test]
+    fn text_after_a_nested_text_is_kept() {
+        let node = parse_jsx(
+            "<Text style={{ fontSize: 20 }}>By <Text>Ana</Text> and <Text>Bo</Text> today</Text>",
+        )
+        .unwrap();
+        assert_eq!(node.text, "By");
+        let inside: Vec<_> = node.children.iter().map(|c| c.text.as_str()).collect();
+        assert_eq!(inside, ["Ana", "and", "Bo", "today"]);
+        assert_eq!(node.children[1].style.font_size, Some(20.0));
+        let button = parse_jsx("<Button>Save <Image src=\"a\"/> now</Button>").unwrap();
+        assert_eq!(button.label, "Save now");
+    }
+
+    #[test]
+    fn named_characters_are_read_as_the_characters() {
+        let node = parse_jsx(
+            "<Text testID=\"a&amp;b\">Q&amp;A &lt;3 &#233;&#xe9; &amp;lt; AT&T &nope; &#xffffffff;</Text>",
+        )
+        .unwrap();
+        assert_eq!(node.test_id, "a&b");
+        assert_eq!(
+            node.text,
+            "Q&A <3 \u{e9}\u{e9} &lt; AT&T &nope; &#xffffffff;"
+        );
     }
 
     #[test]

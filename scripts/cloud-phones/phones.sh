@@ -1,6 +1,7 @@
 #!/bin/sh
 # Starts, lists and stops Android phones in containers on this server.
-#   ./phones.sh start 4     four phones, adb on 127.0.0.1:5555 to :5558
+#   ./phones.sh start 4     four phones, adb on 127.0.0.1:5555 to :5558. Waits until
+#                           they are up and keeps for measure.sh how long that took.
 #   ./phones.sh list
 #   ./phones.sh stop        all of them, with their data
 # adb listens on this server only: Redroid's README warns not to put it on a
@@ -9,12 +10,15 @@ set -eu
 IMAGE=${REDROID_IMAGE:-redroid/redroid:14.0.0_64only-latest}
 MEMORY=${PHONE_MEMORY:-2g}
 CPUS=${PHONE_CPUS:-2}
+# Seconds that all of them together get to start.
+LIMIT=${PHONE_START_LIMIT:-600}
 # On what is made here, as others on this server may use the same names.
 LABEL=surface=phone
 case ${1:-} in
 start)
   count=${2:?how many phones}
   i=0
+  began=$(date +%s)
   while [ "$i" -lt "$count" ]; do
     port=$((5555 + i))
     docker volume create --label "$LABEL" "phone-$i" >/dev/null
@@ -27,7 +31,29 @@ start)
       "$IMAGE" androidboot.redroid_width=1080 androidboot.redroid_height=2400 androidboot.redroid_dpi=420 >/dev/null
     echo "phone-$i on 127.0.0.1:$port"
     i=$((i + 1))
-  done ;;
+  done
+  i=0
+  late=0
+  while [ "$i" -lt "$count" ]; do
+    # In one shell on the phone, so that each notes its own time while others wait.
+    # A phone that kept its data still has the time of its last start.
+    docker exec "phone-$i" rm -f /data/local/tmp/surface-start &&
+      docker exec -d "phone-$i" sh -c "until [ \"\$(getprop sys.boot_completed)\" = 1 ]; do sleep 1; done; echo \$((\$(date +%s) - $began)) > /data/local/tmp/surface-start" ||
+      { echo "phone-$i: it stopped as it started" >&2; late=1; }
+    i=$((i + 1))
+  done
+  i=0
+  while [ "$i" -lt "$count" ] && [ "$late" = 0 ]; do
+    if seconds=$(docker exec "phone-$i" cat /data/local/tmp/surface-start 2>/dev/null); then
+      echo "phone-$i started in $seconds s"
+      i=$((i + 1))
+    elif [ $(($(date +%s) - began)) -ge "$LIMIT" ]; then
+      echo "phone-$i: it did not start in $LIMIT s" >&2; late=1
+    else
+      sleep 2
+    fi
+  done
+  exit "$late" ;;
 list)
   docker ps --filter label="$LABEL" --format '{{.Names}} {{.Status}} {{.Ports}}' ;;
 stop)

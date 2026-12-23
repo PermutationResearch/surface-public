@@ -20,7 +20,7 @@ Three more programs are in this repository, each with its own README:
 
 - [`rn-host`](rn-host/README.md) runs a real React Native screen, with React itself, and turns it into an app that Surface can open. It has a simulated Bluetooth radio with fake devices, and a tool that grades Surface's drawing against the same screen on a real phone. It needs Node.js 22.15 or later.
 - [`social-vision`](social-vision/README.md) is a separate Mac dashboard that reads shared tabs, clips and screenshots, and drafts posts with a local model. It runs on its own port. It never posts a draft; its agent for connected Android phones asks before a tap or Enter that sends, buys or deletes.
-- [`phone-agent`](phone-agent/README.md) gives goals to a vision model that works on real phones through Surface. It has a saved queue of tasks, an HTTP API for customers, and asks before it sends, buys or deletes. See [the local Android test loop](STANDALONE.md#local-android-test-loop) for boot, interaction and restart checks. [`scripts/cloud-phones`](scripts/cloud-phones/README.md) has an untried plan and scripts to run its phones in containers on a rented server.
+- [`surface agent`](crates/surface-agent/README.md) gives goals to a vision model that works on real phones through Surface. It has a saved queue of tasks, an HTTP API for customers, and asks before it sends, buys or deletes. See [the local Android test loop](STANDALONE.md#local-android-test-loop) for boot, interaction and restart checks. [`scripts/cloud-phones`](scripts/cloud-phones/README.md) has an untried plan and scripts to run its phones in containers on a rented server.
 
 ## Start a server
 
@@ -35,9 +35,30 @@ On macOS, `bash scripts/install-macos.sh` builds the CLI, installs it in `~/.loc
 
 Open [the simulators](http://127.0.0.1:8787/canvas). Copy the token from the checkout, paste it into **Local access token** and click **Connect**. On macOS `pbcopy < var/optchat/access-token` copies it, in PowerShell `Get-Content var\optchat\access-token | Set-Clipboard`, and on Linux `cat var/optchat/access-token` shows it. The token stays in the tab's session storage. Reload old tabs after an upgrade. **New simulator** opens one or many screens of an app, and can let an agent run the app's example on each. Select a screen to see its layers, leave comments for the next agent, and read under **Activity** what was done and what the agent remembers. **Control** lets you tap, scroll and type on it. Screens that agents open through the API appear by themselves.
 
+**New simulator** also opens an app file: an APK or IPA whose screens are web pages, as Capacitor makes them. Its web code runs offline in a private Chrome, which has to be installed (or named in `SURFACE_CHROME`), on macOS and Linux. The same works in a terminal, where `--script` and `--png` are optional:
+
+**Install app** puts any APK on one Android phone or on all that are on, and says for each phone that refused it why. An app that comes in several parts (`.apks`, `.xapk`, `.aab`) has to be made into one APK first.
+
+```bash
+surface run --spec app.ipa --script steps.json --png screen.png
+```
+
+Open only packages you trust. The app's native code does not run, so a camera, notifications and the like are missing; the session lists what the app asked for. `--spec` also takes a screen in JSON, JSX or SwiftUI.
+
 Set `SURFACE_ASSETS` to the one folder `Image` nodes may load PNG and JPEG files from. Without it, or for a file outside it, an image paints as a labeled box.
 
 ## Local iPhone VM on Apple silicon
+
+`surface` starts and stops an iPhone that is already installed. It names the folder and the machine from `SURFACE_IOS_HOME` and `SURFACE_IOS_MACHINE`:
+
+```bash
+surface ios status
+surface ios start
+surface ios check    # a true picture and the layers, without touching anything
+surface ios stop
+```
+
+`surface serve --ios-on-demand` also lists it under **+ Phone**, where **Start** turns it on. It keeps running when Surface closes, and only `surface ios stop` turns it off. Surface starts it once, however often it is asked, and refuses while another program has its disk open. If its installation was interrupted after a completed restore, run `scripts/ios-vm.sh resume`. Installing one is the launcher's work:
 
 [Surface's launcher](scripts/ios-vm.sh) uses an iPhone 16 guest from an Apple iOS 26.6.2 IPSW with guest modifications. It connects directly to the local VM socket. The dashboard and controls run in Surface. They require no vphone account, Launchpad subscription, Xcode Simulator, ADB or separate automation HTTP server.
 
@@ -73,15 +94,16 @@ The source fork lives in `source/` under the VM home. A dedicated iOS volume can
 
 By default the launcher uses the pinned release bundle after SHA-256 and code signature checks during setup. To compile the local fork, use `scripts/ios-vm.sh build-host` with Xcode installed, then `export SURFACE_IOS_HOST=source` before creating or starting a VM. A missing source build fails explicitly. You can run the prebuilt host without compiling it. The standard creation path checks first boot and then stops the VM. A failed create leaves its files intact for diagnosis. Check [the pinned VM guide](https://github.com/Lakr233/vphone-cli/blob/3.1.1/Documents/en/machines/create-and-run.md) before retrying a stage.
 
-With a running VM, run `scripts/ios-vm.sh check` for a read-only check of discovery, pixels and accessibility through the standalone device routes. The optional Rust check uses Node 22.15+. It prints the version, dimensions and layer count.
+With a running VM, run `scripts/ios-vm.sh check` for a read-only check of discovery, pixels and accessibility through the standalone device routes. It prints the version, dimensions and layer count.
 
 Run the isolated protocol test with Node 22.15+ using `node scripts/test-ios-vm.cjs /path/to/surface`. Add `--browser` with Playwright installed to test the canvas and PNG download. This test uses a socket fixture and requires no firmware.
 
 ## Saved Samsung on Apple silicon
 
-For a configured SM-S916B, run `/usr/bin/python3 scripts/samsung-phone.py --install` once
-before starting Surface. This registers the local `com.surface.samsung` launch agent.
-Keep this checkout in place. The Mac login service installed by
+For a configured SM-S916B, run `surface samsung --install` once with the `surface` you
+keep, and log in again. This registers the local `com.surface.samsung` launch agent, in
+place of an older one that needs `scripts/samsung-phone.py`. `surface samsung` turns the
+phone on without one, and stays until it is off. The Mac login service installed by
 `bash scripts/install-macos.sh` and ordinary `surface serve` launches request the same
 phone. Servers started with `--adb off` skip it.
 
@@ -151,7 +173,7 @@ curl -fsS -H "$auth" "$base/devices"
 curl -fsS -H "$auth" -H 'Content-Type: application/json' -d '{"agent":"reply-check","type":"tap","query":{"contains":"Start Messaging"}}' "$base/devices/emulator-5554/actions"
 ```
 
-Actions are `tap`, `long_press`, `type`, `swipe`, `scroll`, `back`, `home`, `key`, `open`, `wait` and `assert`. A `query` takes `testID`, `role`, `label` or `contains`, and reads the screen first. `x` and `y` in the phone's pixels act at once. The answer comes when the screen has come to rest, or after a few seconds if it keeps moving. A slow phone can still show the old screen then, so the next `look` waits up to 2 seconds after the action for another one.
+Actions are `tap`, `long_press`, `type`, `swipe`, `scroll`, `back`, `home`, `key`, `open`, `wait` and `assert`. A `query` takes `testID`, `role`, `label` or `contains`, and reads the screen first. A `swipe` goes from `from` to `to`, and with `"hold": true` it picks up what is there first, as to move an item of a list (Android only). `x` and `y` in the phone's pixels act at once. The answer comes when the screen has come to rest, or after a few seconds if it keeps moving. A slow phone can still show the old screen then, so the next `look` waits up to 2 seconds after the action for another one.
 
 While an agent has claimed an Android phone, Android's animations are off, so the next screen is there at once. They come back as they were when the claim is released or runs out. What the phone had is kept on the phone itself, in the setting `surface_still`, so if Surface is stopped in between, it puts them back the next time it starts.
 
@@ -221,12 +243,11 @@ bash scripts/check.sh
 
 The checks use Rust with rustfmt and Clippy, Python 3 and Node.js. Set `SURFACE_BROWSER_TEST=1` to include a Chromium smoke test with Playwright available to Node and its Chromium installed. Both server tests start separate ephemeral loopback instances. The Rust suite includes a 10,000-message view budget check.
 
-The three Node.js programs have their own tests:
+The two Node.js programs have their own tests:
 
 ```bash
 (cd rn-host && npm ci && npm test)
 (cd social-vision && node --test tests/*.test.mjs)
-(cd phone-agent && npm test)
 ```
 
 Each pull request runs the Rust tests and the program itself on Linux, macOS and Windows. Formatting, Clippy, the WASM comparison, the browser test and the Node.js tests run on Linux only.

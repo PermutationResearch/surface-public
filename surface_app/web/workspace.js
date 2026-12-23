@@ -305,6 +305,16 @@ function drawWorkspace() {
 function guarded(fn) {
   return async (...args)=>{try {await fn(...args);} catch(error) {alertUser(error);}};
 }
+// What is being typed for a device. The panel is drawn again whenever anything
+// in the list changes, and must not take the text or the cursor away.
+let typing={path:'',input:null};
+function typingFor(path) {
+  if (typing.path!==path||!typing.input) {
+    typing={path,input:document.createElement('textarea')};
+    typing.input.placeholder='Type on the device';
+  }
+  return typing.input;
+}
 async function renderPanel() {
   const serial=++panelRequest, row=activeRow(), tile=highlight;
   for (const b of document.querySelectorAll('[data-tab]')) pressed(b,b.dataset.tab===tab);
@@ -348,9 +358,10 @@ async function renderPanel() {
         await request(row.path,null,'DELETE');await refresh();
       });
       else {
-        const input=document.createElement('textarea');
-        input.placeholder='Type on the device';
-        body.append(input);
+        // Put in once all is ready, as moving it takes the focus away.
+        const input=typingFor(row.path), place=node('span','');
+        place.id='typing';
+        body.append(place);
         add('Send text',()=>action({type:'type',text:input.value}));
       }
     }
@@ -413,7 +424,11 @@ async function renderPanel() {
       body.append(b);
     }
   }
-  if (serial===panelRequest) detail.replaceChildren(body);
+  if (serial!==panelRequest) return;
+  const {input}=typing, had=input&&document.activeElement===input;
+  body.querySelector('#typing')?.replaceWith(input);
+  detail.replaceChildren(body);
+  if (had&&input.isConnected) input.focus({preventScroll:true});
 }
 for (const b of document.querySelectorAll('[data-tab]')) b.onclick=guarded(()=>{
   tab=b.dataset.tab;return renderPanel();

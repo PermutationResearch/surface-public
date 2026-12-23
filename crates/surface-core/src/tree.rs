@@ -22,7 +22,7 @@ use taffy::style::{
 use taffy::style_helpers::{auto, length, percent};
 use taffy::{AvailableSpace, NodeId, Style as TStyle, TaffyTree};
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Widget {
     View,
     Text(String),
@@ -43,7 +43,7 @@ pub enum Widget {
     },
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Node {
     pub widget: Widget,
     pub style: Style,

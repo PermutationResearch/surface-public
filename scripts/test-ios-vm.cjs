@@ -92,6 +92,13 @@ async function checkBrowser(url) {
     assert.ok(readFileSync(await (await save).path()).equals(png));
     await page.click("#mode-control");
     assert.equal(await page.getByRole("button",{name:"Recent apps"}).count(),0);
+    const typing = page.getByPlaceholder("Type on the device");
+    await typing.pressSequentially("half a sent");
+    // The list changes under it, as when another app comes to the front.
+    await page.evaluate(() => { previousList = null; return refresh().then(renderPanel); });
+    assert.equal(await typing.inputValue(),"half a sent","the draft is gone");
+    await page.keyboard.type("ence");
+    assert.equal(await typing.inputValue(),"half a sentence","the cursor left the field");
     await page.click("#fit");
     await page.waitForFunction(() => document.querySelector(".phone.on canvas").getBoundingClientRect().height < 1200);
     assert.deepEqual(errors,[]);
@@ -124,9 +131,6 @@ async function checkProgress(url, input) {
 }
 
 async function run() {
-  const live = process.argv.includes("--live");
-  const socket = process.env.SURFACE_IOS_VM_SOCKET;
-  if (live) assert.ok(socket, "Set SURFACE_IOS_VM_SOCKET to the running VM's socket");
   const dir = mkdtempSync("/tmp/surface-vm-");
   const folder = join(dir,"Fixture"), path = join(folder,"vphone.sock");
   mkdirSync(folder);
@@ -134,12 +138,10 @@ async function run() {
     const lines = createInterface({input:socket});
     lines.once("line", line => socket.end(JSON.stringify(answer(JSON.parse(line),dir)) + "\n"));
   });
-  if (!live) {
-    host.listen(path);
-    await once(host,"listening");
-  }
+  host.listen(path);
+  await once(host,"listening");
   const server = spawn(process.argv[2] || "./target/release/surface",["serve","--bind","127.0.0.1:0","--adb","off","--local-dashboard"],{
-    env:{...process.env, SURFACE_IOS_PROGRESS_STDIN:"1", SURFACE_IOS_VM_SOCKET:live ? socket : path, SURFACE_IOS_SIMULATORS:"", SURFACE_TOKEN:token,
+    env:{...process.env, SURFACE_IOS_PROGRESS_STDIN:"1", SURFACE_IOS_VM_SOCKET:path, SURFACE_IOS_SIMULATORS:"", SURFACE_TOKEN:token,
       SURFACE_OPTCHAT_URL:"", SURFACE_OPTCHAT_DIR:dir, TMPDIR:dir}
   });
   try {
@@ -154,7 +156,7 @@ async function run() {
     });
     async function waitForCount(n) {
       let state;
-      for(let i=0;i<(live ? 300 : 60);i++) {
+      for(let i=0;i<60;i++) {
         state = await (await request("")).json();
         if(state.devices.length === n) return state.devices[0];
         await delay(100);
@@ -162,24 +164,6 @@ async function run() {
       throw Error("Expected "+n+" VM devices. "+state.problem);
     }
     const phone = await waitForCount(1);
-    if (live) {
-      // Leave the real guest untouched. Keep its screen and UI text out of logs.
-      assert.equal(phone.platform,"ios");
-      assert.ok(phone.id.startsWith("ios-vm-") && phone.answering, "VM did not answer");
-      const base = "/" + phone.id;
-      const shot = await request(base+"/screenshot.png");
-      assert.ok(shot.ok, "Could not get a lossless frame. Check portrait orientation.");
-      const bytes = Buffer.from(await shot.arrayBuffer());
-      assert.equal(bytes.subarray(0,8).toString("hex"),"89504e470d0a1a0a");
-      assert.equal(bytes.readUInt32BE(16),phone.width);
-      assert.equal(bytes.readUInt32BE(20),phone.height);
-      const tree = await request(base+"/tree");
-      assert.ok(tree.ok, "Guest accessibility request failed");
-      const {layers} = await tree.json();
-      assert.ok(Array.isArray(layers), "Missing accessibility layers");
-      console.log(phone.id, "iOS", phone.ios, phone.width+"×"+phone.height, "lossless PNG,", layers.length, "layers");
-      return;
-    }
     assert.deepEqual([phone.platform, phone.ios, phone.width,phone.height,phone.density],["ios","26.6.2",width,height,3]);
     const shot = () => request(device+"/screenshot.png");
     assert.ok(Buffer.from(await (await shot()).arrayBuffer()).equals(png));

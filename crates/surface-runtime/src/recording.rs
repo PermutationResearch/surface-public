@@ -94,6 +94,7 @@ impl Session {
         if !session.focused.is_empty() && !session.surface.nodes.iter().any(|n| n.focused()) {
             return Err("recorded field is not on the active screen".into());
         }
+        session.begin_history();
         Ok(session)
     }
 }
