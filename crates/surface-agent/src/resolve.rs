@@ -1,7 +1,9 @@
 //! Turns what a model wants into an action for the phone, or into the reason why
 //! not. The reason is a plain sentence, which the model reads as the outcome.
 use crate::{
-    screen::{self, is_search, is_weighty, names_along, pattern, quoted, Layer, Line, Target},
+    screen::{
+        self, is_search, is_weighty, names_along, pattern, quoted, weighty_at, Layer, Line, Target,
+    },
     surface::Look,
 };
 use regex::Regex;
@@ -145,9 +147,10 @@ pub fn resolve(plan: &Plan, on: &On) -> Result<Move, String> {
             if nowhere {
                 return Err("a tap needs a line, or x and y".into());
             }
-            let (act, name, target) = if let Some(line) = line {
+            let (act, mut name, mut target, (x, y)) = if let Some(line) = line {
                 let act = json!({"type": plan.action, "n": line.n, "look": on.look.look});
-                (act, format!("{verb} {}", quoted(&line.name)), target(line))
+                let name = format!("{verb} {}", quoted(&line.name));
+                (act, name, target(line), (line.x, line.y))
             } else {
                 let (x, y) = (on.place)(plan.x, plan.y)?;
                 let under = (on.at)(x, y);
@@ -160,9 +163,19 @@ pub fn resolve(plan: &Plan, on: &On) -> Result<Move, String> {
                     json!({"type": plan.action, "x": x, "y": y}),
                     format!("{verb} {what} at {x},{y}"),
                     under,
+                    (x, y),
                 )
             };
-            let weighty = target.role != "textbox" && is_weighty(&target.name);
+            let field = target.role == "textbox";
+            let mut weighty = !field && is_weighty(&target.name);
+            if !field && !weighty {
+                let size = (on.look.width, on.look.height);
+                if let Some(presses) = weighty_at(on.layers, x, y, size) {
+                    name = format!("{name}, which presses {}", quoted(&presses));
+                    target.name = presses;
+                    weighty = true;
+                }
+            }
             Ok(Move {
                 act,
                 name,

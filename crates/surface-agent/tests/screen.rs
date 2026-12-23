@@ -62,6 +62,7 @@ fn buttons_that_cannot_be_taken_back_are_weighty_rows_that_mention_them_are_not(
         "Annuler l'abonnement",
         "Transférer",
         "Refuser",
+        "Yes, I want to delete my account",
     ] {
         assert!(is_weighty(name), "{name}");
     }

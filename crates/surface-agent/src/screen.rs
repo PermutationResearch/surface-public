@@ -169,25 +169,31 @@ const PHRASES: &[(&str, &[&str])] = &[
     ),
     ("annuler", &["l", "la", "mon"]),
 ];
-const LEAD: &str = " yes ok okay oui please tap double click press to and continue ";
+const LEAD: &str = " yes ok okay oui please tap double click press to and continue i want ";
 
 fn lists(list: &str, word: &str) -> bool {
     list.contains(&format!(" {word} "))
+}
+
+fn words(name: &str) -> Vec<String> {
+    static WORD: LazyLock<Regex> = LazyLock::new(|| pattern(r"\p{L}+"));
+    let name = name.nfc().collect::<String>().to_lowercase();
+    WORD.find_iter(&name)
+        .map(|word| word.as_str().to_owned())
+        .collect()
 }
 
 /// A button whose name says it does something that cannot be taken back, or that
 /// others will see. A long name is mostly a row of a list, which can mention
 /// anything, so it counts only when it starts with such a word.
 pub fn is_weighty(name: &str) -> bool {
-    static WORD: LazyLock<Regex> = LazyLock::new(|| pattern(r"\p{L}+"));
-    let name = name.nfc().collect::<String>().to_lowercase();
-    let words: Vec<&str> = WORD.find_iter(&name).map(|word| word.as_str()).collect();
+    let words = words(name);
     let says = |i: usize| {
         let next = words.get(i + 1);
         let phrase = |(first, then): &(&str, &[&str])| {
-            *first == words[i] && next.is_some_and(|next| then.contains(next))
+            *first == words[i] && next.is_some_and(|next| then.contains(&next.as_str()))
         };
-        lists(WEIGHTY, words[i]) || PHRASES.iter().any(phrase)
+        lists(WEIGHTY, &words[i]) || PHRASES.iter().any(phrase)
     };
     if words.len() <= 5 {
         return (0..words.len()).any(says);
@@ -207,19 +213,22 @@ pub fn is_vague(role: &str, name: &str) -> bool {
     name == role || plain.is_empty() || lists(VAGUE, &plain.to_lowercase())
 }
 
+/// A field where Enter only looks something up. A field to write in can have such
+/// a word in it too, from the name of a person or a group: "Message Findlay".
 pub fn is_search(name: &str) -> bool {
-    let name = name.to_lowercase();
-    [
-        "search",
-        "find",
-        "url",
-        "address bar",
-        "web address",
-        "recherche",
-        "chercher",
-    ]
-    .iter()
-    .any(|word| name.contains(word))
+    const WRITES: &str = " message messages msg comment reply write say tell post caption tweet chat note \
+        send email mail text review feedback répondre réponse écrire écrivez commentaire commenter envoyer ";
+    let words = words(name);
+    let searches = |word: &String| {
+        word.starts_with("search")
+            || word.starts_with("url")
+            || lists(" find recherche rechercher chercher ", word)
+    };
+    let address = words
+        .windows(2)
+        .any(|two| two == ["address", "bar"] || two == ["web", "address"]);
+    words.first().is_some_and(searches)
+        || (address || words.iter().any(searches)) && !words.iter().any(|word| lists(WRITES, word))
 }
 
 /// Text read off a picture without the phone's own clock, which changes by itself.
@@ -250,6 +259,46 @@ pub fn hit_at(layers: &[Layer], x: i64, y: i64) -> Target {
         name: layer.name.clone(),
         role: layer.role.clone(),
     })
+}
+
+/// The name that makes a touch at a point count, when it is not the name of what
+/// was chosen: a price in a "Pay" button presses the button, and a button can be
+/// named by its price while the "Pay" is a second text in it.
+pub fn weighty_at(layers: &[Layer], x: i64, y: i64, look: (f64, f64)) -> Option<String> {
+    let size = |layer: &Layer| layer.frame.w * layer.frame.h;
+    let takes = |x: f64, y: f64| {
+        layers
+            .iter()
+            .filter(|layer| layer.clickable && layer.frame.holds(x, y))
+            .min_by(|a, b| size(a).total_cmp(&size(b)))
+    };
+    let (x, y) = (x as f64, y as f64);
+    let button = takes(x, y).filter(|button| button.role != "textbox")?;
+    if is_weighty(&button.name) {
+        return Some(button.name.clone());
+    }
+    // A box this large holds a page and not one button, so only the text under
+    // the finger says what it does.
+    let page = size(button) * 4.0 > look.0 * look.1;
+    // The row of a message or an order has texts that mention anything, so in a
+    // box with a name of its own only a few words count.
+    let most = if words(&button.name).is_empty() {
+        usize::MAX
+    } else {
+        3
+    };
+    layers
+        .iter()
+        .filter(|text| !text.clickable && text.role != "textbox")
+        .filter(|text| !page || text.frame.holds(x, y))
+        .filter(|text| {
+            let frame = &text.frame;
+            takes(frame.x + frame.w / 2.0, frame.y + frame.h / 2.0)
+                .is_some_and(|taker| std::ptr::eq(taker, button))
+        })
+        .filter_map(|text| text.label.as_str())
+        .find(|label| words(label).len() <= most && is_weighty(label))
+        .map(str::to_owned)
 }
 
 /// The names of all that a finger passes over on its way.
