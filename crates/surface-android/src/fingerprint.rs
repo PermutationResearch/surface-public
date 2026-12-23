@@ -3,8 +3,6 @@
 //! String and input-device leaks are fixed with adb. MIDR_EL1 and CNTFRQ_EL0
 //! only move if the emulator binary or an HVF trap is changed; this records
 //! the values that trap should return.
-//!
-//! Identity properties can be overridden per call.
 
 use std::time::Duration;
 
@@ -15,7 +13,6 @@ pub struct Fingerprint {
     /// true = pretend to be a Qualcomm device.
     /// false = leave Apple values alone.
     pub target_qualcomm: bool,
-    /// Optional overrides for product / device identity.
     pub model: Option<String>,
     pub brand: Option<String>,
     pub device: Option<String>,
@@ -54,44 +51,37 @@ impl Fingerprint {
     /// Run after `sys.boot_completed` is 1.
     /// Applies the Qualcomm defaults or any overrides supplied on this instance.
     pub fn apply(&self, adb: &Adb, serial: &str) -> Result<(), String> {
-        let model = self.model.as_deref().unwrap_or(if self.target_qualcomm {
-            "SM-S916B"
-        } else {
-            ""
-        });
-        let brand = self.brand.as_deref().unwrap_or(if self.target_qualcomm {
-            "samsung"
-        } else {
-            ""
-        });
-        let device = self.device.as_deref().unwrap_or(if self.target_qualcomm {
-            "dm2q"
-        } else {
-            ""
-        });
+        let model =
+            self.model
+                .as_deref()
+                .unwrap_or(if self.target_qualcomm { "SM-S916B" } else { "" });
+        let brand =
+            self.brand
+                .as_deref()
+                .unwrap_or(if self.target_qualcomm { "samsung" } else { "" });
+        let device =
+            self.device
+                .as_deref()
+                .unwrap_or(if self.target_qualcomm { "dm2q" } else { "" });
         let name = self.name.as_deref().unwrap_or(if self.target_qualcomm {
             "Galaxy-S23"
         } else {
             ""
         });
-        let manufacturer = self.manufacturer.as_deref().unwrap_or(if self.target_qualcomm {
-            "samsung"
-        } else {
-            ""
-        });
-        let hardware = self.hardware.as_deref().unwrap_or(if self.target_qualcomm {
-            "qcom"
-        } else {
-            ""
-        });
-        let platform = self.platform.as_deref().unwrap_or(if self.target_qualcomm {
-            "kalama"
-        } else {
-            ""
-        });
+        let manufacturer = self
+            .manufacturer
+            .as_deref()
+            .unwrap_or(if self.target_qualcomm { "samsung" } else { "" });
+        let hardware =
+            self.hardware
+                .as_deref()
+                .unwrap_or(if self.target_qualcomm { "qcom" } else { "" });
+        let platform =
+            self.platform
+                .as_deref()
+                .unwrap_or(if self.target_qualcomm { "kalama" } else { "" });
 
         let mut props: Vec<(&str, &str)> = Vec::new();
-
         if !model.is_empty() {
             props.push(("ro.product.model", model));
         }
@@ -104,17 +94,14 @@ impl Fingerprint {
         if !manufacturer.is_empty() {
             props.push(("ro.product.manufacturer", manufacturer));
         }
-        if self.target_qualcomm {
-            props.push(("ro.product.name", "dm2qxxx"));
-            props.push(("ro.boot.qemu.avd_name", ""));
-            props.push(("ro.kernel.qemu", "0"));
-        }
         if !hardware.is_empty() {
             props.push(("ro.hardware", hardware));
         }
         if !platform.is_empty() {
             props.push(("ro.board.platform", platform));
         }
+        props.push(("ro.boot.qemu.avd_name", ""));
+        props.push(("ro.kernel.qemu", "0"));
 
         for (key, value) in props {
             let _ = adb.shell(
