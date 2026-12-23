@@ -110,6 +110,8 @@ class IPhone:
             extra = {'seconds': action.get('ms', 700) / 1000} if kind == 'long_press' else {}
             self.call('input.' + kind, x=x, y=y, **extra)
         elif kind == 'swipe':
+            if action.get('hold') is True:
+                raise Failure(400, 'Only an Android phone can hold before it swipes')
             self.call('input.swipe', **{'from': point(action['from']), 'to': point(action['to']),
                                         'seconds': action.get('ms', 350) / 1000})
         elif kind == 'type':
@@ -259,7 +261,9 @@ class Android:
                 coords = [a['x'], a['y']] * 2
             else:
                 coords = a['from'] + a['to']
-            self.shell('input', 'swipe', *map(round, coords), int(a.get('ms', 700 if kind == 'long_press' else 350)))
+            # Android's own drag holds first, as an item of a list needs.
+            how = 'draganddrop' if kind == 'swipe' and a.get('hold') is True else 'swipe'
+            self.shell('input', how, *map(round, coords), int(a.get('ms', 700 if kind == 'long_press' else 350)))
         elif kind == 'type':
             text = a['text']
             if a.get('replace') is True:

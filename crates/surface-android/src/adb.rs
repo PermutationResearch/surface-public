@@ -1,6 +1,7 @@
 //! Running `adb`, the Android Debug Bridge.
 
 use std::io::Read;
+use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc;
 use std::thread;
@@ -92,6 +93,14 @@ impl Adb {
         command.args(["shell", line]);
         self.finish(command, limit)
             .map(|out| String::from_utf8_lossy(&out).into_owned())
+    }
+
+    /// Put an app on the phone, or a new version over the one it has.
+    pub fn install(&self, serial: &str, file: &Path, limit: Duration) -> Result<(), String> {
+        let mut command = self.command(serial);
+        // A build straight from Android Studio is marked as a test, which needs -t.
+        command.args(["install", "-r", "-t"]).arg(file);
+        self.finish(command, limit).map(|_| ())
     }
 
     /// Ask the emulator itself, rather than the phone in it.

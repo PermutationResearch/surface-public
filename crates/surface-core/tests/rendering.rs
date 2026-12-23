@@ -85,3 +85,20 @@ fn a_tall_button_has_its_caption_in_the_middle() {
         79 - bottom
     );
 }
+
+#[test]
+fn a_png_is_made_smaller_as_it_is_read() {
+    let mut frame = Frame::new(1000, 1204, PAPER);
+    for (at, value) in frame.pixels.iter_mut().enumerate() {
+        *value = (at / 4 % 1000 / 2 * 7 + at / 4000 / 2 * 3 + at % 4) as u8;
+    }
+    let small = surface_core::shrink_png(&encode_png(&frame), 400).unwrap();
+    assert_eq!((small.width, small.height), (500, 602));
+    // Each square of four has one colour here, so its average is that colour.
+    let first = |x: i32, y: i32| frame.pixel(x * 2, y * 2);
+    for (x, y) in [(0, 0), (499, 0), (123, 456), (499, 601)] {
+        assert_eq!(small.pixel(x, y), first(x, y), "{x} {y}");
+    }
+    let same = surface_core::shrink_png(&encode_png(&frame), 1000).unwrap();
+    assert_eq!(same.pixels, frame.pixels, "never made larger");
+}

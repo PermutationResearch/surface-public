@@ -6,6 +6,7 @@
 //! as a tool.
 
 pub mod build;
+mod history;
 mod images;
 pub mod keyboard;
 mod observation;

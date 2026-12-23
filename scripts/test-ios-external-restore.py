@@ -156,6 +156,36 @@ class ExternalRestore(unittest.TestCase):
         self.assertTrue((self.vm / "installed").exists())
         self.assertFalse((self.vm / "vphone.sock").exists())
 
+    def resume(self, log):
+        """Its program answers nothing here, so the last step fails at once."""
+        words = self.prepare_install("DONE\n")
+        words["args"] = ["scripts/ios-vm.sh", "resume"]
+        words["env"]["PYTHONDONTWRITEBYTECODE"] = "1"
+        home = self.root / "home"
+        (home / "TestPhone.log").write_text(log)
+        host = home / "runtime/VPhone.bundle/Contents/MacOS/vphone-cli"
+        script = host.read_text()
+        host.unlink()
+        # Stays on for a while, as an iPhone does.
+        host.write_text(script.replace("import os, signal", "import os, subprocess, signal", 1).replace(
+            'if args[:2] == ["vm", "launch"]:', 'if args[:2] == ["vm", "launch"]:\n    (vm / "started").touch()\n'
+            '    subprocess.Popen(["sleep", "3"], stdin=-3, stdout=-3, stderr=-3, close_fds=False)\n    sys.exit(0)', 1))
+        host.chmod(0o700)
+        result = subprocess.run(**words, timeout=20, capture_output=True, text=True)
+        return result, (home / "TestPhone.log").read_text()
+
+    def test_resume_installs_starts_and_tells_a_failed_check(self):
+        result, log = self.resume("=== CFW install (host-mount) ===\n")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertTrue((self.vm / "installed").exists() and (self.vm / "started").exists(), result.stderr)
+        self.assertTrue(log.endswith("=== First boot check ===\nError: first boot was not verified. Check VM status.\n"), log)
+        self.assertFalse(setting_up(self.root / "home/library/TestPhone"), "the iPhone keeps the lock")
+
+    def test_resume_does_not_install_twice(self):
+        self.resume("CFW VM created.\n=== First boot check ===\n")
+        self.assertTrue((self.vm / "started").exists())
+        self.assertFalse((self.vm / "installed").exists())
+
     def test_refuses_incomplete_restore(self):
         result = self.retry_install("Status: Restore Failed\n")
         self.assertNotEqual(result.returncode, 0)

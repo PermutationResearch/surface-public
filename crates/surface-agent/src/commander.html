@@ -1,0 +1,300 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Phone commander</title>
+<style>
+  :root { color-scheme: light dark; font: 15px/1.45 system-ui, sans-serif; --line: color-mix(in srgb, currentColor 18%, transparent); --soft: color-mix(in srgb, currentColor 65%, transparent); }
+  body { max-width: 1100px; margin: 0 auto; padding: 24px; }
+  h1 { font-size: 20px; margin: 0 0 16px; }
+  h2 { font-size: 15px; margin: 24px 0 8px; }
+  button, input, textarea { font: inherit; color: inherit; background: transparent; border: 1px solid var(--line); border-radius: 8px; padding: 8px 14px; }
+  button { cursor: pointer; } button:disabled { opacity: .45; cursor: default; }
+  button.main { background: #1f5fd0; border-color: #1f5fd0; color: #fff; }
+  button.stop, #talk.on { background: #b3261e; border-color: #b3261e; color: #fff; }
+  textarea { width: 100%; box-sizing: border-box; min-height: 76px; resize: vertical; }
+  .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 8px 0; }
+  .soft { color: var(--soft); } .problem { color: #c4372e; }
+  .phones { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 8px; }
+  .phone { border: 1px solid var(--line); border-left: 4px solid #888; border-radius: 8px; padding: 8px 10px; min-width: 0; overflow-wrap: anywhere; }
+  .phone b { display: block; } .phone small { display: block; }
+  .running { border-left-color: #1f5fd0; } .done { border-left-color: #21883c; } .failed { border-left-color: #b3261e; } .waiting, .needs_person { border-left-color: #c27a00; }
+  .question { border: 1px solid #c27a00; border-radius: 8px; padding: 12px; margin: 8px 0; }
+  .pictures { display: flex; gap: 8px; overflow-x: auto; } .pictures img { height: 200px; border: 1px solid var(--line); display: block; }
+  [hidden] { display: none !important; }
+</style>
+<h1>Phone commander</h1>
+
+<form id="enter">
+  <p>Paste your keys. This tab forgets them when it is closed.</p>
+  <div class="row">
+    <input id="tasks" type="password" autocomplete="off" placeholder="Tasks key" aria-label="Tasks key" required>
+    <input id="approve" type="password" autocomplete="off" placeholder="Approve key, to answer questions" aria-label="Approve key" size="32">
+    <button class="main">Continue</button>
+  </div>
+</form>
+
+<main hidden>
+  <div class="row">
+    <button id="talk" type="button">Speak</button>
+    <span id="heard" class="soft" role="status">Press Speak, say the order and stop talking. You can also type it.</span>
+  </div>
+  <textarea id="goal" maxlength="4000" aria-label="Order" placeholder="What should every phone do?"></textarea>
+  <div class="row">
+    <button id="send" class="main" type="button" disabled>Send</button>
+    <label><input id="few" type="checkbox"> Try it on one phone first</label>
+    <span id="on" class="soft"></span>
+  </div>
+  <p id="problem" class="problem" role="alert"></p>
+  <section id="order" hidden>
+    <h2 id="title"></h2>
+    <div class="row"><span id="counts" role="status"></span><span id="used" class="soft"></span><button id="stop" class="stop" type="button">Stop all phones</button></div>
+    <div id="questions"></div>
+    <div id="failures"></div>
+    <div id="phones" class="phones"></div>
+  </section>
+</main>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const keys = JSON.parse(sessionStorage.getItem("keys") ?? "null") ?? {};
+// The orders on the page, newest first: a new one does not hide phones that are
+// still at work on another. `resent` are the tasks that were sent again as new ones.
+const orders = new Map(), resent = new Set();
+let phones = [], atOnce = 0, busy = false, asked = "", failed = "";
+const pictures = new Map();
+
+function make(tag, props = {}, ...inside) {
+  const made = Object.assign(document.createElement(tag), props);
+  made.append(...inside);
+  return made;
+}
+async function call(method, path, body, key = keys.tasks) {
+  const reply = await fetch(path, { method, headers: { Authorization: "Bearer " + key }, body });
+  if (reply.headers.get("content-type") === "image/png") return reply.blob();
+  const out = await reply.json();
+  if (!reply.ok) throw Error(out.error);
+  return out;
+}
+const said = (error) => { $("problem").textContent = error?.message ?? ""; };
+const attempt = (work) => async (event) => {
+  event?.preventDefault?.();
+  said();
+  try { await work(event); } catch (error) { said(error); }
+};
+
+// ---- the order ----
+const targets = () => phones.filter((phone) => phone.on).map((phone) => phone.id);
+function ready() {
+  const count = $("few").checked ? Math.min(1, targets().length) : targets().length;
+  $("send").textContent = `Send to ${count} ${count === 1 ? "phone" : "phones"}`;
+  $("send").disabled = busy || !count || !$("goal").value.trim();
+  $("on").textContent = `${targets().length} of ${phones.length} phones are on.` + (targets().length > atOnce ? ` ${atOnce} work at the same time, set by PHONE_AGENT_PARALLEL.` : "");
+}
+$("goal").oninput = $("few").onchange = ready;
+$("send").onclick = attempt(async () => {
+  busy = true; ready();
+  try {
+    const to = $("few").checked ? targets().slice(0, 1) : targets();
+    const made = await call("POST", "/v1/orders", JSON.stringify({ goal: $("goal").value, phones: to }));
+    for (const [id, { tasks }] of orders) if (!tasks.some(isOpen)) orders.delete(id);
+    show(made);
+  } finally { busy = false; ready(); }
+});
+$("stop").onclick = attempt(async () => {
+  const at = [...orders.values()].filter(({ tasks }) => tasks.some(isOpen)).map(({ order }) => order);
+  await each(at, async (id) => show(await call("POST", `/v1/orders/${id}/cancel`, "{}")));
+});
+
+const NAMES = { queued: "waiting for its turn", running: "working", waiting: "asks you", needs_person: "needs a person", paused: "paused", done: "done", failed: "failed", cancelled: "stopped" };
+const isOpen = ({ status }) => !["done", "failed", "cancelled"].includes(status);
+// All of them are tried, whatever happens to one.
+async function each(all, work) {
+  const lost = (await Promise.allSettled(all.map(work))).find(({ status }) => status === "rejected");
+  if (lost) throw lost.reason;
+}
+const refresh = () => each([...orders.keys()], async (id) => show(await call("GET", "/v1/orders/" + id)));
+function show(order) {
+  // A new one comes first, one that is known keeps its place.
+  const known = [...orders].filter(([id]) => id !== order.order);
+  if (orders.has(order.order)) orders.set(order.order, order);
+  else { orders.clear(); [[order.order, order], ...known].forEach(([id, it]) => orders.set(id, it)); }
+  const all = [...orders.values()];
+  const now = { tasks: all.flatMap(({ goal, tasks }) => tasks.map((task) => ({ ...task, goal }))).filter(({ task }) => !resent.has(task)), counts: {} };
+  for (const { status } of now.tasks) now.counts[status] = (now.counts[status] ?? 0) + 1;
+  $("order").hidden = false;
+  $("title").textContent = [...new Set(all.map(({ goal }) => goal))].join(" · ");
+  $("counts").textContent = Object.entries(now.counts).map(([status, count]) => `${count} ${NAMES[status]}`).join(", ");
+  $("stop").disabled = !now.tasks.some(isOpen);
+  $("phones").replaceChildren(...now.tasks.map((task) =>
+    make("div", { className: "phone " + task.status }, make("b", {}, task.phone), NAMES[task.status],
+      make("small", { className: "soft" }, task.result ?? task.reason ?? task.doing ?? ""))));
+  const used = now.tasks.reduce((sum, { tokens }) => sum + tokens.input + tokens.output, 0);
+  $("used").textContent = used ? `${used.toLocaleString("en")} tokens used` : "";
+  questions(now.tasks.filter((task) => task.approval));
+  failures(now);
+}
+
+// Phones that ask the very same thing are answered together.
+function questions(tasks) {
+  const ids = tasks.map((task) => task.approval.id).join();
+  if (ids === asked) return;
+  asked = ids;
+  const same = Map.groupBy(tasks, ({ approval: { step, app, typed } }) => JSON.stringify([step, app, typed]));
+  $("questions").replaceChildren(...[...same.values()].map((group) => {
+    const { step, app, typed } = group[0].approval;
+    const answer = (approve) => attempt(async () => {
+      if (!keys.approve) throw Error("Reload the page and give your approve key to answer.");
+      try {
+        await each(group, (task) => call("POST", `/v1/tasks/${task.task}/approvals/${task.approval.id}`, JSON.stringify({ approve }), keys.approve));
+      } finally { await refresh(); }
+    });
+    return make("div", { className: "question" },
+      make("b", {}, `${group.length === 1 ? group[0].phone + " wants" : group.length + " phones want"} to: ${step}`),
+      make("div", { className: "soft" }, `In ${app}.` + (typed?.length ? ` Typed: ${[typed].flat().join(" / ")}` : "")),
+      make("div", { className: "pictures" }, ...group.filter((task) => task.approval.picture).map((task) => make("figure", { style: "margin:8px 0" }, picture(task.phone, task.approval.picture), make("figcaption", { className: "soft" }, task.phone)))),
+      make("div", { className: "row" },
+        make("button", { className: "main", onclick: answer(true) }, group.length === 1 ? "Agree" : `Agree for all ${group.length}`),
+        make("button", { onclick: answer(false) }, "Do not do it")));
+  }));
+}
+function picture(phone, path) {
+  const img = make("img", { alt: "The screen of " + phone });
+  if (pictures.has(path)) img.src = pictures.get(path);
+  else call("GET", path).then((blob) => { pictures.set(path, URL.createObjectURL(blob)); img.src = pictures.get(path); }, () => {});
+  return img;
+}
+
+// Of a hundred phones many stop for the same reason: each reason is shown once,
+// with a few of the screens, and its phones are sent on together.
+const SHOWN = 6;
+function failures(now) {
+  const tasks = now.tasks.filter(({ status, reason }) => status === "failed" || status === "needs_person" || (status === "paused" && reason));
+  const seen = tasks.map((task) => task.task + task.status + task.updated).join();
+  if (seen === failed) return;
+  failed = seen;
+  const wanted = new Set(now.tasks.flatMap((task) => [task.approval?.picture, task.ending]));
+  for (const [path, url] of pictures) if (!wanted.has(path)) { URL.revokeObjectURL(url); pictures.delete(path); }
+  const same = Map.groupBy(tasks, ({ goal, status, reason }) => JSON.stringify([goal, status, reason]));
+  const groups = [...same.values()].sort((a, b) => (a[0].status === "paused") - (b[0].status === "paused") || b.length - a.length);
+  $("failures").replaceChildren(...groups.map((group) => {
+    const { goal, status, reason } = group[0], count = group.length;
+    const some = group.filter((task) => task.ending).slice(0, SHOWN);
+    const again = attempt(async () => {
+      if (status !== "failed") {
+        try { await each(group, (task) => call("POST", `/v1/tasks/${task.task}/resume`, "{}")); } finally { await refresh(); }
+        return;
+      }
+      const on = new Set(targets()), to = group.map((task) => task.phone).filter((phone) => on.has(phone));
+      if (!to.length) throw Error("None of these phones is on.");
+      const made = await call("POST", "/v1/orders", JSON.stringify({ goal, phones: to }));
+      for (const task of group) if (on.has(task.phone)) resent.add(task.task);
+      show(made);
+    });
+    return make("div", { className: "question" },
+      make("b", {}, `${count === 1 ? group[0].phone : count + " phones"} ${status === "failed" ? "failed" : status === "paused" ? "stopped" : count === 1 ? "needs a person" : "need a person"}: ${reason ?? "no reason given"}`),
+      make("div", { className: "pictures" }, ...some.map((task) => make("figure", { style: "margin:8px 0" }, picture(task.phone, task.ending), make("figcaption", { className: "soft" }, task.phone)))),
+      make("div", { className: "row" }, make("button", { onclick: again }, `${status === "failed" ? "Try again" : "Continue"} on ${count === 1 ? "this phone" : `these ${count}`}`)));
+  }));
+}
+
+// ---- the voice ----
+// Records until it has been quiet for a while after speech, at most a minute.
+const QUIET = 1500, NOTHING = 6000, LONGEST = 60_000;
+let recording = null;
+async function record() {
+  const mic = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true } });
+  const audio = new AudioContext();
+  try {
+    const ear = audio.createAnalyser();
+    audio.createMediaStreamSource(mic).connect(ear);
+    const parts = [], level = new Float32Array(ear.fftSize);
+    const recorder = new MediaRecorder(mic);
+    recorder.ondataavailable = ({ data }) => parts.push(data);
+    const stopped = new Promise((done) => { recorder.onstop = done; });
+    recorder.start();
+    recording = () => recorder.state === "recording" && recorder.stop();
+    $("talk").disabled = false; $("talk").textContent = "Stop"; $("talk").classList.add("on");
+    $("heard").textContent = "Listening…";
+    const began = performance.now();
+    let floor = 0.01, loud = 0, spoke = false;
+    const watch = setInterval(() => {
+      ear.getFloatTimeDomainData(level);
+      const now = performance.now(), volume = Math.hypot(...level) / Math.sqrt(level.length);
+      // Speech is well above the room, whose own noise is learned as it goes.
+      if (volume > Math.max(0.012, floor * 3)) { loud = now; spoke = true; }
+      else floor = floor * 0.95 + volume * 0.05;
+      if ((spoke && now - loud > QUIET) || (!spoke && now - began > NOTHING) || now - began > LONGEST) recording?.();
+    }, 50);
+    await stopped;
+    clearInterval(watch);
+    return spoke ? wav(await audio.decodeAudioData(await new Blob(parts).arrayBuffer())) : null;
+  } finally {
+    recording = null;
+    mic.getTracks().forEach((track) => track.stop());
+    audio.close();
+  }
+}
+// 16 kHz, one channel, 16 bits: what speech models take.
+async function wav(sound) {
+  const rate = 16_000, down = new OfflineAudioContext(1, Math.ceil(sound.duration * rate), rate);
+  const from = down.createBufferSource();
+  from.buffer = sound; from.connect(down.destination); from.start();
+  const samples = (await down.startRendering()).getChannelData(0);
+  const out = new DataView(new ArrayBuffer(44 + samples.length * 2));
+  const text = (at, value) => [...value].forEach((letter, i) => out.setUint8(at + i, letter.charCodeAt(0)));
+  text(0, "RIFF"); out.setUint32(4, 36 + samples.length * 2, true); text(8, "WAVEfmt "); out.setUint32(16, 16, true);
+  out.setUint16(20, 1, true); out.setUint16(22, 1, true); out.setUint32(24, rate, true); out.setUint32(28, rate * 2, true);
+  out.setUint16(32, 2, true); out.setUint16(34, 16, true); text(36, "data"); out.setUint32(40, samples.length * 2, true);
+  samples.forEach((value, i) => out.setInt16(44 + i * 2, Math.max(-1, Math.min(1, value)) * 32767, true));
+  return out.buffer;
+}
+$("talk").onclick = attempt(async () => {
+  if (recording) return recording();
+  $("talk").disabled = true;
+  $("heard").textContent = "Waiting for the microphone. Allow it if the browser asks.";
+  try {
+    const sound = await record();
+    $("talk").disabled = true; $("talk").classList.remove("on"); $("talk").textContent = "Speak";
+    $("heard").textContent = "Writing it down…";
+    const text = sound && (await call("POST", "/v1/voice", sound)).text;
+    if (text) $("goal").value = text;
+    $("heard").textContent = text ? "Check the text, then send it." : "Nothing was heard. Try again.";
+  } catch (error) {
+    $("heard").textContent = "";
+    throw error;
+  } finally {
+    $("talk").disabled = false; $("talk").classList.remove("on"); $("talk").textContent = "Speak";
+    ready();
+  }
+});
+
+// ---- start ----
+async function follow() {
+  try {
+    ({ phones, at_once: atOnce } = await call("GET", "/v1/phones"));
+    ready();
+    await refresh();
+    $("on").classList.remove("problem");
+  } catch (error) {
+    $("on").textContent = error.message; $("on").classList.add("problem");
+  }
+  setTimeout(follow, 1500);
+}
+async function begin() {
+  await call("GET", "/v1/phones");
+  sessionStorage.setItem("keys", JSON.stringify(keys));
+  $("enter").hidden = true; document.querySelector("main").hidden = false;
+  // The last one, and any other that phones are still at work on.
+  const made = (await call("GET", "/v1/orders")).orders;
+  const read = await Promise.all(made.slice(0, 20).map(({ order }) => call("GET", "/v1/orders/" + order)));
+  read.filter(({ tasks }, i) => !i || tasks.some(isOpen)).reverse().forEach(show);
+  follow();
+}
+$("enter").onsubmit = attempt(async () => {
+  keys.tasks = $("tasks").value.trim(); keys.approve = $("approve").value.trim();
+  await begin();
+});
+if (keys.tasks) attempt(begin)();
+</script>
+</html>
