@@ -465,17 +465,18 @@ mod tests {
         assert!(check("network", "").is_ok());
         assert!(check("identity", "Exception").is_err());
     }
+    #[test]
+    fn identity_sets_properties() {
+        let step = made(
+            json!({"type": "identity", "model": "Pixel_7", "brand": "google", "name": "TestPhone"}),
+        );
+        assert!(step.line.contains("setprop ro.product.model Pixel_7"));
+        assert!(step.line.contains("setprop ro.product.brand google"));
+        assert!(step
+            .line
+            .contains("settings put global device_name TestPhone"));
+        assert_eq!(step.done, "model Pixel_7, brand google, name TestPhone");
+    }
 }
 
-#[test]
-fn identity_sets_properties() {
-    let step = made(
-        json!({"type": "identity", "model": "Pixel_7", "brand": "google", "name": "TestPhone"}),
-    );
-    assert!(step.line.contains("setprop ro.product.model Pixel_7"));
-    assert!(step.line.contains("setprop ro.product.brand google"));
-    assert!(step
-        .line
-        .contains("settings put global device_name TestPhone"));
-    assert_eq!(step.done, "model Pixel_7, brand google, name TestPhone");
-}
+
