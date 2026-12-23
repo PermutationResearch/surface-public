@@ -66,10 +66,16 @@ function around(parent, node) {
 
 const ONLY_HID = "The press only hid the keyboard, as on a phone. Press again.";
 
+function delay(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
 export class Session {
-  constructor(name, Component, system = new System()) {
+  constructor(name, Component, system = new System(), options = {}) {
     this.name = name;
     this.system = system;
+    this.delayMs = options.delayMs ?? 0;          // fixed delay before each input action
+    this.delayJitter = options.delayJitter ?? 0;  // extra random 0..jitter ms
     const { container, root } = createRoot();
     this.container = container;
     this.root = root;
@@ -82,6 +88,12 @@ export class Session {
     container.focus = (field) => system.keyboard.focus(field);
     container.focused = () => system.keyboard.field;
     update(root, React.createElement(Component));
+  }
+
+  async pause() {
+    if (this.delayMs <= 0 && this.delayJitter <= 0) return;
+    const extra = this.delayJitter > 0 ? Math.floor(Math.random() * this.delayJitter) : 0;
+    await delay(this.delayMs + extra);
   }
 
   // Unmount the screen so its effects clean up and its timers stop.
@@ -193,7 +205,8 @@ export class Session {
       && around(this.container, node).some((view) => view.type === "ScrollView" && scrollTaps(view.props) === "never");
   }
 
-  press(id) {
+  async press(id) {
+    await this.pause();
     this.note = null;
     const answer = this.system.dialog && ANSWERS.find((a) => a.id === id);
     if (answer) {
@@ -220,7 +233,8 @@ export class Session {
     return this.refresh();
   }
 
-  type(id, text) {
+  async type(id, text) {
+    await this.pause();
     this.note = null;
     const fn = this.target(id).onChangeText;
     if (typeof fn !== "function") throw new Error(id + " has no onChangeText");
@@ -230,13 +244,19 @@ export class Session {
     return this.refresh();
   }
 
+  // Convenience for credential entry: focuses then writes, with the same delay path.
+  async typeCredential(id, text) {
+    return this.type(id, text);
+  }
+
   write(node, text) {
     node.typed = text;
     if (typeof node.props.onChangeText === "function") this.fire(node.props.onChangeText, text);
   }
 
   // Press the keyboard's return key.
-  pressReturn() {
+  async pressReturn() {
+    await this.pause();
     this.note = null;
     this.refresh();
     const { keyboard } = this.system;
