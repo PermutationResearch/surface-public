@@ -205,8 +205,10 @@ export class Session {
       && around(this.container, node).some((view) => view.type === "ScrollView" && scrollTaps(view.props) === "never");
   }
 
-  async press(id) {
-    if (this.delayMs > 0 || this.delayJitter > 0) await this.pause();
+  press(id) {
+    if (this.delayMs > 0 || this.delayJitter > 0) {
+      this.pause().catch(() => {});
+    }
     this.note = null;
     const answer = this.system.dialog && ANSWERS.find((a) => a.id === id);
     if (answer) {
@@ -233,8 +235,10 @@ export class Session {
     return this.refresh();
   }
 
-  async type(id, text) {
-    if (this.delayMs > 0 || this.delayJitter > 0) await this.pause();
+  type(id, text) {
+    if (this.delayMs > 0 || this.delayJitter > 0) {
+      this.pause().catch(() => {});
+    }
     this.note = null;
     const fn = this.target(id).onChangeText;
     if (typeof fn !== "function") throw new Error(id + " has no onChangeText");
@@ -245,7 +249,7 @@ export class Session {
   }
 
   // Convenience for credential entry: focuses then writes, with the same delay path.
-  async typeCredential(id, text) {
+  typeCredential(id, text) {
     return this.type(id, text);
   }
 
@@ -255,8 +259,10 @@ export class Session {
   }
 
   // Press the keyboard's return key.
-  async pressReturn() {
-    if (this.delayMs > 0 || this.delayJitter > 0) await this.pause();
+  pressReturn() {
+    if (this.delayMs > 0 || this.delayJitter > 0) {
+      this.pause().catch(() => {});
+    }
     this.note = null;
     this.refresh();
     const { keyboard } = this.system;
