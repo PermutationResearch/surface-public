@@ -249,7 +249,9 @@ class Server(unittest.TestCase):
             head = "POST /v1/android-apps HTTP/1.1\r\nHost: 127.0.0.1:%d\r\nAuthorization: %s\r\n" % (self.port, AUTH["Authorization"])
             line.sendall((head + "Content-Type: application/octet-stream\r\nContent-Length: 99999\r\n\r\nPK").encode())
             line.shutdown(socket.SHUT_WR)
-            self.assertIn(b" 400 ", line.recv(4096))
+            # An answer can come in pieces, so read to the end of its first line.
+            with line.makefile("rb") as answer:
+                self.assertIn(b" 400 ", answer.readline())
         self.assertEqual(os.listdir(Path(self.temp.name, "apps")), [])
 
     @unittest.skipIf(PYTHON, "the Python app installs nothing on phones")
