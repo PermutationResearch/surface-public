@@ -323,17 +323,15 @@ impl WebApp {
         self.finger("touchEnd", &[])
     }
 
-    /// Chrome moves the finger itself here. It allows for the first part of a
-    /// drag, which does not scroll yet and is longer on a slow computer.
+    /// With a wheel, which goes exactly as far as asked. A finger's first part
+    /// does not scroll, and how much that is depends on the computer.
     fn scroll(&mut self, (x, y): (f64, f64), dy: f64) -> Result<()> {
         self.touched = Some(Touch {
             at: (x, y - dy),
             name: String::new(),
         });
-        // Half a second at most, however far.
-        let speed = (dy.abs() * 2.0).clamp(800.0, 1e6) as u32;
-        let ask = json!({"x": x, "y": y, "yDistance": -dy, "speed": speed, "gestureSourceType": "touch", "preventFling": true});
-        self.browser.call("Input.synthesizeScrollGesture", ask)?;
+        let ask = json!({"type": "mouseWheel", "x": x, "y": y, "deltaX": 0, "deltaY": dy});
+        self.browser.call("Input.dispatchMouseEvent", ask)?;
         Ok(())
     }
 

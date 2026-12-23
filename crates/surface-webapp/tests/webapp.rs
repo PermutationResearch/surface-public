@@ -176,7 +176,7 @@ fn a_list_scrolls_and_a_drag_goes_the_other_way() {
     );
     let after = row(&app.scene().unwrap()).unwrap_or(-1000.0);
     let moved = before - after;
-    assert!((40.0..80.0).contains(&moved), "asked for 60, moved {moved}");
+    assert!((55.0..65.0).contains(&moved), "asked for 60, moved {moved}");
     done(
         &mut app,
         json!([{"type": "swipe", "from": from, "to": [100, before + 300.0]}]),
