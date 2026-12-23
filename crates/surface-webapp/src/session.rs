@@ -8,6 +8,25 @@ use std::{
     time::{Duration, Instant},
 };
 
+/// Debug only: what the page sees of a drag, with the list's position.
+const WATCH: &str = r#"(() => {
+  const list = document.getElementById('list');
+  if (!list) return null;
+  const log = window.dragLog = [];
+  const start = performance.now();
+  const note = (kind, y) => log.push([Math.round(performance.now() - start), kind, y ?? null, list.scrollTop]);
+  if (!window.dragNote) {
+    for (const kind of ['touchstart', 'touchmove', 'touchend', 'touchcancel'])
+      document.addEventListener(kind, (event) => window.dragNote(kind, event.changedTouches[0]?.clientY), { capture: true, passive: true });
+    list.addEventListener('scroll', () => window.dragNote('scroll'));
+  }
+  window.dragNote = note;
+  let frames = 0;
+  const frame = () => { if (window.dragNote !== note) return; note('frame'); if (++frames < 120) requestAnimationFrame(frame); };
+  requestAnimationFrame(frame);
+  return navigator.userAgent;
+})()"#;
+
 const LAYERS: &str = include_str!("../../../surface_app/layers.js");
 const READY: &str = "location.hostname==='surface-app.invalid' && document.readyState==='complete' && document.body.children.length>0";
 const MAX_SHOTS: usize = 32;
@@ -218,7 +237,7 @@ impl WebApp {
                 let dy = a["dy"]
                     .as_f64()
                     .ok_or_else(|| Fault::action("Expected dy, how far to scroll"))?;
-                self.drag(from, (from.0, from.1 - dy))?;
+                self.scroll(from, dy)?;
             }
             _ => return Err(Fault::action(format!("A packaged app cannot do {kind}"))),
         }
@@ -314,13 +333,43 @@ impl WebApp {
             at: (u, v),
             name: String::new(),
         });
+        let agent = self.browser.evaluate(WATCH)?;
+        let begun = Instant::now();
+        let mut sent = Vec::new();
         self.finger("touchStart", &[(x, y)])?;
+        sent.push(begun.elapsed().as_millis());
         for i in 1..=10 {
             let part = f64::from(i) / 10.0;
             self.finger("touchMove", &[(x + (u - x) * part, y + (v - y) * part)])?;
+            sent.push(begun.elapsed().as_millis());
             pause(15);
         }
-        self.finger("touchEnd", &[])
+        self.finger("touchEnd", &[])?;
+        sent.push(begun.elapsed().as_millis());
+        pause(180);
+        let read = "JSON.stringify([document.getElementById('list')?.scrollTop, window.dragLog])";
+        let soon = self.browser.evaluate(read)?;
+        pause(1000);
+        let top = "document.getElementById('list')?.scrollTop";
+        let late = self.browser.evaluate(top)?;
+        eprintln!("DRAG {y}->{v} agent={agent} answered_ms={sent:?}");
+        eprintln!("DRAG after 180 ms: {soon}");
+        eprintln!("DRAG a second later: {late}");
+        Ok(())
+    }
+
+    /// Chrome moves the finger itself here. It allows for the first part of a
+    /// drag, which does not scroll yet and is longer on a slow computer.
+    fn scroll(&mut self, (x, y): (f64, f64), dy: f64) -> Result<()> {
+        self.touched = Some(Touch {
+            at: (x, y - dy),
+            name: String::new(),
+        });
+        // Half a second at most, however far.
+        let speed = (dy.abs() * 2.0).clamp(800.0, 1e6) as u32;
+        let ask = json!({"x": x, "y": y, "yDistance": -dy, "speed": speed, "gestureSourceType": "touch", "preventFling": true});
+        self.browser.call("Input.synthesizeScrollGesture", ask)?;
+        Ok(())
     }
 
     fn key(&mut self, key: &str, code: u32) -> Result<()> {
