@@ -251,20 +251,19 @@ fn identity(value: &Value) -> Result<Step, String> {
 }
 
 fn network(value: &Value) -> Result<Step, String> {
-    let proxy = value
-        .get("proxy")
-        .and_then(Value::as_str)
-        .filter(|p| !p.is_empty());
-    match proxy {
-        Some(p) if plain(p) || p.contains(':') => Ok(Step {
-            doing: "Setting network exit".into(),
-            line: format!("settings put global http_proxy {p}"),
-            console: false,
-            done: format!("proxy {p}"),
-        }),
-        Some(_) => Err("network proxy must be plain or host:port".into()),
-        None => Err("network needs proxy".into()),
+    let proxy = word(value, "proxy");
+    // Only allow host:port. Reject anything else.
+    if proxy.contains(|c: char| c == ';' || c == '&' || c == '|' || c == '`' || c == '$' || c == '\n')
+    {
+        return Err("proxy may only be host:port".into());
     }
+    let line = format!("settings put global http_proxy {}", quote(&proxy));
+    Ok(Step {
+        doing: format!("set proxy {proxy}"),
+        line,
+        console: false,
+        done: format!("proxy {proxy}"),
+    })
 }
 
 /// Whether the phone did it, from what the line printed.
