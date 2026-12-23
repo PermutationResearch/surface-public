@@ -253,10 +253,11 @@ fn identity(value: &Value) -> Result<Step, String> {
 fn network(value: &Value) -> Result<Step, String> {
     let proxy = word(value, "proxy");
     if proxy.is_empty() {
-        return Err("no proxy".into());
+        return Err("needs proxy".into());
     }
-    if proxy.contains(|c: char| c == ';' || c == '&' || c == '|' || c == '`' || c == '$' || c == '\n' || c == '\'')
-    {
+    if proxy.contains(|c: char| {
+        c == ';' || c == '&' || c == '|' || c == '`' || c == '$' || c == '\n' || c == '\''
+    }) {
         return Err("proxy may only be host:port".into());
     }
     let line = format!("settings put global http_proxy {proxy}");
