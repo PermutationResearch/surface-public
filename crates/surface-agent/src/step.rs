@@ -155,6 +155,35 @@ pub struct Context<'a> {
 
 const MOST_STEPS: usize = 30;
 
+/// Scans the current screen for a robot / challenge pattern.
+fn detect_robot_check(seen: &Seen) -> Option<&'static str> {
+    let text = seen.look.screen.to_lowercase();
+    let lines = seen
+        .lines
+        .iter()
+        .map(|l| l.name.to_lowercase())
+        .collect::<Vec<_>>();
+    let joined = lines.join(" ");
+    if text.contains("i'm not a robot")
+        || text.contains("verify you")
+        || text.contains("captcha")
+        || (text.contains("robot") && text.contains("check"))
+        || joined.contains("verify")
+        || joined.contains("continue")
+        || joined.contains("i'm not a robot")
+    {
+        Some("text-challenge")
+    } else {
+        None
+    }
+}
+
+/// External solver call-out. Replace the body with your real solver endpoint.
+fn call_external_solver(_picture: Option<&Picture>, _kind: &str) -> Result<Value, Fail> {
+    // Placeholder: return a type action. Wire this to your solver service.
+    Ok(json!({"type": "type", "text": "solved-placeholder"}))
+}
+
 /// What was done in each app, in short. Not what was typed, which is about that
 /// one task and can be private.
 pub fn ways_of(route: &[Way]) -> Vec<(String, String)> {
@@ -425,6 +454,15 @@ fn take<'a>(on: &'a Context<'a>, hand: &mut Hand<'a>) -> Result<Out, Fail> {
         Ok(seen) => seen,
         Err(why) => return Ok(person(why)),
     };
+
+    // Robot-check / challenge-response branch.
+    // Runs before any model call or planned move.
+    if let Some(kind) = detect_robot_check(&seen) {
+        let answer = call_external_solver(seen.picture.as_ref(), kind)?;
+        let name = format!("challenge response ({kind})");
+        return hand.touch(&answer, name, &seen.look.app);
+    }
+
     if let Some(approved) = on.approved {
         hand.state.typed.clear();
         let name = approved["name"].as_str().unwrap_or_default().to_owned();

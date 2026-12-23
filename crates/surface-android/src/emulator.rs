@@ -55,7 +55,8 @@ impl Emulator {
 
     /// Start it as it was started before, on the same port so it keeps its id.
     /// `fresh` leaves its saved state out, as that of a frozen phone is frozen.
-    pub fn start(&self, fresh: bool) -> Result<Child, String> {
+    /// Optional `proxy` is injected as `-http-proxy` when non-empty.
+    pub fn start(&self, fresh: bool, proxy: Option<&str>) -> Result<Child, String> {
         let file = self.folder.join("emu-launch-params.txt");
         let text = fs::read_to_string(&file)
             .map_err(|err| format!("could not read how it was started: {err}"))?;
@@ -63,6 +64,9 @@ impl Emulator {
             read_start(&text, self.port).ok_or("its start command could not be read")?;
         if fresh && !args.iter().any(|arg| arg == "-no-snapshot-load") {
             add(&mut args, ["-no-snapshot-load".into()]);
+        }
+        if let Some(proxy) = proxy.filter(|p| !p.is_empty()) {
+            add(&mut args, ["-http-proxy".into(), proxy.to_string()]);
         }
         run(&local(&program), &args, self.output.as_deref())
     }

@@ -1,6 +1,7 @@
 //! Changes to the phone itself that a test needs and a finger is slow at:
 //! an app's permissions, the place the phone says it is at, dark mode, the
-//! size of text, which way up the screen is, and an app's saved data.
+//! size of text, which way up the screen is, an app's saved data,
+//! identity properties, and per-instance network exit.
 //!
 //! Each is one action. This file turns the action into the line to run and
 //! reads the answer; the phone runs it like any other action, so the claim on
@@ -30,6 +31,8 @@ pub fn step(value: &Value) -> Option<Result<Step, String>> {
         "location" => location(value),
         "display" => display(value),
         "erase_app" => erase(value),
+        "identity" => identity(value),
+        "network" => network(value),
         _ => return None,
     })
 }
@@ -201,6 +204,69 @@ fn erase(value: &Value) -> Result<Step, String> {
     })
 }
 
+fn identity(value: &Value) -> Result<Step, String> {
+    let mut lines = Vec::new();
+    let mut done = Vec::new();
+
+    if let Some(model) = value.get("model").and_then(Value::as_str) {
+        if !plain(model) {
+            return Err("identity model must be plain".into());
+        }
+        lines.push(format!("setprop ro.product.model {model}"));
+        done.push(format!("model {model}"));
+    }
+    if let Some(brand) = value.get("brand").and_then(Value::as_str) {
+        if !plain(brand) {
+            return Err("identity brand must be plain".into());
+        }
+        lines.push(format!("setprop ro.product.brand {brand}"));
+        done.push(format!("brand {brand}"));
+    }
+    if let Some(device) = value.get("device").and_then(Value::as_str) {
+        if !plain(device) {
+            return Err("identity device must be plain".into());
+        }
+        lines.push(format!("setprop ro.product.device {device}"));
+        done.push(format!("device {device}"));
+    }
+    if let Some(name) = value.get("name").and_then(Value::as_str) {
+        if !plain(name) {
+            return Err("identity name must be plain".into());
+        }
+        lines.push(format!("settings put global device_name {name}"));
+        lines.push(format!("settings put secure bluetooth_name {name}"));
+        done.push(format!("name {name}"));
+    }
+
+    if lines.is_empty() {
+        return Err("identity needs model, brand, device or name".into());
+    }
+
+    Ok(Step {
+        doing: "Setting identity".into(),
+        line: lines.join("; "),
+        console: false,
+        done: done.join(", "),
+    })
+}
+
+fn network(value: &Value) -> Result<Step, String> {
+    let proxy = value
+        .get("proxy")
+        .and_then(Value::as_str)
+        .filter(|p| !p.is_empty());
+    match proxy {
+        Some(p) if plain(p) || p.contains(':') => Ok(Step {
+            doing: "Setting network exit".into(),
+            line: format!("settings put global http_proxy {p}"),
+            console: false,
+            done: format!("proxy {p}"),
+        }),
+        Some(_) => Err("network proxy must be plain or host:port".into()),
+        None => Err("network needs proxy".into()),
+    }
+}
+
 /// Whether the phone did it, from what the line printed.
 pub fn check(action: &str, out: &str) -> Result<(), String> {
     let out = out.trim();
@@ -223,7 +289,7 @@ pub fn check(action: &str, out: &str) -> Result<(), String> {
         },
         "location" if out.contains("OK") => Ok(()),
         "erase_app" if out.contains("Success") => Ok(()),
-        "display"
+        "display" | "identity" | "network"
             if !["Exception", "Error", "Failure"]
                 .iter()
                 .any(|bad| out.contains(bad)) =>
@@ -308,6 +374,8 @@ mod tests {
                 json!({"type": "erase_app", "app": "org.chat", "sure": "true"}),
                 "cannot be undone",
             ),
+            (json!({"type": "identity"}), "needs model"),
+            (json!({"type": "network"}), "needs proxy"),
         ] {
             let said = refused(value.clone());
             assert!(said.contains(reason), "{value}: {said}");
@@ -345,6 +413,22 @@ mod tests {
     }
 
     #[test]
+    fn identity_sets_properties() {
+        let step = made(json!({"type": "identity", "model": "Pixel_7", "brand": "google", "name": "TestPhone"}));
+        assert!(step.line.contains("setprop ro.product.model Pixel_7"));
+        assert!(step.line.contains("setprop ro.product.brand google"));
+        assert!(step.line.contains("settings put global device_name TestPhone"));
+        assert_eq!(step.done, "model Pixel_7, brand google, name TestPhone");
+    }
+
+    #[test]
+    fn network_sets_proxy() {
+        let step = made(json!({"type": "network", "proxy": "127.0.0.1:8080"}));
+        assert_eq!(step.line, "settings put global http_proxy 127.0.0.1:8080");
+        assert_eq!(step.done, "proxy 127.0.0.1:8080");
+    }
+
+    #[test]
     fn the_phones_answer_says_whether_it_worked() {
         assert!(check("permission", "changed=2\n").is_ok());
         assert!(check("permission", "changed=1\njava.lang.SecurityException: Package org.chat has not requested permission android.permission.ACCESS_COARSE_LOCATION").is_ok());
@@ -377,5 +461,22 @@ mod tests {
             .contains("not installed"));
         assert!(check("display", "Night mode: yes").is_ok());
         assert!(check("display", "Exception occurred while executing 'put'").is_err());
+        assert!(check("identity", "").is_ok());
+        assert!(check("network", "").is_ok());
+        assert!(check("identity", "Exception").is_err());
+    }
+    #[test]
+    fn identity_sets_properties() {
+        let step = made(
+            json!({"type": "identity", "model": "Pixel_7", "brand": "google", "name": "TestPhone"}),
+        );
+        assert!(step.line.contains("setprop ro.product.model Pixel_7"));
+        assert!(step.line.contains("setprop ro.product.brand google"));
+        assert!(step
+            .line
+            .contains("settings put global device_name TestPhone"));
+        assert_eq!(step.done, "model Pixel_7, brand google, name TestPhone");
     }
 }
+
+

@@ -110,6 +110,13 @@ impl Adb {
             .map(|out| String::from_utf8_lossy(&out).into_owned())
     }
 
+    /// Inject plain text as if typed. Used for credential entry and form fill.
+    pub fn input_text(&self, serial: &str, text: &str, limit: Duration) -> Result<(), String> {
+        let quoted = quote(text);
+        self.shell(serial, &format!("input text {quoted}"), limit)
+            .map(|_| ())
+    }
+
     /// Put an app on the phone, or a new version over the one it has.
     pub fn install(&self, serial: &str, file: &Path, limit: Duration) -> Result<(), String> {
         let mut command = self.command(serial);
