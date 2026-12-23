@@ -17,6 +17,8 @@ serde_json = { workspace = true }
 sha2 = "0.10"
 unicode-normalization = "0.1"
 webpki-roots = "1"
+reqwest = { version = "0.12", features = ["blocking", "multipart"] }
+base64 = "0.22"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
