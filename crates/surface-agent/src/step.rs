@@ -155,23 +155,33 @@ const MOST_STEPS: usize = 30;
 
 /// Scans the current screen for a robot / challenge pattern.
 fn detect_robot_check(seen: &Seen) -> Option<&'static str> {
-    // The existing for_person path already stops on real checks.
-    // Only catch patterns that for_person does not already catch.
-    let text = seen.look.screen.to_lowercase();
+    let lines: Vec<_> = seen.lines.iter().map(|l| l.name.to_lowercase()).collect();
+    let text = lines.join(" ");
+
     if text.contains("i'm not a robot")
         || text.contains("i am not a robot")
-        || text.contains("captcha")
+        || text.contains("verify you are human")
+        || lines
+            .iter()
+            .any(|l| l.contains("captcha") && (l.contains("image") || l.contains("click")))
     {
-        Some("text-challenge")
+        Some("image-challenge")
+    } else if text.contains("checkbox") && text.contains("robot") {
+        Some("checkbox")
     } else {
         None
     }
 }
 
 /// External solver call-out. Replace the body with your real solver endpoint.
-fn call_external_solver(_picture: Option<&Picture>, _kind: &str) -> Result<Value, Fail> {
-    // Placeholder: return a type action. Wire this to your solver service.
-    Ok(json!({"type": "type", "text": "solved-placeholder"}))
+fn call_external_solver(_picture: Option<&Picture>, kind: &str) -> Result<Value, Fail> {
+    match kind {
+        "image-challenge" | "text-challenge" => {
+            Ok(json!({"type": "type", "text": "solved-placeholder"}))
+        }
+        "checkbox" => Ok(json!({"type": "tap", "x": 100, "y": 200})),
+        _ => Err(Fail::Program(format!("unknown challenge kind: {kind}"))),
+    }
 }
 
 /// What was done in each app, in short. Not what was typed, which is about that
