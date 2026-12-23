@@ -87,7 +87,13 @@ function select(serial) {
   $("steps").replaceChildren();
   if (serial) {
     $("name").value = names[serial] || "";
-    live.src = "/phones/" + serial + "/screen.png?" + Date.now();
+    if (serial !== live.dataset.shows) {
+      // A touch on what another phone shows must not reach this one.
+      live.onload = null;
+      live.removeAttribute("src");
+      delete live.dataset.shows;
+    }
+    reload(live, serial);
   }
   for (const tile of grid.querySelectorAll(".tile"))
     tile.setAttribute("aria-pressed", tile.dataset.serial === serial);
@@ -104,16 +110,22 @@ async function refresh() {
 }
 
 // Reload a screen only after the last one arrived, so a slow phone is never flooded.
+// A screen that comes after another phone was chosen is dropped.
 function reload(img, serial) {
-  if (img.dataset.loading) return;
-  img.dataset.loading = "1";
+  if (img.dataset.loading === serial || (img === live && serial !== selected)) return;
+  img.dataset.loading = serial;
   const next = new Image();
-  const done = () => delete img.dataset.loading;
+  const current = () => img.dataset.loading === serial;
   next.onload = () => {
+    if (!current()) return;
+    delete img.dataset.loading;
+    if (img === live && serial !== selected) return;
+    img.onload = () => (img.dataset.shows = serial);
     img.src = next.src;
-    done();
   };
-  next.onerror = done;
+  next.onerror = () => {
+    if (current()) delete img.dataset.loading;
+  };
   next.src = "/phones/" + serial + "/screen.png?" + Date.now();
 }
 
@@ -148,15 +160,16 @@ const spot = (e) => {
   };
 };
 live.onpointerdown = (e) => {
-  if (!live.naturalWidth) return;
-  from = spot(e);
+  if (!live.naturalWidth || live.dataset.shows !== selected) return;
+  from = { serial: selected, ...spot(e) };
   live.setPointerCapture(e.pointerId);
 };
 live.onpointerup = (e) => {
   if (!from) return;
   const to = spot(e);
-  const start = from;
+  const { serial, ...start } = from;
   from = null;
+  if (serial !== selected) return;
   if (Math.hypot(to.x - start.x, to.y - start.y) < 24) act({ type: "tap", ...start });
   else act({ type: "swipe", x1: start.x, y1: start.y, x2: to.x, y2: to.y });
 };

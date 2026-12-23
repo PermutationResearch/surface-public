@@ -65,6 +65,7 @@ jobs:
           "$NODE_PATH/.bin/playwright" install --with-deps --only-shell chromium
           node scripts/test-canvas.cjs target/release/surface
           node scripts/test-workspace.cjs
+          node scripts/test-wall.cjs
           node scripts/test-ios-vm.cjs ./surface --browser
       - uses: actions/upload-artifact@v4
         with:
