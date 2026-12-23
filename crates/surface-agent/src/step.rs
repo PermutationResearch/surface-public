@@ -155,19 +155,12 @@ const MOST_STEPS: usize = 30;
 
 /// Scans the current screen for a robot / challenge pattern.
 fn detect_robot_check(seen: &Seen) -> Option<&'static str> {
+    // The existing for_person path already stops on real checks.
+    // Only catch patterns that for_person does not already catch.
     let text = seen.look.screen.to_lowercase();
-    let lines = seen
-        .lines
-        .iter()
-        .map(|l| l.name.to_lowercase())
-        .collect::<Vec<_>>();
-    let joined = lines.join(" ");
     if text.contains("i'm not a robot")
         || text.contains("i am not a robot")
-        || text.contains("verify you")
         || text.contains("captcha")
-        || joined.contains("i'm not a robot")
-        || joined.contains("verify you")
     {
         Some("text-challenge")
     } else {
