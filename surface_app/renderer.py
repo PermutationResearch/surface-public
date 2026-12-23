@@ -88,10 +88,12 @@ class Renderer:
         body = dict(id=self.serial, method=method, params=params)
         if self.session:
             body['sessionId'] = self.session
+        # The first answer comes when Chrome has started, which is slow on a busy computer.
+        limit = 40 if self.serial == 1 else 12
         try:
             self.send(body)
             while True:
-                reply = self.responses.get(timeout=12)
+                reply = self.responses.get(timeout=limit)
                 if reply is None:
                     raise Failure(503, 'WebView renderer exited')
                 if reply['id'] == self.serial:

@@ -18,7 +18,7 @@ use surface_agent::{
     Fail,
 };
 
-const WAIT: Duration = Duration::from_secs(5);
+const WAIT: Duration = Duration::from_secs(30);
 
 fn tap(line: i64) -> Value {
     plan("tap", json!({"line": line}))

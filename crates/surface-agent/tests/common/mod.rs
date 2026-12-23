@@ -646,9 +646,12 @@ pub fn work(goal: &str) -> Work {
     }
 }
 
-/// Waits up to 5 seconds for something to come about.
+/// Far longer than anything here takes, as a busy computer can be very slow.
+const PATIENCE: Duration = Duration::from_secs(30);
+
+/// Waits for something to come about.
 pub fn until<T>(what: &str, mut check: impl FnMut() -> Option<T>) -> T {
-    let end = Instant::now() + Duration::from_secs(5);
+    let end = Instant::now() + PATIENCE;
     while Instant::now() < end {
         if let Some(out) = check() {
             return out;
@@ -735,7 +738,7 @@ impl Desk {
     /// Waits until the task is at this status.
     pub fn reaches(&self, id: &str, status: &str) -> surface_agent::store::Task {
         let mut last = String::new();
-        let end = Instant::now() + Duration::from_secs(5);
+        let end = Instant::now() + PATIENCE;
         while Instant::now() < end {
             let task = self.store.get(id).expect("the task");
             if task.status == status {

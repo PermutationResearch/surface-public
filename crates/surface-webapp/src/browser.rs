@@ -20,6 +20,8 @@ connect-src 'self' blob: data:; media-src 'self' blob: data:; worker-src 'none';
 object-src 'none'; frame-src 'none'; base-uri 'self'; form-action 'self'";
 const BRIDGE: &str = include_str!("../../../surface_app/bridge.js");
 const ANSWER: Duration = Duration::from_secs(12);
+/// The first answer comes when Chrome has started, which is slow on a busy computer.
+const STARTED: Duration = Duration::from_secs(40);
 const CLOSING: Duration = Duration::from_secs(3);
 
 type Log = Arc<Mutex<VecDeque<String>>>;
@@ -117,7 +119,7 @@ impl Browser {
         }
         let gone = || Fault::browser("The app's browser has stopped");
         send(&self.writer, &ask).map_err(|_| gone())?;
-        let until = Instant::now() + ANSWER;
+        let until = Instant::now() + if self.serial == 1 { STARTED } else { ANSWER };
         loop {
             let left = until.saturating_duration_since(Instant::now());
             let mut answer = self.answers.recv_timeout(left).map_err(|err| match err {
