@@ -157,11 +157,7 @@ const MOST_STEPS: usize = 30;
 fn detect_robot_check(seen: &Seen) -> Option<&'static str> {
     // Only match when the screen itself is a challenge widget,
     // not when the words appear in ordinary content.
-    let lines: Vec<_> = seen
-        .lines
-        .iter()
-        .map(|l| l.name.to_lowercase())
-        .collect();
+    let lines: Vec<_> = seen.lines.iter().map(|l| l.name.to_lowercase()).collect();
 
     // Exact or near-exact challenge labels only.
     let is_challenge_label = |s: &str| {
