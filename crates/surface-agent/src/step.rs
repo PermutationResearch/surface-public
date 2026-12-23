@@ -161,7 +161,9 @@ fn detect_robot_check(seen: &Seen) -> Option<&'static str> {
     if text.contains("i'm not a robot")
         || text.contains("i am not a robot")
         || text.contains("verify you are human")
-        || lines.iter().any(|l| l.contains("captcha") && (l.contains("image") || l.contains("click")))
+        || lines
+            .iter()
+            .any(|l| l.contains("captcha") && (l.contains("image") || l.contains("click")))
     {
         Some("image-challenge")
     } else if text.contains("checkbox") && text.contains("robot") {
