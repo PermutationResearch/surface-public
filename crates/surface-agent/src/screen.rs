@@ -111,8 +111,6 @@ pub const CHECKED: &str = "The app checks who is there";
 
 /// Why this screen is for a person. A task never gets past a check that is there
 /// to keep programs out, and never signs in.
-///
-/// Robot / captcha patterns are left for the external solver in step.rs.
 pub fn for_person<'a>(
     labels: impl IntoIterator<Item = &'a str>,
     layers: &[Layer],
@@ -121,14 +119,7 @@ pub fn for_person<'a>(
         return Some("The app asks for a password.".into());
     }
     let mut labels = labels.into_iter().map(str::trim);
-    let check = labels.find(|label| {
-        let lower = label.to_lowercase();
-        CHECKS.iter().any(|is| is.is_match(label))
-            // robot-check cases are handled by the external solver
-            && !lower.contains("robot")
-            && !lower.contains("captcha")
-            && !lower.contains("verify you")
-    })?;
+    let check = labels.find(|label| CHECKS.iter().any(|is| is.is_match(label)))?;
     Some(format!("{CHECKED}: {}.", quoted(cut(check, 80))))
 }
 
