@@ -36,6 +36,8 @@ pub struct Options {
     pub monitor: Option<Monitor>,
     /// How many phones work at the same time.
     pub parallel: usize,
+    /// Whether the owner is asked before a step that sends, buys or deletes.
+    pub asks: bool,
     /// How long a phone is kept for a person who has to do something on it.
     pub hold: Duration,
     pub tick: Duration,
@@ -55,6 +57,7 @@ impl Options {
             eyes: None,
             monitor: None,
             parallel: 4,
+            asks: false,
             hold: Duration::from_secs(15 * 60),
             tick: Duration::from_secs(1),
             retry: Duration::from_secs(1),
@@ -637,6 +640,7 @@ impl Inner {
             goal: &task.goal,
             past: &past,
             approved: approved.as_ref().map(|(_, proposal)| proposal),
+            asks: self.with.asks,
             surface,
             model: &*model,
             fast: self.with.fast.as_deref(),

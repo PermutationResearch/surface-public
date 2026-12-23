@@ -69,6 +69,7 @@ fn runner(store: &Arc<Store>, surface: &Arc<Surface>, model: &Arc<Scripted>) -> 
         tick: Duration::from_millis(10),
         retry: Duration::from_millis(1),
         settle: Duration::from_millis(1),
+        asks: true,
         log: Box::new(|_| {}),
         ..Options::new(
             Arc::clone(store),

@@ -57,7 +57,7 @@ fn a_planned_move_that_needs_the_owner_goes_back_to_the_model() {
     assert_eq!(steps.phones.acts("P1").len(), 2, "Send was not touched");
     assert_eq!(model.asked().len(), 2);
     let prompt = &model.asked()[1].prompt;
-    let why = r#"planned move tap "Send" was not made: the owner must agree to it first"#;
+    let why = r#"planned move tap "Send" was not made: it counts, so it is decided on the screen as it is now"#;
     assert!(prompt.contains(why), "{prompt}");
 }
 
@@ -82,7 +82,7 @@ fn a_planned_move_the_model_calls_weighty_or_does_not_say_so_of_goes_back_to_it(
             1
         );
         let prompt = &model.asked()[1].prompt;
-        let why = r#"planned move tap "Attach" was not made: the owner must agree"#;
+        let why = r#"planned move tap "Attach" was not made: it counts"#;
         assert!(prompt.contains(why), "{prompt}");
     }
 }

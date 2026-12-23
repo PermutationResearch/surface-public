@@ -6,8 +6,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { bridge, checkSerial, command, parseDevices, parseTree } from "../phones.mjs";
-import { answer, needsYes, parsePlan, planPrompt, step } from "../phone-agent.mjs";
+import { answer, checkGoal, needsYes, parsePlan, planPrompt, step } from "../phone-agent.mjs";
 import { isSearch, isWeighty } from "../screen.mjs";
+import { canPost, goalFor } from "../public/post.mjs";
 
 const fake = fileURLToPath(new URL("./fake-adb.mjs", import.meta.url));
 const log = join(mkdtempSync(join(tmpdir(), "phones-")), "adb.log");
@@ -123,7 +124,50 @@ function pretend(xml = chat("Priya")) {
   const phone = { xml, acts: [], tree: async () => parseTree(phone.xml), screenshot: async () => Buffer.from("png"), act: async (_, act) => phone.acts.push(act) };
   return phone;
 }
-const plan = (phone, reply, read) => step(phone, "P1", { goal: "Tell Priya" }, null, async () => JSON.stringify(reply), read ?? (async () => ({ text: [] })));
+const plan = (phone, reply, read, asks = true, input = {}) =>
+  step(phone, "P1", { goal: "Tell Priya", ...input }, null, async () => JSON.stringify(reply), read ?? (async () => ({ text: [] })), asks);
+
+test("the agent sends by itself, unless the owner wants to be asked", async () => {
+  const phone = pretend();
+  assert.deepEqual(await plan(phone, { action: "tap", id: 2 }, null, false), { done: false, note: 'tap "Send"', log: 'tap "Send"' });
+  assert.equal(phone.acts.length, 1);
+});
+
+test("a draft is typed as it is, in parts, and posted once", async () => {
+  const phone = pretend();
+  const draft = "\u201cHi\u201d\u2026 it\u2019s\nnew " + "a".repeat(600);
+  const input = { draft, history: ["1. open com.twitter.android"] };
+  const typed = await plan(phone, { action: "draft" }, null, false, input);
+  assert.equal(typed.note, "type the draft");
+  assert.equal(phone.acts.map((act) => act.text).join(""), '"Hi"... it\'s new ' + "a".repeat(600));
+  assert.ok(phone.acts.every((act) => act.text.length <= 500));
+  const count = phone.acts.length;
+  input.history.push("2. type the draft");
+  const sent = await plan(phone, { action: "tap", id: 2 }, null, false, input);
+  assert.equal(sent.done, false);
+  input.history.push("3. " + sent.note);
+  for (const reply of [{ action: "tap", id: 2 }, { action: "draft" }]) {
+    const result = await plan(phone, reply, null, false, input);
+    assert.ok(result.done);
+    assert.match(result.note, /second time/);
+  }
+  assert.equal(phone.acts.length, count + 1);
+});
+
+test("a draft the phone cannot type is refused, not changed", async () => {
+  const phone = pretend();
+  await assert.rejects(plan(phone, { action: "draft" }, null, false, { draft: "D\u00e9j\u00e0 vu" }), /cannot type \u00e9 \u00e0/);
+  await assert.rejects(plan(phone, { action: "draft" }, null, false), /no usable step/);
+  assert.deepEqual(phone.acts, []);
+});
+
+test("each kind of draft gets a goal the agent accepts, and a critique none", () => {
+  for (const platform of ["Instagram", "TikTok", "YouTube", "X"])
+    for (const task of ["reply", "Post"]) checkGoal({ goal: goalFor(platform, task) });
+  assert.equal(canPost({ draft: "Hi", task: "review" }), false);
+  assert.equal(canPost({ draft: " ", task: "Post" }), false);
+  assert.equal(canPost({ draft: "Hi", task: "Post" }), true);
+});
 
 test("a step that sends, or that nobody can name, waits for the owner", async () => {
   for (const [reply, why] of [

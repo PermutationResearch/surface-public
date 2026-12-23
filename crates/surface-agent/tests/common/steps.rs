@@ -37,6 +37,7 @@ pub struct Steps {
     pub reader: Option<Reader>,
     pub eyes: Option<Eyes>,
     pub settle: Duration,
+    pub asks: bool,
 }
 
 pub fn past(text: &str, outcome: &str) -> Event {
@@ -66,6 +67,7 @@ impl Steps {
             reader: None,
             eyes: None,
             settle: Duration::from_millis(1),
+            asks: true,
         }
     }
 
@@ -78,6 +80,7 @@ impl Steps {
             goal: &self.goal,
             past: &self.past,
             approved: None,
+            asks: self.asks,
             surface: &self.surface,
             model,
             fast: self.fast.as_deref().map(|fast| fast as &dyn Model),

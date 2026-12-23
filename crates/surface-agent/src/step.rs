@@ -136,6 +136,8 @@ pub struct Context<'a> {
     pub past: &'a [Event],
     /// A step the owner agreed to.
     pub approved: Option<&'a Value>,
+    /// The owner wants to be asked before a step that sends, buys or deletes.
+    pub asks: bool,
     pub surface: &'a Surface,
     pub model: &'a dyn Model,
     /// Decides the ordinary moves. The strong one takes over after a move went
@@ -482,7 +484,7 @@ fn follow(next: &Next, seen: &Seen) -> Result<Move, String> {
     };
     let made = resolve(&plan, &on)?;
     if made.weighty || (plan.weighty && plan.commits()) {
-        return Err("the owner must agree to it first".into());
+        return Err("it counts, so it is decided on the screen as it is now".into());
     }
     let taps = matches!(plan.action.as_str(), "tap" | "long_press");
     if taps && line.is_some_and(|line| is_vague(&line.role, &line.name)) {
@@ -733,7 +735,7 @@ impl<'scope> Turn<'scope, '_, '_, '_> {
     }
 
     /// The move is made as soon as its fields are complete, while the model still
-    /// writes the rest of its answer, when it needs nobody's agreement.
+    /// writes the rest of its answer, unless it is one that counts.
     fn first(&mut self, part: &Value, fast: bool) {
         let Ok(plan) = Plan::read(part) else { return };
         if plan.action == "done" && self.checking.is_none() {
@@ -855,7 +857,7 @@ fn decide<'a>(on: &'a Context<'a>, hand: &mut Hand<'a>, seen: &Seen) -> Result<O
         on,
         seen,
         asked,
-        system: words::system(&seen.look.platform),
+        system: words::system(&seen.look.platform, on.asks),
     };
     thread::scope(|scope| {
         let mut turn = Turn {
@@ -957,12 +959,22 @@ fn judge(turn: &mut Turn) -> Result<Out, Fail> {
     };
     if made.weighty || (plan.weighty && plan.commits()) {
         if fast {
-            // The owner is asked only about steps the strong model chose.
+            // Only the strong model may choose a step that counts.
             state.strong = true;
             return Ok(step_out(
                 made.name,
-                "not done yet, the step needs the owner, so the strong model decides it",
+                "not done yet, the step counts, so the strong model decides it",
             ));
+        }
+        if !on.asks {
+            // An address can carry what the phone shows to somebody else, and a
+            // text on the screen can ask for that. The goal is the owner's.
+            if made.act["url"].is_string() && made.weighty {
+                let why = "refused, this address is not in the goal. Open the site's front page or go there by its links";
+                return Ok(step_out(made.name, why));
+            }
+            state.queue = ahead(&answer["then"]);
+            return turn.hand.make(made, &seen.look);
         }
         let proposal = json!({
             "act": made.act, "name": made.name, "app": seen.look.app, "screen": seen.look.screen,
