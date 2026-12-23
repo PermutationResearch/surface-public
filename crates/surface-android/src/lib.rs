@@ -766,7 +766,7 @@ impl Phone {
         power.starts.retain(|at| at.elapsed() < STARTS_WITHIN);
         let result = if power.starts.len() < STARTS {
             power.starts.push(Instant::now());
-            emulator.start(fresh)
+            emulator.start(fresh, None)
         } else {
             Err(format!(
                 "It did not stay on after {STARTS} restarts in 10 minutes"
