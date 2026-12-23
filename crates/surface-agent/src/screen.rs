@@ -109,6 +109,13 @@ pub fn cut(text: &str, most: usize) -> &str {
 /// How the reason starts when it is the app that wants to know who is there.
 pub const CHECKED: &str = "The app checks who is there";
 
+const PASSWORD: &str = "The app asks for a password.";
+
+/// Whether a task stopped with a reason that `for_person` gave.
+pub fn is_for_person(reason: Option<&str>) -> bool {
+    reason.is_some_and(|reason| reason == PASSWORD || reason.starts_with(CHECKED))
+}
+
 /// Why this screen is for a person. A task never gets past a check that is there
 /// to keep programs out, and never signs in.
 pub fn for_person<'a>(
@@ -116,7 +123,7 @@ pub fn for_person<'a>(
     layers: &[Layer],
 ) -> Option<String> {
     if layers.iter().any(|layer| layer.password) {
-        return Some("The app asks for a password.".into());
+        return Some(PASSWORD.into());
     }
     let mut labels = labels.into_iter().map(str::trim);
     let check = labels.find(|label| CHECKS.iter().any(|is| is.is_match(label)))?;

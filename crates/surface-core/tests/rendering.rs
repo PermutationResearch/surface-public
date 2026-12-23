@@ -102,3 +102,62 @@ fn a_png_is_made_smaller_as_it_is_read() {
     let same = surface_core::shrink_png(&encode_png(&frame), 1000).unwrap();
     assert_eq!(same.pixels, frame.pixels, "never made larger");
 }
+
+/// A picture of two pixels, red then blue, in a box of 40 by 20.
+#[test]
+fn a_picture_fills_its_box_in_the_way_it_is_told() {
+    use surface_core::{AxisSize, Fit, Node, Surface, Widget};
+    let shown = |fit| {
+        let mut s = Surface::new(40.0, 20.0);
+        s.nodes[0].style.background = Some(Color::rgb(255, 255, 255));
+        let mut node = Node::new(Widget::Image {
+            src: "p".into(),
+            w: 40.0,
+            h: 20.0,
+        });
+        node.image = Some(std::sync::Arc::new(Frame {
+            width: 2,
+            height: 4,
+            pixels: [[255, 0, 0, 255], [0, 0, 255, 255]].concat().repeat(4),
+        }));
+        node.style.width = AxisSize::Px(40.0);
+        node.style.height = AxisSize::Px(20.0);
+        node.style.fit = fit;
+        s.add(0, node);
+        surface_core::layout(&mut s);
+        let shot = surface_core::paint(&s, 1.0);
+        move |x, y| {
+            let c = shot.pixel(x, y).unwrap();
+            match (c.r > 200, c.b > 200) {
+                (true, true) => ' ',
+                (true, false) => 'r',
+                (false, true) => 'b',
+                _ => '?',
+            }
+        }
+    };
+    let at = shown(Fit::Stretch);
+    assert_eq!(
+        [at(2, 1), at(17, 18), at(22, 1), at(37, 18)],
+        ['r', 'r', 'b', 'b']
+    );
+    let at = shown(Fit::Contain);
+    assert_eq!(
+        [at(10, 10), at(16, 1), at(23, 18), at(30, 10)],
+        [' ', 'r', 'b', ' ']
+    );
+    let at = shown(Fit::Center);
+    assert_eq!(
+        [at(18, 10), at(19, 10), at(20, 10), at(21, 10)],
+        [' ', 'r', 'b', ' ']
+    );
+    assert_eq!(
+        [at(19, 7), at(19, 8), at(19, 11), at(19, 12)],
+        [' ', 'r', 'r', ' ']
+    );
+    let at = shown(Fit::Repeat);
+    assert_eq!(
+        [at(0, 0), at(1, 9), at(38, 19), at(39, 0)],
+        ['r', 'b', 'r', 'b']
+    );
+}

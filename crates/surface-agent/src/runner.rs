@@ -8,7 +8,7 @@ use crate::{
     sight::{Eyes, Reader},
     step::{step, ways_of, Context, Out, State, Status, Usage},
     stop::Stop,
-    store::{End, Store, Task},
+    store::{Ask, End, Store, Task},
     surface::Surface,
     web::apart,
     Fail,
@@ -97,6 +97,8 @@ struct Inner {
     devices: Mutex<HashMap<String, String>>,
     /// Where Surface has the picture of how a task ended: the phone and the step.
     endings: Mutex<VecDeque<(String, String, u64)>>,
+    /// Tasks whose phone is looked at for the end of a check.
+    watched: Mutex<HashSet<String>>,
 }
 
 pub struct Runner {
@@ -127,6 +129,7 @@ impl Runner {
             changed: Condvar::new(),
             devices: Mutex::default(),
             endings: Mutex::default(),
+            watched: Mutex::default(),
         };
         Ok(Runner {
             inner: Arc::new(inner),
@@ -282,6 +285,9 @@ impl Inner {
                 if let Some(serial) = &task.serial {
                     self.free(&task.id, serial);
                 }
+            } else if task.status == "needs_person" && screen::is_for_person(task.reason.as_deref())
+            {
+                self.watch(task);
             }
         }
         // How a run ended could not be written down, as on a full disk. One that is
@@ -509,6 +515,60 @@ impl Inner {
             self.free(&task.id, serial);
         }
         Ok(())
+    }
+
+    /// Go on by itself once a person has done what this screen asked for. Only
+    /// the phone is looked at here, and nothing on it is touched.
+    fn watch(self: &Arc<Self>, task: Task) {
+        if !lock(&self.watched).insert(task.id.clone()) {
+            return;
+        }
+        let inner = Arc::clone(self);
+        thread::spawn(move || {
+            let gone = catch_unwind(AssertUnwindSafe(|| inner.check_ends(&task)));
+            lock(&inner.watched).remove(&task.id);
+            match gone {
+                Ok(Ok(true)) => inner.poke(),
+                Ok(Ok(false)) => {}
+                Ok(Err(why)) => inner.log(&format!("task {}: {why}", task.id)),
+                Err(_) => inner.log(&format!("task {}: watching its phone broke", task.id)),
+            }
+        });
+    }
+
+    fn check_ends(&self, task: &Task) -> Result<bool, Fail> {
+        let store = &self.with.store;
+        let serial = task.serial.as_deref().unwrap_or_default();
+        let none = Stop::default();
+        let (mut met, mut clear) = (false, 0);
+        loop {
+            thread::sleep(self.with.tick * 2);
+            let now = store.get(&task.id)?;
+            // Someone answered, or the phone was let go.
+            if self.closing() || now.status != "needs_person" || now.hold_until <= store.now() {
+                return Ok(false);
+            }
+            let surface = &self.with.surface;
+            let (look, layers) = match (surface.look(serial, &none), surface.tree(serial, &none)) {
+                (Ok(look), Ok(layers)) => (look, layers),
+                _ => continue,
+            };
+            let lines = screen::read_lines(&look.screen);
+            if screen::for_person(lines.iter().map(|line| line.name.as_str()), &layers).is_some() {
+                (met, clear) = (true, 0);
+                continue;
+            }
+            // A check that only a picture shows cannot be seen to end here.
+            if !met || lines.iter().all(|line| line.name.is_empty()) {
+                continue;
+            }
+            // Between two pages of a check there is a moment without one.
+            clear += 1;
+            if clear >= 3 {
+                store.ask(task.customer, &task.id, Ask::Resume)?;
+                return Ok(true);
+            }
+        }
     }
 
     /// Stop the other phones of an order before all of them run into the same

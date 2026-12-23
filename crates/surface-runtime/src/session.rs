@@ -83,6 +83,8 @@ pub struct Session {
     pub revision: u64,
     pub touched: Option<Touch>,
     pub(crate) keys: Vec<String>,
+    /// The control that a finger is held on, until the next action.
+    pressed: Option<usize>,
     pub(crate) keyboard: Rules,
     pub(crate) history_bytes: usize,
     pub(crate) dropped_actions: u64,
@@ -126,6 +128,7 @@ impl Session {
             revision: 0,
             touched: None,
             keys: Vec::new(),
+            pressed: None,
             keyboard: Rules::default(),
             history_bytes: 0,
             dropped_actions: 0,
@@ -219,8 +222,13 @@ impl Session {
             return self.error("INVALID_ACTION", reason);
         }
         self.touched = None;
-        let report = self.act_json_inner(value);
         let kind = value["type"].as_str().unwrap_or_default();
+        if !matches!(kind, "wait" | "assert") && self.pressed.take().is_some() {
+            if let Err(reason) = self.rebuild(false) {
+                return self.fail(&reason);
+            }
+        }
+        let report = self.act_json_inner(value);
         if !matches!(kind, "wait" | "assert") {
             self.revision = self.revision.saturating_add(1);
         }
@@ -268,7 +276,14 @@ impl Session {
         let kind = value.get("type").and_then(|v| v.as_str()).unwrap_or("");
         let query = query_from(value.get("query"));
         match kind {
-            "tap" => self.tap(value, &query),
+            "tap" => match self.aim(value, &query) {
+                Ok(id) => self.activate(id),
+                Err(why) => why,
+            },
+            "press" => match self.aim(value, &query) {
+                Ok(id) => self.press(id),
+                Err(why) => why,
+            },
             "type" => self.type_text(value, &query),
             "swipe" => self.swipe(value),
             "scroll" => self.scroll(value, &query),
@@ -327,29 +342,40 @@ impl Session {
         self.error("WAIT_TIMEOUT", "condition not met before frame limit")
     }
 
-    fn tap(&mut self, value: &Value, query: &Query) -> ActionReport {
+    /// Put a finger on a control and leave it there. It lets go, without having
+    /// tapped, when the next action comes.
+    fn press(&mut self, id: usize) -> ActionReport {
+        self.pressed = Some(id);
+        match self.rebuild(false) {
+            Ok(()) => self.ok("pressed"),
+            Err(reason) => self.fail(&reason),
+        }
+    }
+
+    /// The control that a touch lands on.
+    fn aim(&mut self, value: &Value, query: &Query) -> Result<usize, ActionReport> {
         let target = if query.is_set() {
             let id = match self.unique(query) {
                 Ok(id) => id,
-                Err((code, msg)) => return self.error(code, msg),
+                Err((code, msg)) => return Err(self.error(code, msg)),
             };
             self.reveal(id);
             if !self.shown(id) {
-                return self.error("NOT_VISIBLE", "target is clipped or hidden");
+                return Err(self.error("NOT_VISIBLE", "target is clipped or hidden"));
             }
             self.touch(id, None);
             if let Some(covered) = self.under_keyboard(id) {
-                return covered;
+                return Err(covered);
             }
             let (x, y) = self.middle(id);
             if let Some(hit) = hit_test(&self.surface, x, y) {
                 let owner = self.action_owner(hit);
                 if let Some(hid) = self.touch_hides_keyboard(hit, owner) {
-                    return hid;
+                    return Err(hid);
                 }
             }
             if !self.reachable(id) {
-                return self.error("NOT_ACTIONABLE", "target has no action or is obstructed");
+                return Err(self.error("NOT_ACTIONABLE", "target has no action or is obstructed"));
             }
             self.action_owner(id)
         } else {
@@ -362,17 +388,14 @@ impl Session {
                 .filter(|&id| self.shown(id));
             self.touch(owner.unwrap_or(self.surface.root), Some((x, y)));
             if self.keyboard_top().is_some_and(|top| y >= top) {
-                return self.error("NOT_ACTIONABLE", UNDER_KEYBOARD);
+                return Err(self.error("NOT_ACTIONABLE", UNDER_KEYBOARD));
             }
             if let Some(hid) = hit.and_then(|hit| self.touch_hides_keyboard(hit, owner)) {
-                return hid;
+                return Err(hid);
             }
             owner
         };
-        match target {
-            Some(id) => self.activate(id),
-            None => self.error("NOT_ACTIONABLE", "tap missed an actionable control"),
-        }
+        target.ok_or_else(|| self.error("NOT_ACTIONABLE", "tap missed an actionable control"))
     }
 
     fn middle(&self, id: usize) -> (f32, f32) {
@@ -810,7 +833,15 @@ impl Session {
     ) -> Result<(Built, Vec<String>), String> {
         let size = (self.device.width, self.device.height);
         let (name, param) = (&route.name, &route.param);
-        let mut built = build(&self.app, name, param, storage, fields, focused, size)?;
+        let mut built = build(
+            &self.app,
+            name,
+            param,
+            storage,
+            fields,
+            (focused, self.pressed),
+            size,
+        )?;
         let keys = crate::observation::keys(&built.surface, name);
         let mut restored = false;
         for (node, key) in built.surface.nodes.iter_mut().zip(&keys) {
@@ -982,8 +1013,10 @@ fn validate_action(value: &Value) -> Result<(), &'static str> {
     }
     let kind = value["type"].as_str().ok_or("missing action type")?;
     let allowed: &[&str] = match kind {
-        "tap" if query && value.get("x").is_none() && value.get("y").is_none() => &["query"],
-        "tap" if !query && number(&value["x"]) && number(&value["y"]) => &["x", "y"],
+        "tap" | "press" if query && value.get("x").is_none() && value.get("y").is_none() => {
+            &["query"]
+        }
+        "tap" | "press" if !query && number(&value["x"]) && number(&value["y"]) => &["x", "y"],
         "type"
             if value["text"].is_string() && value.get("replace").is_none_or(Value::is_boolean) =>
         {
