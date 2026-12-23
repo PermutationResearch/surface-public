@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { bridge, checkSerial, command, parseDevices, parseTree } from "../phones.mjs";
-import { answer, checkGoal, needsYes, parsePlan, planPrompt, step } from "../phone-agent.mjs";
+import { answer, checkGoal, isAsking, needsYes, parsePlan, planPrompt, step } from "../phone-agent.mjs";
 import { isSearch, isWeighty } from "../screen.mjs";
 import { canPost, goalFor } from "../public/post.mjs";
 
@@ -127,7 +127,12 @@ function pretend(xml = chat("Priya")) {
 const plan = (phone, reply, read, asks = true, input = {}) =>
   step(phone, "P1", { goal: "Tell Priya", ...input }, null, async () => JSON.stringify(reply), read ?? (async () => ({ text: [] })), asks);
 
-test("the agent sends by itself, unless the owner wants to be asked", async () => {
+test("the owner is asked unless that is turned off", () => {
+  for (const set of [undefined, "", "1", "no"]) assert.equal(isAsking(set), true);
+  assert.equal(isAsking("0"), false);
+});
+
+test("the agent sends by itself when the owner is not to be asked", async () => {
   const phone = pretend();
   assert.deepEqual(await plan(phone, { action: "tap", id: 2 }, null, false), { done: false, note: 'tap "Send"', log: 'tap "Send"' });
   assert.equal(phone.acts.length, 1);

@@ -1,4 +1,4 @@
-//! The agent does the whole task by itself, unless the owner wants to be asked.
+//! The agent asks before a step that counts, unless the owner turned that off.
 mod common;
 #[path = "common/steps.rs"]
 mod steps;
@@ -20,15 +20,30 @@ fn alone(goal: &str) -> Steps {
 }
 
 #[test]
-fn nobody_is_asked_unless_the_owner_wants_it() {
+fn nobody_is_asked_when_the_owner_turned_it_off() {
     let model = Scripted::new([
         tap(1),
         plan("type", json!({"text": "On my way"})),
         tap(4),
         plan("done", json!({"text": "Sent"})),
     ]);
-    let (desk, _) = Desk::with(&["P1"], model, |options| {
-        // What `Options::new` says, which the other tests turn on.
+    let (desk, _) = Desk::with(&["P1"], model, |options| Options {
+        asks: false,
+        ..options
+    });
+    let id = desk.task("Tell Priya I am on my way");
+    desk.start();
+    desk.reaches(&id, "done");
+    let sends = |act: &&Value| act["n"] == 4;
+    assert_eq!(desk.phones.acts("P1").iter().filter(sends).count(), 1);
+    let last = desk.steps(&id).pop().expect("a step");
+    assert_eq!(last, (r#"tap "Send""#.into(), "done".into()), "it is kept");
+}
+
+#[test]
+fn the_owner_is_asked_when_nothing_else_is_said() {
+    let (desk, _) = Desk::with(&["P1"], Scripted::new([tap(1), tap(4)]), |options| {
+        // What `Options::new` says by itself.
         let Options { asks, .. } = Options::new(
             options.store.clone(),
             options.surface.clone(),
@@ -38,11 +53,8 @@ fn nobody_is_asked_unless_the_owner_wants_it() {
     });
     let id = desk.task("Tell Priya I am on my way");
     desk.start();
-    desk.reaches(&id, "done");
-    let sends = |act: &&Value| act["n"] == 4;
-    assert_eq!(desk.phones.acts("P1").iter().filter(sends).count(), 1);
-    let last = desk.steps(&id).pop().expect("a step");
-    assert_eq!(last, (r#"tap "Send""#.into(), "done".into()), "it is kept");
+    desk.reaches(&id, "waiting");
+    assert!(desk.phones.acts("P1").iter().all(|act| act["n"] != 4));
 }
 
 #[test]

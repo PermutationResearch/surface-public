@@ -57,7 +57,7 @@ impl Options {
             eyes: None,
             monitor: None,
             parallel: 4,
-            asks: false,
+            asks: true,
             hold: Duration::from_secs(15 * 60),
             tick: Duration::from_secs(1),
             retry: Duration::from_secs(1),

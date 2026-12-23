@@ -443,7 +443,7 @@ $('post').onclick=async()=>{
   if(!ready.length)return status(a,'Connect an Android phone first. See Phones.',true);
   const names=JSON.parse(localStorage.getItem('phone-names')||'{}');
   dialog('Post from',[
-   make('p','',goal+' The agent does this without asking again.'),
+   make('p','',goal+' The agent asks you before it posts.'),
    ...ready.map(p=>action(names[p.serial]||p.model+' · '+p.serial,()=>{
     handOver({serial:p.serial,goal,draft});
     window.open('/phones','_blank');
