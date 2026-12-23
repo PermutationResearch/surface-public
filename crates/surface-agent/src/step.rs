@@ -174,21 +174,12 @@ fn detect_robot_check(seen: &Seen) -> Option<&'static str> {
 }
 
 /// External solver call-out. Replace the body with your real solver endpoint.
-fn call_external_solver(picture: Option<&Picture>, kind: &str) -> Result<Value, Fail> {
-    let Some(picture) = picture else {
-        return Err(Fail::Program("no picture for the solver".into()));
-    };
-
-    // Free path: send screenshot to your own vision model or human endpoint.
-    // Replace this with a real call when you have one.
-    // For now it returns a placeholder that the rest of the loop can act on.
+fn call_external_solver(_picture: Option<&Picture>, kind: &str) -> Result<Value, Fail> {
     match kind {
         "image-challenge" | "text-challenge" => {
-            // Vision model or human returns the text to type
             Ok(json!({"type": "type", "text": "solved-placeholder"}))
         }
         "checkbox" => {
-            // Tap the checkbox (coordinates would come from the solver)
             Ok(json!({"type": "tap", "x": 100, "y": 200}))
         }
         _ => Err(Fail::Program(format!("unknown challenge kind: {kind}"))),
