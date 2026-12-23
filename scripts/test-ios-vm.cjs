@@ -3,7 +3,7 @@
 const assert = require("node:assert/strict");
 const { spawn } = require("node:child_process");
 const { once } = require("node:events");
-const { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync } = require("node:fs");
+const { existsSync, mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync } = require("node:fs");
 const { createServer } = require("node:net");
 const { join } = require("node:path");
 const { createInterface } = require("node:readline");
@@ -218,6 +218,72 @@ async function checkInstallPage(url, ipaFile) {
   } finally { await browser.close(); }
 }
 
+// The same phone, as an agent program gets it from `surface mcp`.
+async function checkMcp(binary, url, dir, request) {
+  const mcp = spawn(binary, ["mcp","--url",url,"--agent","mcp-test"], {
+    env:{...process.env, SURFACE_TOKEN:token}, stdio:["pipe","pipe","inherit"]
+  });
+  const lines = createInterface({input:mcp.stdout})[Symbol.asyncIterator]();
+  let id = 0;
+  async function ask(method, params) {
+    mcp.stdin.write(JSON.stringify({jsonrpc:"2.0",id:++id,method,params}) + "\n");
+    const reply = JSON.parse((await lines.next()).value);
+    assert.equal(reply.id,id);
+    assert.ok(reply.result,JSON.stringify(reply));
+    return reply.result;
+  }
+  async function call(name, given={}, failed=false) {
+    const out = await ask("tools/call",{name,arguments:given});
+    assert.equal(out.isError,failed,JSON.stringify(out));
+    return out.content[0].text ?? out.content[0];
+  }
+  const holder = async () => (await (await request(device)).json()).claimed_by;
+  const phone = device.slice(1);
+  await ask("initialize",{protocolVersion:"2025-11-25",capabilities:{},clientInfo:{name:"test",version:"1"}});
+  mcp.stdin.write('{"jsonrpc":"2.0","method":"notifications/initialized"}\n');
+  assert.ok((await ask("tools/list")).tools.some(tool => tool.name === "act"));
+
+  assert.match(await call("phones"),new RegExp(phone + ": .*iOS 26.6.2, on"));
+  assert.match(await call("claim"),new RegExp("^Yours: " + phone));
+  assert.equal(await holder(),"mcp-test");
+  assert.match(await call("look",{phone}),/^Look \d+, .*\n[^]*General/);
+  const before = events.length;
+  const done = await call("act",{phone,actions:[
+    {type:"wait",query:{testID:"general"}}, {type:"tap",query:{testID:"general"}}
+  ]});
+  assert.match(done,/^2 of 2 done: tapped\n\nLook/);
+  assert.deepEqual(events.slice(before),[["input.tap",{x:110,y:40}]]);
+  assert.match(await call("act",{phone,actions:[{type:"assert",query:{label:"Nowhere"}},{type:"home"}]},true),/^0 of 2 done: nothing/);
+  const shot = await call("screenshot",{phone});
+  assert.equal(shot.mimeType,"image/png");
+  assert.ok(Buffer.from(shot.data,"base64").equals(png));
+
+  const app = "org.example.mcp";
+  const saved = await fetch(url+"/v1/android-apps",{method:"POST",body:ipa(app,"17.0"),
+    headers:{Authorization:"Bearer "+token,"Content-Type":"application/octet-stream"}});
+  assert.ok(saved.ok,await saved.text());
+  assert.ok((await call("apps")).includes(app));
+  assert.match(await call("install",{phone,app}),/installed and opened org.example.mcp/);
+  await call("install",{phone,app:"org.example.none"},true);
+  assert.ok(Array.isArray(JSON.parse(await call("crashes",{phone})).crashes));
+  assert.ok(JSON.parse(await call("system_log",{phone,seconds:0.1})).lines);
+
+  // It goes, and its phone is free again.
+  mcp.stdin.end();
+  await once(mcp,"exit");
+  assert.equal(mcp.exitCode,0);
+  assert.equal(await holder(),null);
+
+  // Without the server's key it says so, and leaves none behind.
+  const env = {...process.env, SURFACE_OPTCHAT_DIR:join(dir,"elsewhere")};
+  delete env.SURFACE_TOKEN;
+  const lost = spawn(binary,["mcp","--url",url],{env,stdio:["ignore","ignore","pipe"]});
+  const [why] = await once(createInterface({input:lost.stderr}),"line");
+  assert.match(why,/there is no key in .*elsewhere/);
+  assert.ok(!existsSync(join(dir,"elsewhere")));
+  console.log("MCP passed claims, looks, actions, pictures, installs, reports and leaving");
+}
+
 async function run() {
   const dir = mkdtempSync("/tmp/surface-vm-");
   const folder = join(dir,"Fixture"), path = join(folder,"vphone.sock");
@@ -290,6 +356,7 @@ async function run() {
     if(apps.ok) {
       await checkApps(url,request);
       broken = false;
+      await checkMcp(process.argv[2] || "./target/release/surface",url,dir,request);
       if(browser) await checkInstallPage(url,ipa("org.example.page","17.0"));
     }
     await new Promise(resolve=>host.close(resolve));

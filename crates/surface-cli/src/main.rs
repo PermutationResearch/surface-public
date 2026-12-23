@@ -2,6 +2,7 @@ mod accounts;
 mod apps;
 mod builds;
 mod http;
+mod mcp;
 mod phone_command;
 mod phones;
 mod server;
@@ -46,6 +47,7 @@ fn main() {
             "{}",
             surface_agent::command::run(&args, &data_folder()).unwrap_or_else(fatal)
         ),
+        "mcp" => cmd_mcp(&args).unwrap_or_else(fatal),
         "phone" => {
             // What follows -- is for another program.
             let rest = args.iter().position(|arg| arg == "--");
@@ -84,6 +86,7 @@ fn main() {
             eprintln!("       surface ios status | start | stop | check");
             eprintln!("       surface samsung [--install]");
             eprintln!("       surface agent serve | customer | phone | key …");
+            eprintln!("       surface mcp [--url http://127.0.0.1:8787] [--agent name]");
             eprintln!("       surface run [--spec app.apk|app.ipa|app.json] [--script steps.json] [--device phone] [--png screen.png]");
             eprintln!("       surface render --spec app.json [--device phone] [--png screen.png]");
             eprintln!("       surface chat [--task \"check the lobby ticket\"]");
@@ -126,6 +129,23 @@ fn access_token(root: &Path) -> Result<String, String> {
     }
     Ok(token)
 }
+
+fn cmd_mcp(args: &[String]) -> Result<(), String> {
+    let root = data_folder();
+    // One made here would not be the server's.
+    if env::var_os("SURFACE_TOKEN").is_none() && !root.join("access-token").exists() {
+        return Err(format!(
+            "there is no key in {}. Set SURFACE_OPTCHAT_DIR to the folder that `surface serve` keeps its files in",
+            root.display()
+        ));
+    }
+    let url = flag(args, "--url").unwrap_or_else(|| "http://127.0.0.1:8787".into());
+    let agent = flag(args, "--agent").unwrap_or_else(|| format!("mcp-{}", std::process::id()));
+    mcp::Mcp::new(&url, access_token(&root)?, agent)?
+        .serve(std::io::stdin().lock(), std::io::stdout().lock())
+        .map_err(|why| why.to_string())
+}
+
 fn cmd_serve(args: &[String]) -> Result<(), String> {
     let addr = flag(args, "--bind")
         .unwrap_or_else(|| "127.0.0.1:8787".into())

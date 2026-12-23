@@ -18,6 +18,7 @@ surface-core = { path = "../surface-core" }
 surface-optchat = { path = "../surface-optchat" }
 surface-runtime = { path = "../surface-runtime" }
 surface-webapp = { path = "../surface-webapp" }
+base64 = "0.22"
 getrandom = "0.3"
 httparse = "1"
 rusqlite = { version = "0.32", features = ["bundled"] }
