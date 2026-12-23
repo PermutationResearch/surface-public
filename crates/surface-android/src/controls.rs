@@ -456,6 +456,7 @@ mod tests {
         assert!(check("network", "").is_ok());
         assert!(check("identity", "Exception").is_err());
     }
+
     #[test]
     fn identity_sets_properties() {
         let step = made(
@@ -469,5 +470,3 @@ mod tests {
         assert_eq!(step.done, "model Pixel_7, brand google, name TestPhone");
     }
 }
-
-
