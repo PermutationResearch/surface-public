@@ -169,8 +169,11 @@ fn detect_robot_check(seen: &Seen) -> Option<&'static str> {
 }
 
 /// External solver call-out. Replace the body with your real solver endpoint.
-fn call_external_solver(_picture: Option<&Picture>, _kind: &str) -> Result<Value, Fail> {
-    // Placeholder: return a type action. Wire this to your solver service.
+fn call_external_solver(picture: Option<&Picture>, kind: &str) -> Result<Value, Fail> {
+    let png = picture.map(|p| p.png.as_slice()).unwrap_or(&[]);
+    // POST png (or sitekey extracted from the tree) to the service
+    // wait for the answer
+    // return json!({"type": "type", "text": answer}) or a tap
     Ok(json!({"type": "type", "text": "solved-placeholder"}))
 }
 
