@@ -172,14 +172,15 @@ fn detect_robot_check(seen: &Seen) -> Option<&'static str> {
     if lines.iter().any(|l| is_challenge(l)) {
         Some("image-challenge")
     } else if lines.iter().any(|l| l == "checkbox")
-        && lines.iter().any(|l| l.contains("robot") || l.contains("captcha"))
+        && lines
+            .iter()
+            .any(|l| l.contains("robot") || l.contains("captcha"))
     {
         Some("checkbox")
     } else {
         None
     }
 }
-
 /// External solver call-out. Replace the body with your real solver endpoint.
 fn call_external_solver(_picture: Option<&Picture>, kind: &str) -> Result<Value, Fail> {
     match kind {
