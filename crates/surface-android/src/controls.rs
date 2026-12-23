@@ -252,6 +252,7 @@ fn identity(value: &Value) -> Result<Step, String> {
 
 fn network(value: &Value) -> Result<Step, String> {
     let proxy = word(value, "proxy");
+    eprintln!("proxy = {proxy:?}");
     if proxy.is_empty() {
         return Err("needs proxy".into());
     }
