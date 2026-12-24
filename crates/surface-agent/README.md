@@ -158,6 +158,18 @@ A small local model can read the text from the picture, with where each text is.
 
 Use PaddleOCR unless memory is short. That is one picture, not a benchmark.
 
+### Finding a button by its picture
+
+Some buttons are only a picture, with no name that the phone tells. The model then has to say where to touch from what it sees. `PHONE_AGENT_FINDER` names a decision model that finds such a thing from a few words, such as "the heart button":
+
+```bash
+PHONE_AGENT_FINDER='{"model": "d1-2B", "url": "http://127.0.0.1:8765"}'
+```
+
+It is off unless set. The server speaks OpenRouter's Decisions API, and `keyEnv` names the variable with its key, if it needs one. Each time, the picture of the screen goes to that server. A step that counts, such as Buy, still waits for the owner, unless `PHONE_AGENT_ASK=never` turned that off. When the finder is not sure that the thing is there, or the screen changed meanwhile, nothing is touched and the model is told why.
+
+On 24 December 2026, d1-2B was asked for 37 icon buttons on screens of two real Android apps, Fossify Calendar and Notes. It found 35, said that 2 were not there, and pointed at a wrong place for none. Of 44 things that were not on the screen, it took one for another: the "previous month" arrow for "Back". On a calendar's grid it chose the wrong day for 11 of 42, so it is no use for reading text. Surface reads text without it.
+
 ## iOS Simulators
 
 Surface can also give the agent an iOS Simulator on a Mac with Xcode. Name the booted simulators when starting Surface, by UDID or all with `booted`:
@@ -262,6 +274,7 @@ The alias controls scheduling only. The service cannot verify who is signed into
 | `SURFACE_HEALTH_DB` | none; the database of an account monitor, see below |
 | `PHONE_AGENT_LANGUAGE` | `en-US`, for speech |
 | `PHONE_AGENT_MODEL`, `PHONE_AGENT_EYES`, `PHONE_AGENT_OCR` | Claude; none; none. See above. |
+| `PHONE_AGENT_FINDER` | none; see [Finding a button by its picture](#finding-a-button-by-its-picture) |
 | `SURFACE_URL` | `http://127.0.0.1:8787` |
 | `SURFACE_TOKEN`, or `SURFACE_OPTCHAT_DIR` with the `access-token` file | `var/optchat` |
 
@@ -270,3 +283,24 @@ The alias controls scheduling only. The service cannot verify who is signed into
 `cargo test -p surface-agent` runs the tests against a pretend phone service and a scripted model.
 
 By hand, on an Android 14 emulator with a person answering in the model's place: a text message was written, approved and sent, with the program killed half way, and a password screen stopped the task. VisionPsy2 as the eyes was tried on pictures, not on a phone. Ollama answered in the required format with `qwen2.5:1.5b`, a text model too small to decide well: its steps were refused by the rules. A request to Anthropic's own service has only been tried with a made-up key, which it refused as it should; the full exchange is tested against a pretend one.
+
+## Comparing decision models
+
+A decision model writes no text: it gives the chance that a statement about a picture is true, or a box around a thing in it. `scripts/compare-decisions.py` tests whether one could do part of the agent's looking. It paints 114 made-up screens whose answers are known, and asks a model over OpenRouter's Decisions API, or Claude in the words of the agent's own check. The agent uses one only to [find a button by its picture](#finding-a-button-by-its-picture).
+
+```bash
+python3 scripts/compare-decisions.py make ~/decision-screens --surface target/release/surface
+python3 scripts/compare-decisions.py claude ~/decision-screens
+OPENROUTER_API_KEY=... python3 scripts/compare-decisions.py ask ~/decision-screens --model liquid/d1.3
+python3 scripts/compare-decisions.py ask ~/decision-screens --model d1-2B --url http://127.0.0.1:8765
+python3 scripts/compare-decisions.py report ~/decision-screens
+```
+
+On 24 December 2026:
+
+| Model | Statements right | Wrong yes | Wrong no | Things found | Median time |
+|---|---|---|---|---|---|
+| Claude Opus 5.5, medium effort | 104 of 104 | 0 | 0 | not asked | 3.3 s |
+| LiquidAI d1-2B, on 8 CPU cores | 92 of 104 | 12 | 0 | 37 of 37 | 0.8 s |
+
+d1-2B missed the one-letter difference between two people's names in all four tries, three times with over 90% certainty. Its other eight mistakes were near 50%. The screens are simple and painted by Surface, so scores on real apps may be lower.

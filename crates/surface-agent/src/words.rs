@@ -189,8 +189,12 @@ pub struct Known<'a> {
     pub told: &'a str,
     /// How far places on the picture go, when there is one.
     pub size: Option<(i64, i64)>,
+    /// Whether a small model finds on the picture what is told in words.
+    pub finds: bool,
     pub notes: &'a [Note],
 }
+
+const FINDS: &str = r#"A small model can find things on the picture for you, such as icons that no line names. When no line fits, use tap or long_press with line, x and y at 0, and say in "text" what to touch: how it looks, what it does, and where it is when there are several, such as "the heart button under the first photo". Prefer a line when one fits."#;
 
 pub fn prompt(known: &Known) -> String {
     let Known {
@@ -251,6 +255,7 @@ pub fn prompt(known: &Known) -> String {
             None if look.screen.is_empty() => String::new(),
             None => "There is no picture, so act on the lines by their numbers.".into(),
         },
+        if known.finds { FINDS.into() } else { String::new() },
     ];
     parts
         .into_iter()

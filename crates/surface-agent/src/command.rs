@@ -4,7 +4,7 @@ use crate::{
     monitor::Monitor,
     runner::{models, Options, Runner},
     server::Server,
-    sight::{make_eyes, make_reader},
+    sight::{make_eyes, make_finder, make_reader},
     store::{lock_folder, make_folder, Customer, Refused, Store},
     surface::{Surface, Token},
     voice::Voice,
@@ -189,6 +189,13 @@ fn serve(folder: &Path, tokens: &Path) -> Result<String, String> {
         .map(make_reader)
         .transpose()?;
     let eyes = make("PHONE_AGENT_EYES", false)?.map(make_eyes);
+    let finder = json("PHONE_AGENT_FINDER")?
+        .map(|value| {
+            let settings = serde_json::from_value(value).map_err(|why| why.to_string())?;
+            make_finder(settings, &from_env)
+        })
+        .transpose()
+        .map_err(|why| format!("PHONE_AGENT_FINDER: {why}"))?;
     let fast = make("PHONE_AGENT_FAST", eyes.is_some())?.map(Arc::from);
     let port = number("PHONE_AGENT_PORT", 8792, 1, 65535)?;
     let parallel = number("PHONE_AGENT_PARALLEL", 4, 1, 100)?;
@@ -219,6 +226,7 @@ fn serve(folder: &Path, tokens: &Path) -> Result<String, String> {
         fast,
         reader,
         eyes,
+        finder,
         monitor: var("SURFACE_HEALTH_DB").map(Monitor::new),
         parallel: parallel as usize,
         hold: Duration::from_secs(hold * 60),
