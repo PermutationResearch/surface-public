@@ -830,3 +830,48 @@ fn a_jsx_screen_keeps_its_margins() {
     close(b.y - a.y, 50.0, "20 high and 30 below");
     close(b.x - a.x, 7.0, "left margin");
 }
+
+#[test]
+fn reversed_directions_lay_out_from_the_other_end() {
+    let three = |style: Value| {
+        let child = |id| view(id, json!({"width": 100, "height": 20}));
+        let children = [child("a"), child("b"), child("c")];
+        let mut outer = view("outer", style);
+        outer["children"] = json!(children);
+        let s = open(outer);
+        ["a", "b", "c"].map(|id| (frame(&s, id).x, frame(&s, id).y))
+    };
+    let row = three(json!({"flexDirection": "row-reverse", "width": 390}));
+    assert_eq!(row, [(290.0, 0.0), (190.0, 0.0), (90.0, 0.0)]);
+    let column = three(json!({"flexDirection": "column-reverse", "height": 100}));
+    assert_eq!(column, [(0.0, 80.0), (0.0, 60.0), (0.0, 40.0)]);
+    let wrap = three(json!({"flexDirection": "row", "flexWrap": "wrap-reverse", "width": 250}));
+    assert_eq!(wrap, [(0.0, 20.0), (100.0, 20.0), (0.0, 0.0)]);
+}
+
+#[test]
+fn a_held_press_shows_the_pressed_look_until_the_next_action() {
+    let source = r##"<View><Pressable testID="go" onPress="go:Screen" style={({pressed}) =>
+        [{height: 60, backgroundColor: "#ffffff"}, pressed && {backgroundColor: "#ff0000"}]}>
+        <Text>Go</Text></Pressable></View>"##;
+    let app = load_source("Home.tsx", source).unwrap();
+    let mut s = Session::open(app, "phone").unwrap();
+    let red = |s: &Session| {
+        let at = frame(s, "go");
+        let shot = surface_core::paint(&s.surface, 1.0);
+        shot.pixel(at.x as i32 + 200, at.y as i32 + 30).unwrap().g == 0
+    };
+    assert!(!red(&s));
+    let press = json!({"type": "press", "query": {"testID": "go"}});
+    let report = s.act_json(&press, true);
+    assert!(report.ok, "{}", report.detail);
+    assert_eq!(report.nav.len(), 1, "it is held, not tapped");
+    assert!(red(&s));
+    assert!(s.act_json(&json!({"type": "wait", "frames": 2}), true).ok);
+    assert!(red(&s), "waiting does not let go");
+    let memory = json!({"type": "memory", "key": "k", "value": 1});
+    assert!(s.act_json(&memory, true).ok);
+    assert!(!red(&s));
+    let nobody = json!({"type": "press", "query": {"testID": "none"}});
+    assert!(!s.act_json(&nobody, true).ok);
+}

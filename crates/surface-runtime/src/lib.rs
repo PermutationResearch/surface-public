@@ -6,6 +6,7 @@
 //! as a tool.
 
 pub mod build;
+mod compose;
 mod history;
 mod images;
 pub mod keyboard;
@@ -83,10 +84,12 @@ mod tests {
     }
 
     #[test]
-    fn kotlin_source_is_a_compose_stub() {
-        let app = load_source("Home.kt", "fun Home() { Text(\"Hi\") }").unwrap();
-        let session = Session::open(app, "phone").unwrap();
-        assert!(session.missing.iter().any(|api| api == "Compose"));
+    fn kotlin_source_opens_as_a_screen_and_names_what_it_lacks() {
+        let source = "fun Home() { Column { Text(\"Hi\") ; Map() } }";
+        let session = Session::open(load_source("Home.kt", source).unwrap(), "phone").unwrap();
+        assert_eq!(session.missing, ["Map"]);
+        let shown = session.surface.nodes.iter().any(|node| node.label == "Hi");
+        assert!(shown);
     }
 
     #[test]

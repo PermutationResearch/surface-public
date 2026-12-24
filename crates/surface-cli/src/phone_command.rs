@@ -14,9 +14,10 @@ use crate::flag;
 const BOOT_LIMIT: Duration = Duration::from_secs(360);
 
 pub const USAGE: &str = "usage: surface phone list
-       surface phone start NAME [--small | --lite] [--slim] [--window] [--force]
+       surface phone start NAME... [--small | --lite] [--slim] [--window] [--force]
        surface phone run [--small | --lite] [--slim] [--window] [--force] -- COMMAND...
-       surface phone stop NAME
+       surface phone stop NAME... | --all
+       surface phone copy NAME [NEW-NAME...]
        surface phone slim NAME [--keep maps,messages] [--restart]
        surface phone unslim NAME";
 
@@ -29,12 +30,38 @@ pub fn run(phones: &Phones, args: &[String]) -> Result<String, String> {
             Ok(list(&phones.computer()?))
         }
         Some("start") if !name.is_empty() => {
-            let id = start(phones, name, args, false)?;
-            Ok(format!("{name} is ready as {id}"))
+            let names = names(args);
+            // Asked for together, so that Surface starts as many as fit at once.
+            let asked: Vec<_> = names
+                .iter()
+                .map(|name| ask(phones, name, args, false))
+                .collect();
+            let started = names.iter().zip(asked).map(|(name, asked)| {
+                let id = asked.and_then(|()| ready(phones, name, args, false))?;
+                Ok(format!("{name} is ready as {id}"))
+            });
+            all(started)
         }
-        Some("stop") if !name.is_empty() => {
-            find(phones, name)?.stop()?;
-            Ok(format!("{name} is off"))
+        Some("stop") if is("--all") => {
+            phones.look();
+            let computer = phones.computer()?;
+            let on = computer["phones"].as_array().into_iter().flatten();
+            let on = on.filter(|phone| phone["state"] == "on");
+            let names: Vec<&str> = on.filter_map(|phone| phone["name"].as_str()).collect();
+            match names.is_empty() {
+                true => Ok("no phone is on".into()),
+                false => all(names.iter().map(|name| stop(phones, name))),
+            }
+        }
+        Some("stop") if !name.is_empty() => all(names(args).iter().map(|name| stop(phones, name))),
+        Some("copy") if !name.is_empty() => {
+            phones.look();
+            let new = names(&args[1..]);
+            let new = if new.is_empty() { vec![""] } else { new };
+            all(new.iter().map(|to| {
+                let to = phones.copy(name, to)?;
+                Ok(format!("{to} is a copy of {name}"))
+            }))
         }
         Some("slim") if !name.is_empty() => {
             let keep = flag(args, "--keep").unwrap_or_default();
@@ -55,18 +82,57 @@ pub fn run(phones: &Phones, args: &[String]) -> Result<String, String> {
     }
 }
 
+/// The names after the first word, up to the options.
+fn names(args: &[String]) -> Vec<&str> {
+    let names = args.iter().skip(1).map(String::as_str);
+    names.take_while(|name| !name.starts_with('-')).collect()
+}
+
+/// Every phone gets its turn. The failures are told after what went well.
+fn all(each: impl Iterator<Item = Result<String, String>>) -> Result<String, String> {
+    let (mut done, mut failed) = (Vec::new(), Vec::new());
+    for one in each {
+        match one {
+            Ok(line) => done.push(line),
+            Err(why) => failed.push(why),
+        }
+    }
+    if failed.is_empty() {
+        return Ok(done.join("\n"));
+    }
+    done.extend(failed);
+    Err(done.join("\n"))
+}
+
+fn stop(phones: &Phones, name: &str) -> Result<String, String> {
+    phones.look();
+    phones.stop(name).map_err(|why| format!("{name}: {why}"))?;
+    Ok(format!("{name} is off"))
+}
+
 /// Start a phone and stay until it can be used. Returns its id.
 fn start(phones: &Phones, name: &str, args: &[String], once: bool) -> Result<String, String> {
+    ask(phones, name, args, once)?;
+    ready(phones, name, args, once)
+}
+
+fn ask(phones: &Phones, name: &str, args: &[String], once: bool) -> Result<(), String> {
     let is = |name: &str| args.iter().any(|arg| arg == name);
     phones.look();
     let start = phones
         .start(&json!({"name": name, "window": is("--window"), "force": is("--force"), "small": is("--small"), "lite": is("--lite"), "once": once}))?;
     if let Start::Waiting(why) = start {
-        eprintln!("{name} waits for memory, --force starts it anyway: {why}");
-        while phones.waiting(name).is_some() {
-            sleep(Duration::from_secs(3));
-            phones.start_waiting();
-        }
+        eprintln!("{name} waits, --force starts it anyway: {why}");
+    }
+    Ok(())
+}
+
+/// Stay until a phone that was asked for can be used.
+fn ready(phones: &Phones, name: &str, args: &[String], once: bool) -> Result<String, String> {
+    let is = |name: &str| args.iter().any(|arg| arg == name);
+    while phones.waiting(name).is_some() {
+        sleep(Duration::from_secs(3));
+        phones.start_waiting();
     }
     eprintln!("starting {name}");
     let samsung = phones.is_samsung(name);
@@ -210,6 +276,20 @@ fn list(computer: &Value) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn one_that_fails_does_not_hide_the_others() {
+        let args = ["start", "A", "B", "--slim"].map(String::from);
+        assert_eq!(names(&args), ["A", "B"]);
+        assert!(names(&args[..1]).is_empty());
+        let ok = |name: &str| Ok(format!("{name} is off"));
+        assert_eq!(
+            all([ok("A"), ok("B")].into_iter()).unwrap(),
+            "A is off\nB is off"
+        );
+        let some = all([ok("A"), Err("B is not on".into()), ok("C")].into_iter());
+        assert_eq!(some.unwrap_err(), "A is off\nC is off\nB is not on");
+    }
 
     #[test]
     fn the_list_says_what_is_on_and_what_fits() {

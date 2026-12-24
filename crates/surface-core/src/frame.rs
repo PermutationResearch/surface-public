@@ -183,6 +183,96 @@ pub(crate) fn check_size(width: u32, height: u32) -> Result<(), String> {
     Ok(())
 }
 
+/// How a PNG writes its pixels down.
+#[derive(Default)]
+struct Kind {
+    bits: u8,
+    color: u8,
+    palette: Vec<[u8; 3]>,
+    /// The opacity of each colour of the palette, or the one colour that is clear.
+    clear: Vec<u8>,
+}
+
+impl Kind {
+    fn new(bits: u8, color: u8) -> Result<Self, String> {
+        let known = match color {
+            0 => matches!(bits, 1 | 2 | 4 | 8 | 16),
+            3 => matches!(bits, 1 | 2 | 4 | 8),
+            2 | 4 | 6 => matches!(bits, 8 | 16),
+            _ => false,
+        };
+        match known {
+            true => Ok(Self {
+                bits,
+                color,
+                ..Self::default()
+            }),
+            false => Err(format!("no PNG has colour type {color} with {bits} bits")),
+        }
+    }
+
+    fn channels(&self) -> usize {
+        match self.color {
+            2 => 3,
+            4 => 2,
+            6 => 4,
+            _ => 1,
+        }
+    }
+
+    /// A row as 8-bit RGBA. Of 16 bits the upper 8 are kept.
+    fn widen(&self, row: &[u8], width: usize, out: &mut Vec<u8>) -> Result<(), String> {
+        out.clear();
+        let bits = usize::from(self.bits);
+        let value = |at: usize| match bits {
+            16 => u16::from_be_bytes([row[at * 2], row[at * 2 + 1]]),
+            8 => u16::from(row[at]),
+            _ => {
+                let place = at * bits;
+                u16::from(row[place / 8] >> (8 - bits - place % 8)) & ((1 << bits) - 1)
+            }
+        };
+        let shown = |value: u16| match bits {
+            16 => (value >> 8) as u8,
+            _ => (u32::from(value) * 255 / ((1 << bits) - 1)) as u8,
+        };
+        let channels = self.channels();
+        for pixel in 0..width {
+            let part = |channel: usize| value(pixel * channels + channel);
+            let is_clear = |count: usize| {
+                let clear = self.clear.as_chunks::<2>().0;
+                clear.len() == count
+                    && (0..count).all(|at| u16::from_be_bytes(clear[at]) == part(at))
+            };
+            let alpha = |clear: bool| if clear { 0 } else { 255 };
+            out.extend(match self.color {
+                0 => {
+                    let gray = shown(part(0));
+                    [gray, gray, gray, alpha(is_clear(1))]
+                }
+                2 => {
+                    let [r, g, b] = [0, 1, 2].map(|at| shown(part(at)));
+                    [r, g, b, alpha(is_clear(3))]
+                }
+                3 => {
+                    let at = usize::from(part(0));
+                    let [r, g, b] = *self
+                        .palette
+                        .get(at)
+                        .ok_or("PNG colour not in its palette")?;
+                    [r, g, b, self.clear.get(at).copied().unwrap_or(255)]
+                }
+                4 => {
+                    let gray = shown(part(0));
+                    [gray, gray, gray, shown(part(1))]
+                }
+                _ => [0, 1, 2, 3].map(|at| shown(part(at))),
+            });
+        }
+        Ok(())
+    }
+}
+
 /// Hand over a PNG's rows one by one, so that a large one is never held whole.
 /// `start` gets its size first.
 fn read_png<T>(
@@ -198,6 +288,7 @@ fn read_png<T>(
     }
     let mut width = 0u32;
     let mut height = 0u32;
+    let mut kind_of = Kind::default();
     let mut idat = Vec::new();
     let mut rest = &bytes[8..];
     loop {
@@ -216,9 +307,10 @@ fn read_png<T>(
         rest = &rest[12 + len..];
         match kind {
             b"IHDR" if width == 0 => {
-                if data.len() != 13 || data[8..] != [8, 6, 0, 0, 0] {
-                    return Err("PNG must be non-interlaced 8-bit RGBA".into());
+                if data.len() != 13 || data[10..] != [0, 0, 0] {
+                    return Err("PNG must not be interlaced".into());
                 }
+                kind_of = Kind::new(data[8], data[9])?;
                 width = u32::from_be_bytes(data[..4].try_into().unwrap());
                 height = u32::from_be_bytes(data[4..8].try_into().unwrap());
                 check_size(width, height)?;
@@ -226,7 +318,10 @@ fn read_png<T>(
             _ if width == 0 => return Err("missing IHDR".into()),
             b"IDAT" => idat.extend_from_slice(data),
             b"IEND" if data.is_empty() && rest.is_empty() && !idat.is_empty() => break,
-            b"PLTE" => {}
+            b"PLTE" if data.len().is_multiple_of(3) && data.len() <= 768 => {
+                kind_of.palette = data.as_chunks::<3>().0.to_vec();
+            }
+            b"tRNS" => kind_of.clear = data.to_vec(),
             _ if kind[0].is_ascii_lowercase() => {}
             _ => return Err("unexpected critical PNG chunk".into()),
         }
@@ -237,14 +332,24 @@ fn read_png<T>(
         ErrorKind::UnexpectedEof => "PNG pixel length mismatch".into(),
         _ => err.to_string(),
     };
-    let mut row = vec![0; width as usize * 4];
+    if kind_of.color == 3 && kind_of.palette.is_empty() {
+        return Err("PNG has no palette".into());
+    }
+    let bits = kind_of.channels() * usize::from(kind_of.bits);
+    let mut row = vec![0; (width as usize * bits).div_ceil(8)];
     let mut above = row.clone();
+    let mut full = Vec::with_capacity(width as usize * 4);
     for _ in 0..height {
         let mut filter = [0];
         pixels.read_exact(&mut filter).map_err(wrong)?;
         pixels.read_exact(&mut row).map_err(wrong)?;
-        unfilter(filter[0], &mut row, &above)?;
-        take(&mut out, &row);
+        unfilter(filter[0], &mut row, &above, bits.div_ceil(8))?;
+        if kind_of.color == 6 && kind_of.bits == 8 {
+            take(&mut out, &row);
+        } else {
+            kind_of.widen(&row, width as usize, &mut full)?;
+            take(&mut out, &full);
+        }
         std::mem::swap(&mut row, &mut above);
     }
     if pixels.read(&mut [0]).map_err(wrong)? != 0 {
@@ -334,11 +439,11 @@ pub fn shrink_png(bytes: &[u8], side: u32) -> Result<Frame, String> {
 }
 
 /// Undo what was done to a row to make it compress better.
-fn unfilter(filter: u8, row: &mut [u8], above: &[u8]) -> Result<(), String> {
+fn unfilter(filter: u8, row: &mut [u8], above: &[u8], step: usize) -> Result<(), String> {
     for i in 0..row.len() {
-        let (left, corner) = match i {
-            0..=3 => (0, 0),
-            _ => (row[i - 4], above[i - 4]),
+        let (left, corner) = match i.checked_sub(step) {
+            None => (0, 0),
+            Some(before) => (row[before], above[before]),
         };
         let guess = match filter {
             0 => break,
@@ -405,6 +510,78 @@ fn crc32(data: &[u8]) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A PNG with these rows, each with its filter in front.
+    fn png(bits: u8, color: u8, more: &[(&[u8; 4], &[u8])], width: u32, rows: &[&[u8]]) -> Vec<u8> {
+        let mut out = b"\x89PNG\r\n\x1a\n".to_vec();
+        let height = rows.len() as u32;
+        let head = [
+            &width.to_be_bytes()[..],
+            &height.to_be_bytes(),
+            &[bits, color, 0, 0, 0],
+        ];
+        out.extend(chunk(b"IHDR", &head.concat()));
+        for (kind, data) in more {
+            out.extend(chunk(kind, data));
+        }
+        out.extend(chunk(b"IDAT", &compress(&rows.concat())));
+        out.extend(chunk(b"IEND", &[]));
+        out
+    }
+
+    #[test]
+    fn every_kind_of_png_pixel_becomes_rgba() {
+        let is = |bytes: Vec<u8>, pixels: &[[u8; 4]]| {
+            assert_eq!(decode_png(&bytes).unwrap().pixels, pixels.concat());
+        };
+        let colors: &[u8] = &[1, 2, 3, 40, 50, 60, 7, 8, 9];
+        let palette = [(b"PLTE", colors), (b"tRNS", &[0, 128])];
+        // Two bits each: 0, 1, 2, then 2 in a byte of its own.
+        is(
+            png(2, 3, &palette, 5, &[&[0, 0b0001_1001, 0b1000_0000]]),
+            &[
+                [1, 2, 3, 0],
+                [40, 50, 60, 128],
+                [7, 8, 9, 255],
+                [40, 50, 60, 128],
+                [7, 8, 9, 255],
+            ],
+        );
+        // Each byte is what is added to the pixel before it, three back.
+        is(
+            png(8, 2, &[], 2, &[&[1, 10, 20, 30, 1, 1, 1]]),
+            &[[10, 20, 30, 255], [11, 21, 31, 255]],
+        );
+        is(
+            png(1, 0, &[], 3, &[&[0, 0b1010_0000]]),
+            &[[255; 4], [0, 0, 0, 255], [255; 4]],
+        );
+        is(
+            png(8, 0, &[(b"tRNS", &[0, 9])], 2, &[&[0, 9, 8]]),
+            &[[9, 9, 9, 0], [8, 8, 8, 255]],
+        );
+        is(png(8, 4, &[], 1, &[&[0, 70, 30]]), &[[70, 70, 70, 30]]);
+        is(
+            png(16, 6, &[], 1, &[&[0, 1, 9, 2, 9, 3, 9, 4, 9]]),
+            &[[1, 2, 3, 4]],
+        );
+    }
+
+    #[test]
+    fn a_png_that_lies_about_its_pixels_is_refused() {
+        assert!(
+            decode_png(&png(8, 3, &[], 1, &[&[0, 0]])).is_err(),
+            "no palette"
+        );
+        let one: &[u8] = &[1, 2, 3];
+        let outside = png(8, 3, &[(b"PLTE", one)], 1, &[&[0, 1]]);
+        assert!(decode_png(&outside).is_err());
+        assert!(decode_png(&png(4, 2, &[], 1, &[&[0, 0, 0]])).is_err());
+        assert!(
+            decode_png(&png(8, 2, &[], 2, &[&[0, 1, 2, 3]])).is_err(),
+            "too short"
+        );
+    }
 
     #[test]
     fn png_round_trip_preserves_a_pixel() {

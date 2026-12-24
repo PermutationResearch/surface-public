@@ -105,6 +105,11 @@ pub fn sweep(sdk: &Sdk) -> Vec<Result<String, String>> {
     Place::of(sdk).map_or_else(|why| vec![Err(why)], |place| place.sweep())
 }
 
+/// Whether an emulator has this phone on, whoever started it.
+pub(crate) fn is_running(sdk: &Sdk, name: &str) -> Result<bool, String> {
+    Place::of(sdk)?.end(name, End::Look)
+}
+
 /// Whether the phone in this folder is one to throw away. Surface does not start
 /// such a phone again after a crash: its run should see that it crashed.
 pub(crate) fn is_marked(folder: &Path) -> bool {
