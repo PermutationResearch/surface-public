@@ -233,11 +233,11 @@ fn serve(folder: &Path, tokens: &Path) -> Result<String, String> {
         voice,
         log,
     });
-    println!("phone-agent listens on http://127.0.0.1:{port}");
+    println!("Surface agent listens on http://127.0.0.1:{port}");
     thread::spawn(move || server.serve(&listener));
     signals.wait();
     runner.close();
-    Ok("phone-agent stopped.".into())
+    Ok("Surface agent stopped.".into())
 }
 
 /// Ctrl-C and a plain `kill`, kept until this program has put its phones back.

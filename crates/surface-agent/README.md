@@ -1,4 +1,4 @@
-# Phone agent
+# Surface agent
 
 Give a goal, such as "Find out when the plumber comes", and a model works on a real Android phone until it is reached. It looks at the screen, takes one step, looks again, and has its result checked before it reports it. Tasks wait in a saved queue, so they survive a restart, and customers give and follow them over HTTP.
 
