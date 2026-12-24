@@ -41,6 +41,8 @@ pub struct Options {
     pub tick: Duration,
     pub retry: Duration,
     pub settle: Duration,
+    /// Ask before every step that counts, not only before the serious ones.
+    pub ask_every: bool,
     pub log: Box<dyn Fn(&str) + Send + Sync>,
 }
 
@@ -59,6 +61,7 @@ impl Options {
             tick: Duration::from_secs(1),
             retry: Duration::from_secs(1),
             settle: Duration::from_millis(400),
+            ask_every: false,
             log: Box::new(|line| eprintln!("{line}")),
         }
     }
@@ -646,6 +649,7 @@ impl Inner {
             agent: &agent,
             stop,
             settle: self.with.settle,
+            ask_every: self.with.ask_every,
             notes_for: &|app| Ok(store.notes_for(task.customer, app, device.as_deref())?),
         };
         let mut begin = |text: &str, reached: &State| {

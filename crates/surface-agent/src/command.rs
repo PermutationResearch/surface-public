@@ -193,6 +193,11 @@ fn serve(folder: &Path, tokens: &Path) -> Result<String, String> {
     let port = number("PHONE_AGENT_PORT", 8792, 1, 65535)?;
     let parallel = number("PHONE_AGENT_PARALLEL", 4, 1, 100)?;
     let hold = number("PHONE_AGENT_HOLD_MINUTES", 15, 1, 55)?;
+    let ask_every = match var("PHONE_AGENT_ASK").as_deref() {
+        None | Some("serious") => false,
+        Some("every") => true,
+        Some(_) => return Err("PHONE_AGENT_ASK is serious or every".into()),
+    };
     // Say at once that a key is missing, rather than at the first task.
     if let Err(why) = model.make(eyes.is_some(), &from_env) {
         eprintln!("{why}. Tasks of customers without a model of their own will wait for it.");
@@ -216,6 +221,7 @@ fn serve(folder: &Path, tokens: &Path) -> Result<String, String> {
         monitor: var("SURFACE_HEALTH_DB").map(Monitor::new),
         parallel: parallel as usize,
         hold: Duration::from_secs(hold * 60),
+        ask_every,
         ..Options::new(Arc::clone(&store), Arc::clone(&surface), models)
     })?);
     runner.start().map_err(|why| why.to_string())?;
