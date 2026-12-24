@@ -38,6 +38,7 @@ pub struct Steps {
     pub eyes: Option<Eyes>,
     pub finder: Option<Finder>,
     pub settle: Duration,
+    pub asks: bool,
     pub ask_every: bool,
 }
 
@@ -69,6 +70,7 @@ impl Steps {
             eyes: None,
             finder: None,
             settle: Duration::from_millis(1),
+            asks: true,
             ask_every: true,
         }
     }
@@ -82,6 +84,7 @@ impl Steps {
             goal: &self.goal,
             past: &self.past,
             approved: None,
+            asks: self.asks,
             surface: &self.surface,
             model,
             fast: self.fast.as_deref().map(|fast| fast as &dyn Model),

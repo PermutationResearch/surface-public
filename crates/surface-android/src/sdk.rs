@@ -110,7 +110,7 @@ pub fn short_of_memory(plan: Plan, how: How, memory: Option<Memory>) -> Option<S
 /// Linux inside Windows.
 pub(crate) struct Home {
     pub(crate) here: PathBuf,
-    theirs: String,
+    pub(crate) theirs: String,
 }
 
 impl Sdk {

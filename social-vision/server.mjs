@@ -16,6 +16,7 @@ const files = new Map([
   ["/style.css", "style.css"],
   ["/phones", "phones.html"],
   ["/wall.mjs", "wall.mjs"],
+  ["/post.mjs", "post.mjs"],
 ]);
 import { photos, photo } from "./public/art.mjs";
 for(const key of photos) files.set(photo(key),photo(key).slice(1));

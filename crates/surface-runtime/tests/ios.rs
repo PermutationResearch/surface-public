@@ -147,7 +147,7 @@ fn a_contained_picture_leaves_the_background_beside_it() {
     }));
     node.style.background = Some(Color::rgb(255, 255, 255));
     node.style.height = AxisSize::Px(20.0);
-    node.style.contain = true;
+    node.style.fit = surface_core::Fit::Contain;
     s.add(0, node);
     layout(&mut s);
     let picture = paint(&s, 1.0);

@@ -46,6 +46,7 @@ impl Server {
         let options = Options {
             tick: Duration::from_millis(10),
             settle: Duration::from_millis(1),
+            asks: true,
             log: Box::new(|_| {}),
             ask_every: true,
             ..Options::new(

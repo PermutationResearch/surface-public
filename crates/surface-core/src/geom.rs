@@ -105,6 +105,22 @@ pub enum Direction {
     Row,
 }
 
+/// How a picture fills its box.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Fit {
+    /// The middle of the picture fills it.
+    #[default]
+    Cover,
+    /// The whole picture, with the background beside it.
+    Contain,
+    /// The whole picture, pulled to the shape of the box.
+    Stretch,
+    /// In the middle and as large as it is, or smaller when it does not fit.
+    Center,
+    /// As large as it is, again and again, from the top left.
+    Repeat,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum AxisSize {
     Auto,
@@ -238,9 +254,11 @@ pub struct Style {
     /// A node with a higher number is drawn over its siblings with a lower one,
     /// and touched first. Equal ones keep their order.
     pub z_index: i32,
-    /// Shows a whole picture in the middle of its box, with the background beside
-    /// it, instead of filling the box with the middle of the picture.
-    pub contain: bool,
+    pub fit: Fit,
+    /// The first child is at the end of the direction, and so on back.
+    pub reversed: bool,
+    /// Lines that wrap follow each other the other way.
+    pub wrap_reversed: bool,
     /// A text field with no look of its own, as on a phone: no background, no
     /// border, as tall as its line, and the words in the middle.
     pub plain_field: bool,
@@ -294,7 +312,9 @@ impl Default for Style {
             max_lines: None,
             opacity: 1.0,
             z_index: 0,
-            contain: false,
+            fit: Fit::Cover,
+            reversed: false,
+            wrap_reversed: false,
             plain_field: false,
             apple_text: false,
             phone_pixels: 1,

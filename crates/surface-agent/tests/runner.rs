@@ -69,6 +69,7 @@ fn runner(store: &Arc<Store>, surface: &Arc<Surface>, model: &Arc<Scripted>) -> 
         tick: Duration::from_millis(10),
         retry: Duration::from_millis(1),
         settle: Duration::from_millis(1),
+        asks: true,
         log: Box::new(|_| {}),
         ask_every: true,
         ..Options::new(
@@ -970,4 +971,22 @@ fn a_task_whose_end_could_not_be_written_down_does_not_run_for_ever() {
     let reason = reach(&desk.store, &id, "needs_person").reason.unwrap();
     assert!(reason.contains("program failed"), "{reason}");
     runner.close();
+}
+
+#[test]
+fn a_task_goes_on_by_itself_when_a_person_has_done_the_check() {
+    let done = || plan("done", json!({"text": "Four"}));
+    let (desk, model) = Desk::new(&["P1"], Scripted::new([tap(3), done(), done()]));
+    let id = task(&desk, "Get in");
+    desk.start();
+    let reason = reach(&desk.store, &id, "needs_person").reason.unwrap();
+    assert!(reason.contains("not a robot"), "{reason}");
+    // It waits as long as the check is there, and touches nothing.
+    std::thread::sleep(Duration::from_millis(400));
+    assert_eq!(desk.store.get(&id).unwrap().status, "needs_person");
+    assert_eq!(desk.phones.acts("P1").len(), 1);
+    assert_eq!(model.asked().len(), 1);
+    desk.phones.show("P1", "home");
+    reach(&desk.store, &id, "done");
+    assert_eq!(desk.phones.acts("P1").len(), 1);
 }

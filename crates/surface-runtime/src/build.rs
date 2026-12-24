@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 
 use serde_json::{Map, Value};
-use surface_core::{AxisSize, Direction, Node, Style, Surface, Widget, ACCENT, INK, PAPER};
+use surface_core::{AxisSize, Direction, Fit, Node, Style, Surface, Widget, ACCENT, INK, PAPER};
 
 use crate::keyboard::Rules;
 use crate::spec::{screen_spec, AppSpec, NodeSpec, PressSpec, StyleSpec};
@@ -30,6 +30,8 @@ struct Ctx<'a> {
     item: Option<&'a Value>,
     /// The app's own room around the words of a `Text`, when it sets one.
     text_inset: Option<f32>,
+    /// The node that a finger is on, by its place in the tree.
+    pressed: Option<usize>,
 }
 
 pub fn build(
@@ -38,7 +40,7 @@ pub fn build(
     param: &str,
     storage: &Map<String, Value>,
     fields: &BTreeMap<String, String>,
-    focused: &str,
+    (focused, pressed): (&str, Option<usize>),
     (width, height): (f32, f32),
 ) -> Result<Built, String> {
     let spec = screen_spec(app, screen)?;
@@ -52,6 +54,7 @@ pub fn build(
         param,
         item: None,
         text_inset: app.text_inset,
+        pressed,
     };
     if let Some(chrome) = &spec.chrome {
         add_chrome(&mut surface, 0, chrome, screen);
@@ -276,8 +279,12 @@ fn build_one(
     }
     node.field_name = spec.name.clone();
     node.command = command(spec.on_press.as_ref(), ctx);
-    apply_style(&mut node.style, &spec.style, &kind)?;
-    if let Some(align) = &spec.style.text_align {
+    let style = match &spec.pressed_style {
+        Some(style) if ctx.pressed == Some(surface.nodes.len()) => style,
+        _ => &spec.style,
+    };
+    apply_style(&mut node.style, style, &kind)?;
+    if let Some(align) = &style.text_align {
         node.text_align = match align.as_str() {
             "center" => 0.5,
             "right" => 1.0,
@@ -364,7 +371,8 @@ fn apply_style(style: &mut Style, spec: &StyleSpec, kind: &Mapped) -> Result<(),
         return Err("invalid border radius or width".into());
     }
     if let Some(dir) = &spec.flex_direction {
-        style.direction = if dir == "row" || dir == "row-reverse" {
+        style.reversed = dir.ends_with("-reverse");
+        style.direction = if dir.starts_with("row") {
             Direction::Row
         } else {
             Direction::Column
@@ -451,7 +459,13 @@ fn apply_style(style: &mut Style, spec: &StyleSpec, kind: &Mapped) -> Result<(),
         style.opacity = opacity.clamp(0.0, 1.0);
     }
     style.z_index = spec.z_index.unwrap_or(0);
-    style.contain = spec.resize_mode.as_deref() == Some("contain");
+    style.fit = match spec.resize_mode.as_deref() {
+        Some("contain") => Fit::Contain,
+        Some("stretch") => Fit::Stretch,
+        Some("center") => Fit::Center,
+        Some("repeat") => Fit::Repeat,
+        _ => Fit::Cover,
+    };
     if let Some(align) = &spec.align_items {
         style.align = parse_align(align).unwrap_or(surface_core::Align::Stretch);
     }
@@ -470,7 +484,8 @@ fn apply_style(style: &mut Style, spec: &StyleSpec, kind: &Mapped) -> Result<(),
         };
     }
     if let Some(wrap) = &spec.flex_wrap {
-        style.wrap = wrap == "wrap" || wrap == "wrap-reverse";
+        style.wrap = wrap.starts_with("wrap");
+        style.wrap_reversed = wrap == "wrap-reverse";
     }
     if let Some(shrink) = spec.flex_shrink {
         style.flex_shrink = shrink;
