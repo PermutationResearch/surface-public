@@ -124,7 +124,7 @@ Each screen line is: its number, its kind, its text, where it is, and then "on" 
 
 Actions:
 - tap, long_press: a screen line by its number in "line". When no line fits, set line to 0 and give x and y on the picture.
-- type: adds "text" to the focused field, or to the field in "line". retype replaces what the field holds.{letters} One line at a time, as a new line would press Enter.
+- type: adds "text" to the focused field, or to the field in "line". retype replaces what the field holds. One line at a time, as a new line would press Enter.
 - enter: presses Enter.
 - scroll: "text" is down or up. down shows what is further down.
 - swipe: "text" is left or right, the way the finger moves across the middle of the screen.
@@ -149,16 +149,11 @@ const IOS_KEYS: &str = r#"- back: touches the back button at the top left of the
 
 pub fn system(platform: &str) -> &'static str {
     static BOTH: LazyLock<[String; 2]> = LazyLock::new(|| {
-        let write = |phone: &str, letters: &str, keys: &str| {
-            RULES
-                .replace("{phone}", phone)
-                .replace("{letters}", letters)
-                .replace("{keys}", keys)
-        };
-        let letters = " Plain English letters, digits and signs only.";
+        let write =
+            |phone: &str, keys: &str| RULES.replace("{phone}", phone).replace("{keys}", keys);
         [
-            write("Android phone", letters, ANDROID_KEYS),
-            write("iPhone (iOS)", "", IOS_KEYS),
+            write("Android phone", ANDROID_KEYS),
+            write("iPhone (iOS)", IOS_KEYS),
         ]
     });
     &BOTH[usize::from(platform == "ios")]

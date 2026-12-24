@@ -793,7 +793,8 @@ impl Store {
         })
     }
 
-    /// One goal for many phones: a task of its own for each, all or none.
+    /// One goal for many phones: a task of its own for each, all or none. In the
+    /// goal, `{phone}` is the name of the phone it goes to.
     pub fn add_order(&self, customer: i64, work: &Work, phones: &[String]) -> Result<Order> {
         self.together(|db| {
             if let Some(reference) = &work.reference {
@@ -817,7 +818,11 @@ impl Store {
                         row.get::<_, Option<String>>(0)
                     })?
                     .ok_or_else(|| Refused::new(404, format!("you have no phone {phone}")))?;
-                db.enqueue(customer, work, Some(phone), account.as_deref(), Some(&id))?;
+                let own = Work {
+                    goal: work.goal.replace("{phone}", phone),
+                    ..work.clone()
+                };
+                db.enqueue(customer, &own, Some(phone), account.as_deref(), Some(&id))?;
             }
             Ok(Order {
                 id,

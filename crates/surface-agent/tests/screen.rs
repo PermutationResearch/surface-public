@@ -130,6 +130,21 @@ fn passwords_and_checks_for_robots_are_for_a_person_talk_about_them_is_not() {
     }
 }
 
+/// A line holds a whole text, of which the start says what kind of line it is.
+#[test]
+fn a_long_text_is_judged_by_how_it_starts() {
+    let rest = "for breaking the rules of the community, and it will stay so until you write to us";
+    assert!(for_person(
+        [format!("Your account has been suspended {rest}").as_str()],
+        &[]
+    )
+    .is_some());
+    assert!(is_weighty(&format!("Send {rest}")));
+    assert!(!is_weighty(&format!(
+        "Priya asks whether you can {rest} and send"
+    )));
+}
+
 #[test]
 fn a_point_is_named_by_the_smallest_button_under_it() {
     let layer = |name: &str, w, h, clickable| Layer {

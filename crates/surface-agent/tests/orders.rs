@@ -518,3 +518,21 @@ fn a_task_that_has_ended_does_not_keep_an_order_from_stopping_the_others() {
     let after = store.tasks_of(&order.id).unwrap();
     assert!(after.iter().all(|(task, _)| task.status == "cancelled"));
 }
+
+#[test]
+fn a_goal_can_name_the_phone_it_goes_to() {
+    let set = set_up(
+        2,
+        PerPhone(|_: &mut Question| Ok(plan("done", json!({"text": "Fine"})))),
+        None,
+        |options| options,
+    );
+    let goal = "Open http://127.0.0.1/{phone} there";
+    let (_, made) = set.tasks.post("/v1/orders", json!({"goal": goal}));
+    let body = set.settled(&made["order"], |counts| counts["done"] == 2);
+    assert_eq!(body["goal"], goal);
+    for task in body["tasks"].as_array().unwrap() {
+        let own = goal.replace("{phone}", task["phone"].as_str().unwrap());
+        assert_eq!(task["goal"], own);
+    }
+}

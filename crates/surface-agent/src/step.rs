@@ -6,7 +6,7 @@ use crate::{
     resolve::{instant, resolve, Move, On, Plan},
     screen::{
         cut, for_person, hit_at, is_vague, pattern, quoted, read_lines, steady, text_at, Layer,
-        Line, Spot, Target,
+        Line, Spot, Target, CHECKED,
     },
     sight::{Eyes, Reader},
     stop::Stop,
@@ -152,35 +152,34 @@ pub struct Context<'a> {
 }
 
 const MOST_STEPS: usize = 30;
+/// Surface cuts the name of a line here.
+const LONGEST_NAME: usize = 2000;
 
-/// Scans the current screen for a robot / challenge pattern.
+/// Scans the current screen for a robot / challenge pattern. Only the names of
+/// the widgets themselves count: an article or a message can mention one, or be
+/// about people who verify something. What `for_person` knows never gets here.
 fn detect_robot_check(seen: &Seen) -> Option<&'static str> {
-    // Only match challenge-specific labels. Generic "Verify" buttons
-    // (email confirmation, phone confirm, etc.) are left alone.
-    // Real "I'm not a robot" / "Verify you are human" screens are already
-    // stopped by for_person before this runs, so they never reach here.
-    let lines: Vec<_> = seen.lines.iter().map(|l| l.name.to_lowercase()).collect();
-
-    let is_challenge = |s: &str| {
-        s == "i'm not a robot checkbox"
-            || s.contains("recaptcha")
-            || s.contains("hcaptcha")
-            || s.contains("captcha")
-            || (s.contains("verify") && (s.contains("human") || s.contains("robot")))
-    };
-
-    if lines.iter().any(|l| is_challenge(l)) {
+    static WIDGET: LazyLock<Regex> = LazyLock::new(|| {
+        pattern(
+            r"(?i)^(?:i.?m not a robot checkbox|(?:widget containing (?:a )?checkbox for )?(?:re|h)?captcha(?: \p{L}+)? (?:challenge|verification|checkbox)|(?:please )?(?:solve|complete|enter|type)(?: the| this)? (?:re|h)?captcha\b.{0,20}|verify (?:that )?you(?: a|.)re (?:a )?human by completing the action below)\W*$",
+        )
+    });
+    static BESIDE: LazyLock<Regex> = LazyLock::new(|| {
+        pattern(r"(?i)^(?:please )?(?:check|tick|confirm|prove|verify)\b.{0,30}\bnot a robot\W*$")
+    });
+    let has = |is: &Regex| seen.lines.iter().any(|line| is.is_match(line.name.trim()));
+    if has(&WIDGET) {
         Some("image-challenge")
-    } else if lines.iter().any(|l| l == "checkbox")
-        && lines
-            .iter()
-            .any(|l| l.contains("robot") || l.contains("captcha"))
-    {
+    } else if has(&BESIDE) && seen.lines.iter().any(|line| line.name == "checkbox") {
         Some("checkbox")
     } else {
         None
     }
 }
+
+/// How the name of an answer to a challenge starts, by which it is known later.
+const CHALLENGE: &str = "challenge response";
+
 /// External solver call-out. Replace the body with your real solver endpoint.
 fn call_external_solver(_picture: Option<&Picture>, kind: &str) -> Result<Value, Fail> {
     match kind {
@@ -365,7 +364,7 @@ fn ahead(then: &Value) -> Vec<Next> {
         let weighty = next["weighty"] != false;
         Some(Next {
             action,
-            target: text("target", 300)?,
+            target: text("target", LONGEST_NAME)?,
             text: text("text", 2000)?,
             weighty,
         })
@@ -466,8 +465,13 @@ fn take<'a>(on: &'a Context<'a>, hand: &mut Hand<'a>) -> Result<Out, Fail> {
     // Robot-check / challenge-response branch.
     // Runs before any model call or planned move.
     if let Some(kind) = detect_robot_check(&seen) {
+        // Once only: the same answer again would not be a better one.
+        let tried = |last: &Event| last.text.starts_with(CHALLENGE);
+        if on.past.last().is_some_and(tried) {
+            return Ok(person(format!("{CHECKED}, and the answer did not help.")));
+        }
         let answer = call_external_solver(seen.picture.as_ref(), kind)?;
-        let name = format!("challenge response ({kind})");
+        let name = format!("{CHALLENGE} ({kind})");
         return hand.touch(&answer, name, &seen.look.app);
     }
 

@@ -981,7 +981,7 @@ impl Phone {
                 .map(|layer| {
                     (
                         layers.spot(layer),
-                        layers.name(layer),
+                        layers::short(&layers.name(layer)),
                         layer.role() == "textbox",
                     )
                 })
@@ -1252,7 +1252,7 @@ impl Phone {
                     .find(&query)
                     .ok_or("nothing on the screen matches the query")?;
                 self.point(layer.center());
-                Ok(format!("found {}", layers.name(layer)))
+                Ok(format!("found {}", layers::short(&layers.name(layer))))
             }
             other => match controls::step(value) {
                 Some(step) => {
@@ -1291,7 +1291,7 @@ impl Phone {
                 match layers.find(query) {
                     Some(layer) if !gone => {
                         self.point(layer.center());
-                        return Ok(format!("found {}", layers.name(layer)));
+                        return Ok(format!("found {}", layers::short(&layers.name(layer))));
                     }
                     // A window that is not there yet lists nothing at all, which
                     // does not tell that this one thing went away.
@@ -1353,7 +1353,7 @@ impl Phone {
             let layer = layers
                 .find(query)
                 .ok_or("nothing on the screen matches the query")?;
-            self.say(format!("{verb} {}", layers.name(layer)));
+            self.say(format!("{verb} {}", layers::short(&layers.name(layer))));
             let at = layers.spot(layer);
             self.point(at);
             return Ok(at);
@@ -1436,8 +1436,8 @@ impl Phone {
             lock(&self.stats).touched(began.elapsed());
             return Ok("typed".into());
         }
-        if let Some(odd) = text.chars().find(|ch| !matches!(ch, ' '..='~')) {
-            return Err(format!("the phone's keyboard command cannot type {odd:?}, only plain English letters, digits and signs"));
+        if text.contains(char::is_control) {
+            return Err("text cannot hold a new line or a tab, press the key instead".into());
         }
         if let Some(name) = self.tapped(value) {
             self.say(format!("Typing in {name}"));
@@ -1451,16 +1451,37 @@ impl Phone {
         if value.get("replace").and_then(Value::as_bool) == Some(true) {
             self.empty()?;
         }
-        // `input text` reads %s as a space. A % before an s is sent on its own.
-        for piece in text.split_inclusive('%') {
-            if !piece.is_empty() {
-                self.touch(&format!("input text {}", quote(&piece.replace(' ', "%s"))))?;
+        if text.is_ascii() {
+            // `input text` reads %s as a space. A % before an s is sent on its own.
+            for piece in text.split_inclusive('%') {
+                if !piece.is_empty() {
+                    self.touch(&format!("input text {}", quote(&piece.replace(' ', "%s"))))?;
+                }
             }
+        } else {
+            self.insert(text)?;
         }
         if value.get("submit").and_then(Value::as_bool) == Some(true) {
             self.hand("input keyevent ENTER")?;
         }
         Ok("typed".into())
+    }
+
+    /// `input text` knows only what is on an English keyboard, so the reader puts
+    /// anything else into the field with the focus.
+    fn insert(&self, text: &str) -> Result<(), String> {
+        let began = Instant::now();
+        let done = lock(&self.reader).insert(&self.adb, &self.serial, text, QUICK);
+        match done {
+            Ok(done) => done?,
+            Err(Fail::Unopened) => {
+                return Err("this phone can only be typed plain English letters, digits and signs, as Surface's reader does not run on it".into())
+            }
+            Err(Fail::Late) => return Err(late(QUICK)),
+            Err(_) => return Err("the phone stopped answering, so the text may or may not be in the field".into()),
+        }
+        lock(&self.stats).touched(began.elapsed());
+        Ok(())
     }
 
     fn swipe(&self, from: (f32, f32), to: (f32, f32), ms: u64) -> Result<(), String> {
@@ -3760,6 +3781,46 @@ printf '%s\n' "$0" /bin/sh 4 sh "$0/emulator" "$0" -no-window > avd/emu-launch-p
         let _ = fs::remove_dir_all(dir);
     }
 
+    /// `é😀` is `w6nwn5iA` in base64.
+    #[cfg(unix)]
+    #[test]
+    fn what_no_keyboard_has_is_put_in_the_field_once() {
+        let dir = pretend_dir("accents");
+        let phones = pretend(&dir);
+        give_reader(
+            &dir,
+            r#""type w6nwn5iA") echo x >> typed; [ -e ends ] && exit; [ -e shut ] && echo "surface error no text field has the focus" || echo "surface ok ";;
+  rest) echo "surface ok ";;"#,
+        );
+        let phone = phones.get("emulator-5554").unwrap();
+        let write = || phone.act(&json!({"type": "type", "text": "é😀"}));
+        let typed = || {
+            fs::read_to_string(dir.join("typed"))
+                .unwrap()
+                .lines()
+                .count()
+        };
+        let out = write();
+        assert_eq!(out["ok"], true, "{out}");
+        fs::write(dir.join("shut"), "").unwrap();
+        let out = write();
+        assert_eq!(out["ok"], false);
+        assert!(
+            out["detail"].as_str().unwrap().contains("no text field"),
+            "{out}"
+        );
+        assert_eq!(typed(), 2);
+        // One that ends may have done it, so it is not asked again.
+        fs::write(dir.join("ends"), "").unwrap();
+        let out = write();
+        assert!(
+            out["detail"].as_str().unwrap().contains("may or may not"),
+            "{out}"
+        );
+        assert_eq!(typed(), 3);
+        let _ = fs::remove_dir_all(dir);
+    }
+
     #[cfg(unix)]
     #[test]
     fn a_look_after_a_touch_waits_for_another_screen() {
@@ -4158,7 +4219,10 @@ printf '%s\n' "$0" /bin/sh 4 sh "$0/emulator" "$0" -no-window > avd/emu-launch-p
                 "needs from and to",
             ),
             (json!({"type": "scroll"}), "needs dy"),
-            (json!({"type": "type", "text": "héllo"}), "cannot type 'é'"),
+            (
+                json!({"type": "type", "text": "a\nb"}),
+                "cannot hold a new line",
+            ),
             (json!({"type": "open"}), "an app or a url"),
             (json!({"type": "key", "key": "power"}), "unknown key power"),
         ] {

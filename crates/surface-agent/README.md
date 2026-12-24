@@ -65,6 +65,8 @@ Measured on the same Mac with a hundred stand-in phones that all failed at once,
 
 The rest of the figures here were taken with the version on Node, which asked the same questions. Measured on an M4 Mac with 16 GB: a hundred stand-in phones behind the real Surface service, and a stand-in model that takes 3 seconds for each of its 4 answers per phone. All hundred opened Settings, went to About phone and gave the right version in 13.2 and 13.4 seconds, 12 of them the model's. Surface and its `adb` programs took about 600 MB. The spoken orders "Open settings" and "Go home" were carried out by two Android emulators, one of which was asleep. With Claude Opus 5.5 through Claude Code, given the screens' text and no pictures, the same two were asked aloud which Android version they are on. Both answers were right, 14 after 34 seconds and 13 after 63, in one run. A real model on more phones, one that sees the pictures here, and a hundred real phones have not been tried. Real phones also need enough powered USB hubs, or `adb` over the network.
 
+In the goal of an order, `{phone}` is replaced by the name of each phone, so one order can send every phone to a page or a row of its own.
+
 ## Models
 
 `PHONE_AGENT_MODEL` is the model for every customer without one of their own. A customer's own goes at the end of `customer add`.

@@ -213,7 +213,7 @@ curl -fsS -H "$auth" "$base/devices/emulator-5554/look"
 curl -fsS -H "$auth" -H 'Content-Type: application/json' -d '{"agent":"reply-check","actions":[{"type":"tap","n":4,"look":1}],"then":"look"}' "$base/devices/emulator-5554/actions"
 ```
 
-A number from an old look is refused when the screen may have changed since. Typing takes plain English characters only, and what was typed is not logged.
+A number from an old look is refused when the screen may have changed since. What was typed is not logged. On Android, accents, emoji and other scripts are put into the text field directly, as the keyboard command knows only plain English characters. A field that an app drew by itself can refuse that, and the action then fails and says so.
 
 ## Text as an iPhone draws it
 

@@ -285,7 +285,7 @@ fn on_an_ios_simulator_the_model_is_told_so_with_ios_app_ids_and_no_back_key() {
     let system = &model.asked()[0].system;
     assert!(system.contains("one iPhone (iOS)"), "{system}");
     assert!(system.contains("com.apple.Preferences"), "{system}");
-    let android = system.contains("com.android") || system.contains("Plain English letters");
+    let android = system.contains("com.android");
     assert!(!android, "{system}");
 }
 
