@@ -251,20 +251,22 @@ fn identity(value: &Value) -> Result<Step, String> {
 }
 
 fn network(value: &Value) -> Result<Step, String> {
-    let proxy = value
-        .get("proxy")
-        .and_then(Value::as_str)
-        .filter(|p| !p.is_empty());
-    match proxy {
-        Some(p) if plain(p) || p.contains(':') => Ok(Step {
-            doing: "Setting network exit".into(),
-            line: format!("settings put global http_proxy {p}"),
-            console: false,
-            done: format!("proxy {p}"),
-        }),
-        Some(_) => Err("network proxy must be plain or host:port".into()),
-        None => Err("network needs proxy".into()),
+    let proxy = word(value, "proxy");
+    if proxy.is_empty() {
+        return Err("needs proxy".into());
     }
+    if proxy.contains(|c: char| {
+        c == ';' || c == '&' || c == '|' || c == '`' || c == '$' || c == '\n' || c == '\''
+    }) {
+        return Err("proxy may only be host:port".into());
+    }
+    let line = format!("settings put global http_proxy {proxy}");
+    Ok(Step {
+        doing: format!("set proxy {proxy}"),
+        line,
+        console: false,
+        done: format!("proxy {proxy}"),
+    })
 }
 
 /// Whether the phone did it, from what the line printed.
@@ -413,15 +415,6 @@ mod tests {
     }
 
     #[test]
-    fn identity_sets_properties() {
-        let step = made(json!({"type": "identity", "model": "Pixel_7", "brand": "google", "name": "TestPhone"}));
-        assert!(step.line.contains("setprop ro.product.model Pixel_7"));
-        assert!(step.line.contains("setprop ro.product.brand google"));
-        assert!(step.line.contains("settings put global device_name TestPhone"));
-        assert_eq!(step.done, "model Pixel_7, brand google, name TestPhone");
-    }
-
-    #[test]
     fn network_sets_proxy() {
         let step = made(json!({"type": "network", "proxy": "127.0.0.1:8080"}));
         assert_eq!(step.line, "settings put global http_proxy 127.0.0.1:8080");
@@ -465,6 +458,7 @@ mod tests {
         assert!(check("network", "").is_ok());
         assert!(check("identity", "Exception").is_err());
     }
+
     #[test]
     fn identity_sets_properties() {
         let step = made(
@@ -478,5 +472,3 @@ mod tests {
         assert_eq!(step.done, "model Pixel_7, brand google, name TestPhone");
     }
 }
-
-

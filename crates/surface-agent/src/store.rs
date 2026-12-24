@@ -1,6 +1,10 @@
 //! Everything that must survive a restart, in one SQLite file. Every question a
 //! customer can ask takes the customer's id, so no answer holds another's data.
-use crate::{lock, screen::pattern, step::Usage};
+use crate::{
+    lock,
+    screen::{asks, pattern},
+    step::Usage,
+};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use regex::Regex;
 use rusqlite::{params, params_from_iter, Connection, OptionalExtension, Row, ToSql};
@@ -322,7 +326,7 @@ pub fn lock_folder(folder: &Path) -> Result<Connection> {
     match db.execute_batch("PRAGMA locking_mode = EXCLUSIVE; BEGIN EXCLUSIVE;") {
         Ok(()) => Ok(db),
         Err(_) => Err(wrong(format!(
-            "Another phone-agent already works from {}.",
+            "Another Surface agent already works from {}.",
             folder.display()
         ))),
     }
@@ -793,7 +797,8 @@ impl Store {
         })
     }
 
-    /// One goal for many phones: a task of its own for each, all or none.
+    /// One goal for many phones: a task of its own for each, all or none. In the
+    /// goal, `{phone}` is the name of the phone it goes to.
     pub fn add_order(&self, customer: i64, work: &Work, phones: &[String]) -> Result<Order> {
         self.together(|db| {
             if let Some(reference) = &work.reference {
@@ -817,7 +822,11 @@ impl Store {
                         row.get::<_, Option<String>>(0)
                     })?
                     .ok_or_else(|| Refused::new(404, format!("you have no phone {phone}")))?;
-                db.enqueue(customer, work, Some(phone), account.as_deref(), Some(&id))?;
+                let own = Work {
+                    goal: work.goal.replace("{phone}", phone),
+                    ..work.clone()
+                };
+                db.enqueue(customer, &own, Some(phone), account.as_deref(), Some(&id))?;
             }
             Ok(Order {
                 id,
@@ -1185,7 +1194,8 @@ impl Store {
         hold: i64,
     ) -> Result<bool> {
         self.together(|db| {
-            let end = End { reason: proposal["name"].as_str(), hold, ..End::default() };
+            let asks = asks(proposal);
+            let end = End { reason: Some(&asks), hold, ..End::default() };
             if !db.go(id, &["running"], "waiting", end)? {
                 return Ok(false);
             }
@@ -1241,7 +1251,7 @@ impl Store {
                 params![if yes { "yes" } else { "no" }, note, db.now, id],
             )?;
             let proposal: Value = serde_json::from_str(&proposal)?;
-            let name = proposal["name"].as_str().unwrap_or_default();
+            let name = asks(&proposal);
             let said = if yes {
                 "they agreed"
             } else {

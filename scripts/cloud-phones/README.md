@@ -1,6 +1,8 @@
 # Phones on a rented server
 
-A plan to find out what a cloud phone costs before selling one: run Android phones in containers on one rented Linux server, drive them from Surface and the phone agent on this computer, and measure how many fit and what a phone-hour costs. None of it has been run yet. Nothing here rents anything: the server is yours to choose and pay for.
+For phones on E2B, which Surface starts and stops by itself, see **Cloud phones** in the [main README](../../README.md). `e2b-relay.js` here belongs to those.
+
+A plan to find out what a cloud phone costs before selling one: run Android phones in containers on one rented Linux server, drive them from Surface and `surface agent` on this computer, and measure how many fit and what a phone-hour costs. None of it has been run yet. Nothing here rents anything: the server is yours to choose and pay for.
 
 ## Why containers
 
@@ -19,7 +21,7 @@ The scripts use Redroid: it needs the least from the server and should pack the 
 1. Rent an Ubuntu server, x86_64 or arm64, with 16 GB or more of memory. An arm64 server runs Android's arm apps without translation.
 2. On the server, as root: `./host-setup.sh`. It installs Docker and adb and loads the kernel modules.
 3. On the server: `./phones.sh start 4`. Each phone gets 2 GB and 2 cores (`PHONE_MEMORY`, `PHONE_CPUS`) and Android 14 (`REDROID_IMAGE`). adb listens on the server only, as Redroid's README asks. It waits until all are up and says how long each took.
-4. On this computer: `./tunnel.sh user@server 4`. The phones show up in `adb devices`, in Surface and to the phone agent, which gives them to customers as with any phone.
+4. On this computer: `./tunnel.sh user@server 4`. The phones show up in `adb devices`, in Surface and to `surface agent`, which gives them to customers as with any phone.
 5. Run real tasks on them, then on the server `./measure.sh` for each phone's start time, memory and processor use.
 6. Raise the count until tasks slow down or a phone fails to start. That count is what fits.
 7. `./phones.sh stop` stops every phone and wipes its data.

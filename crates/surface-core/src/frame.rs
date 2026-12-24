@@ -6,6 +6,10 @@
 use std::io::{ErrorKind, Read, Write};
 
 use flate2::{read::ZlibDecoder, write::ZlibEncoder, Compression};
+use zune_jpeg::zune_core::bytestream::ZCursor;
+use zune_jpeg::zune_core::colorspace::ColorSpace;
+use zune_jpeg::zune_core::options::DecoderOptions;
+use zune_jpeg::JpegDecoder;
 
 use crate::geom::{Color, Rect};
 
@@ -352,6 +356,24 @@ fn read_png<T>(
         return Err("PNG pixel length mismatch".into());
     }
     Ok(out)
+}
+
+/// The longest side of a JPEG that is read.
+const JPEG_SIDE: usize = 4096;
+
+pub fn decode_jpeg(bytes: &[u8]) -> Option<Frame> {
+    let options = DecoderOptions::default()
+        .jpeg_set_out_colorspace(ColorSpace::RGBA)
+        .set_max_width(JPEG_SIDE)
+        .set_max_height(JPEG_SIDE);
+    let mut decoder = JpegDecoder::new_with_options(ZCursor::new(bytes), options);
+    let pixels = decoder.decode().ok()?;
+    let info = decoder.info()?;
+    Some(Frame {
+        width: u32::from(info.width),
+        height: u32::from(info.height),
+        pixels,
+    })
 }
 
 pub fn decode_png(bytes: &[u8]) -> Result<Frame, String> {

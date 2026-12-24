@@ -1,84 +1,156 @@
-//! Local VM control protocol, pinned to the 3.1.1 host. No HTTP listener,
-//! guest credentials or generic RPC forwarding are exposed to Surface clients.
+//! Control of a virtual iPhone, pinned to vphone 3.1.1. Its program on this Mac
+//! answers on a socket, and one that QEMU runs is reached as `guest` says. No
+//! HTTP listener, guest credentials or generic RPC forwarding are exposed to
+//! Surface clients.
+use crate::guest::Guest;
 use crate::ios::IosDevice;
 use crate::layers::{Layer, Layers};
 use crate::{ipa, INSTALL_LIMIT};
+use base64::{engine::general_purpose::STANDARD, Engine};
 use serde_json::{json, Value};
 use std::fs;
-use std::io::{BufRead, BufReader, Read, Write};
-use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 pub(crate) struct VPhone {
-    socket: PathBuf,
+    road: Road,
     version: String,
     width: u32,
     height: u32,
     scale: f32,
 }
 
+pub(crate) enum Road {
+    /// The socket of the program that runs it on this Mac.
+    #[cfg_attr(not(unix), allow(dead_code))]
+    Host(PathBuf),
+    Guest(Guest),
+}
+
 const REPLY: Duration = Duration::from_secs(15);
 /// The first start of an app reads much, and the disk can be a slow one.
 const LAUNCH: Duration = Duration::from_secs(60);
 
-fn request(socket: &Path, message: Value) -> Result<Value, String> {
-    request_in(socket, message, REPLY)
-}
-
-fn request_in(socket: &Path, message: Value, limit: Duration) -> Result<Value, String> {
-    let exchange = || -> std::io::Result<Vec<u8>> {
-        let mut stream = UnixStream::connect(socket)?;
-        let timeout = Some(limit);
-        stream.set_read_timeout(timeout)?;
-        stream.set_write_timeout(timeout)?;
+impl Road {
+    /// One line of JSON to the program that runs the phone, and one back.
+    #[cfg(unix)]
+    fn exchange(socket: &Path, message: &Value, limit: Duration) -> std::io::Result<Vec<u8>> {
+        use std::io::{BufRead, BufReader, Read, Write};
+        let mut stream = std::os::unix::net::UnixStream::connect(socket)?;
+        stream.set_read_timeout(Some(limit))?;
+        stream.set_write_timeout(Some(limit))?;
         writeln!(stream, "{message}")?;
         let mut bytes = Vec::new();
         BufReader::new(stream)
             .take(16 << 20)
             .read_until(b'\n', &mut bytes)?;
         Ok(bytes)
-    };
-    let bytes = exchange().map_err(|e| format!("iPhone VM socket: {e}"))?;
-    let reply: Value =
-        serde_json::from_slice(&bytes).map_err(|_| "Invalid response from the iPhone VM")?;
-    if reply["ok"] != true {
-        // Never echo a rejected request (which may contain typed text).
-        let name = message["method"]
-            .as_str()
-            .or(message["t"].as_str())
-            .unwrap_or("command");
-        // Of these the reason says what to do, and holds nothing typed.
-        let told = [
-            "push",
-            "apps.install",
-            "apps.launch",
-            "screen.unlock",
-            "logs.crashes",
-            "logs.crash",
-            "logs.syslog",
-        ];
-        let why = reply["error"].as_str().filter(|_| told.contains(&name));
-        return Err(match why {
-            Some(why) => format!("iPhone VM refused {name}: {why}"),
-            None => format!("iPhone VM refused {name}"),
-        });
     }
-    Ok(reply)
+    #[cfg(not(unix))]
+    fn exchange(_: &Path, _: &Value, _: Duration) -> std::io::Result<Vec<u8>> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+
+    fn host(socket: &Path, message: Value, limit: Duration) -> Result<Value, String> {
+        let bytes = Self::exchange(socket, &message, limit)
+            .map_err(|e| format!("iPhone VM socket: {e}"))?;
+        let mut reply: Value =
+            serde_json::from_slice(&bytes).map_err(|_| "Invalid response from the iPhone VM")?;
+        if reply["ok"] != true {
+            let name = message["method"]
+                .as_str()
+                .or(message["t"].as_str())
+                .unwrap_or("command");
+            return Err(refused(name, reply["error"].as_str()));
+        }
+        Ok(reply["result"].take())
+    }
+
+    fn rpc(&self, method: &str, params: Value) -> Result<Value, String> {
+        self.rpc_in(method, params, REPLY)
+    }
+
+    fn rpc_in(&self, method: &str, params: Value, limit: Duration) -> Result<Value, String> {
+        match self {
+            Self::Host(socket) => Self::host(
+                socket,
+                json!({"t":"rpc","method":method,"params":params,"screen":false}),
+                limit,
+            ),
+            Self::Guest(guest) => guest
+                .rpc(method, &params, limit)
+                .map_err(|e| format!("iPhone at {guest}: {e}"))?
+                .map_err(|why| refused(method, Some(&why))),
+        }
+    }
+
+    fn key(&self, name: &str) -> Result<(), String> {
+        let done = match self {
+            Self::Host(socket) => {
+                Self::host(socket, json!({"t":"key","name":name,"screen":false}), REPLY)
+            }
+            Self::Guest(_) if name == "home" => self.rpc("input.button", json!({"name":name})),
+            Self::Guest(_) => self.rpc("input.key", json!({"name":name})),
+        };
+        done.map(|_| ())
+    }
+
+    fn put(&self, file: &Path, there: &str) -> Result<(), String> {
+        match self {
+            Self::Host(socket) => {
+                let put = json!({"t":"push","local":file,"path":there,"mode":"644"});
+                Self::host(socket, put, INSTALL_LIMIT).map(|_| ())
+            }
+            Self::Guest(guest) => guest
+                .put(file, there, INSTALL_LIMIT)
+                .map_err(|e| format!("iPhone at {guest}: {e}"))?
+                .map(|_| ())
+                .map_err(|why| refused("push", Some(&why))),
+        }
+    }
+
+    /// The whole screen as a PNG, from the phone itself. Not every display can
+    /// be read without loss, and then its JPEG has to do.
+    fn picture(&self) -> Result<Vec<u8>, String> {
+        let bytes = |reply: Value, field: &str| {
+            let text = reply[field].as_str().unwrap_or_default();
+            STANDARD
+                .decode(text)
+                .map_err(|_| "The iPhone sent no picture")
+        };
+        if let Ok(exact) = self.rpc("display.capture_active", json!({})) {
+            return Ok(bytes(exact, "base64")?);
+        }
+        let jpeg = bytes(self.rpc("screen.screenshot", json!({}))?, "data")?;
+        let frame = surface_core::decode_jpeg(&jpeg).ok_or("The iPhone sent a broken picture")?;
+        Ok(surface_core::encode_png(&frame))
+    }
 }
 
-fn rpc(socket: &Path, method: &str, params: Value) -> Result<Value, String> {
-    rpc_in(socket, method, params, REPLY)
+/// Never repeats a request that was refused, which may contain typed text.
+fn refused(name: &str, why: Option<&str>) -> String {
+    // Of these the reason says what to do, and holds nothing typed.
+    let told = [
+        "push",
+        "apps.install",
+        "apps.launch",
+        "screen.unlock",
+        "logs.crashes",
+        "logs.crash",
+        "logs.syslog",
+    ];
+    match why.filter(|_| told.contains(&name)) {
+        Some(why) => format!("iPhone VM refused {name}: {why}"),
+        None => format!("iPhone VM refused {name}"),
+    }
 }
 
-fn rpc_in(socket: &Path, method: &str, params: Value, limit: Duration) -> Result<Value, String> {
-    let mut reply = request_in(
-        socket,
-        json!({"t":"rpc","method":method,"params":params,"screen":false}),
-        limit,
-    )?;
-    Ok(reply["result"].take())
+/// The width and height that a PNG says it has.
+fn png_size(png: &[u8]) -> Option<(u32, u32)> {
+    let side = |at: usize| Some(u32::from_be_bytes(png.get(at..at + 4)?.try_into().ok()?));
+    png.starts_with(b"\x89PNG\r\n\x1a\n")
+        .then(|| Some((side(16)?, side(20)?)))?
 }
 
 fn number(value: &Value) -> f32 {
@@ -98,17 +170,26 @@ fn older(a: &str, b: &str) -> bool {
 }
 
 impl VPhone {
+    #[cfg_attr(not(unix), allow(dead_code))]
     pub(crate) fn connect(socket: &Path) -> Result<Self, String> {
-        let info = rpc(socket, "device.info", json!({}))?;
+        Self::at(Road::Host(socket.into()))
+    }
+
+    pub(crate) fn at(road: Road) -> Result<Self, String> {
+        let info = road.rpc("device.info", json!({}))?;
         let version = info["ios_version"]
             .as_str()
             .ok_or("Missing iOS version in device.info")?
             .to_owned();
         let screen = &info["screen"];
-        let capture = request(socket, json!({"t":"screenshot","save":false}))?;
-        let panel = &capture["result"]["screen"];
-        let width = number(&panel["width"]) as u32;
-        let height = number(&panel["height"]) as u32;
+        let (width, height) = match &road {
+            Road::Host(socket) => {
+                let capture = Road::host(socket, json!({"t":"screenshot","save":false}), REPLY)?;
+                let side = |name: &str| number(&capture["screen"][name]) as u32;
+                (side("width"), side("height"))
+            }
+            Road::Guest(_) => png_size(&road.picture()?).unwrap_or_default(),
+        };
         let scale = width as f32 / number(&screen["width"]);
         if width == 0
             || height == 0
@@ -118,7 +199,7 @@ impl VPhone {
             return Err("iPhone VM screen geometry unavailable or inconsistent".into());
         }
         Ok(Self {
-            socket: socket.into(),
+            road,
             version,
             width,
             height,
@@ -127,11 +208,11 @@ impl VPhone {
     }
 
     fn act(&self, method: &str, params: Value) -> Result<(), String> {
-        rpc(&self.socket, method, params).map(|_| ())
+        self.road.rpc(method, params).map(|_| ())
     }
 
     fn key(&self, name: &str) -> Result<(), String> {
-        request(&self.socket, json!({"t":"key","name":name,"screen":false})).map(|_| ())
+        self.road.key(name)
     }
 
     fn point(&self, (x, y): (f32, f32)) -> [f32; 2] {
@@ -151,12 +232,12 @@ impl IosDevice for VPhone {
     }
 
     fn front(&self) -> Result<String, String> {
-        let state = rpc(&self.socket, "apps.foreground", json!({}))?;
+        let state = self.road.rpc("apps.foreground", json!({}))?;
         Ok(state["bundle_id"].as_str().unwrap_or_default().to_owned())
     }
 
     fn layers(&self) -> Result<Layers, String> {
-        let tree = rpc(&self.socket, "ui.tree", json!({"visible_only":true}))?;
+        let tree = self.road.rpc("ui.tree", json!({"visible_only":true}))?;
         let elements = tree["elements"]
             .as_array()
             .ok_or("iPhone VM returned no accessibility tree")?;
@@ -208,6 +289,11 @@ impl IosDevice for VPhone {
                 description: text("label"),
                 hint: text("placeholder"),
                 text: if field { String::new() } else { text("value") },
+                length: if text("value") == text("placeholder") {
+                    0
+                } else {
+                    text("value").chars().count()
+                },
                 x: dimension("x"),
                 y: dimension("y"),
                 w,
@@ -231,28 +317,29 @@ impl IosDevice for VPhone {
         let file =
             std::env::temp_dir().join(format!("surface-iphone-{}-{id}.png", std::process::id()));
         let read = || {
-            let reply = request(
-                &self.socket,
-                json!({"t":"screenshot","format":"png","path":file}),
-            )?;
-            if reply["result"]["lossless"] != true {
+            let Road::Host(socket) = &self.road else {
+                return self.road.picture();
+            };
+            let ask = json!({"t":"screenshot","format":"png","path":file});
+            let reply = Road::host(socket, ask, REPLY)?;
+            if reply["lossless"] != true {
                 return Err(
                     "Lossless capture needs a windowed, upright VM with its full display visible"
                         .into(),
                 );
             }
-            let png = fs::read(&file).map_err(|e| format!("iPhone capture: {e}"))?;
-            if !png.starts_with(b"\x89PNG\r\n\x1a\n")
-                || png.get(16..20) != Some(&self.width.to_be_bytes()[..])
-                || png.get(20..24) != Some(&self.height.to_be_bytes()[..])
-            {
-                return Err("iPhone PNG does not match the connected display. Restore portrait orientation.".into());
-            }
-            Ok(png)
+            fs::read(&file).map_err(|e| format!("iPhone capture: {e}"))
         };
         let result = read();
-        let _ = fs::remove_file(file);
-        result
+        let _ = fs::remove_file(&file);
+        let png = result?;
+        if png_size(&png) != Some((self.width, self.height)) {
+            return Err(
+                "iPhone PNG does not match the connected display. Restore portrait orientation."
+                    .into(),
+            );
+        }
+        Ok(png)
     }
     fn tap(&self, at: (f32, f32)) -> Result<(), String> {
         let [x, y] = self.point(at);
@@ -315,7 +402,7 @@ impl IosDevice for VPhone {
     fn launch(&self, app: &str) -> Result<(), String> {
         self.unlock()?;
         let params = json!({"bundle_id":app});
-        rpc_in(&self.socket, "apps.launch", params, LAUNCH).map(|_| ())
+        self.road.rpc_in("apps.launch", params, LAUNCH).map(|_| ())
     }
     fn open_url(&self, url: &str) -> Result<(), String> {
         self.unlock()?;
@@ -324,7 +411,7 @@ impl IosDevice for VPhone {
 
     /// Nothing can be opened from the lock screen, where it is after each start.
     fn unlock(&self) -> Result<(), String> {
-        let info = rpc(&self.socket, "device.info", json!({}))?;
+        let info = self.road.rpc("device.info", json!({}))?;
         let is = |name: &str| info["lock"][name] == true;
         if !is("locked") && !is("screen_off") {
             return Ok(());
@@ -332,7 +419,9 @@ impl IosDevice for VPhone {
         if is("passcode_enabled") {
             return Err("this iPhone is locked, and its passcode is for a person to enter".into());
         }
-        rpc_in(&self.socket, "screen.unlock", json!({}), LAUNCH).map(|_| ())
+        self.road
+            .rpc_in("screen.unlock", json!({}), LAUNCH)
+            .map(|_| ())
     }
 
     /// The phone deletes the file once the app is installed.
@@ -347,20 +436,19 @@ impl IosDevice for VPhone {
         let ipa = std::path::absolute(ipa).map_err(|err| err.to_string())?;
         let name = ipa.file_name().unwrap_or_default().to_string_lossy();
         let there = format!("/private/var/tmp/surface-{name}");
-        let put = json!({"t":"push","local":ipa,"path":there,"mode":"644"});
-        let done = request_in(&self.socket, put, INSTALL_LIMIT).and_then(|_| {
+        let done = self.road.put(&ipa, &there).and_then(|()| {
             let params = json!({"path":there});
-            rpc_in(&self.socket, "apps.install", params, INSTALL_LIMIT)
+            self.road.rpc_in("apps.install", params, INSTALL_LIMIT)
         });
-        if done.is_err() {
-            // It may never have arrived, and then there is nothing to delete.
+        if done.is_err() || matches!(self.road, Road::Guest(_)) {
+            // It may be gone or never have arrived: then there is nothing to delete.
             let _ = self.act("files.remove", json!({"path":there}));
         }
         done.map(|_| ())
     }
 
     fn crashes(&self) -> Result<Value, String> {
-        let list = rpc(&self.socket, "logs.crashes", json!({"limit":200}))?;
+        let list = self.road.rpc("logs.crashes", json!({"limit":200}))?;
         let one = |report: &Value| json!({"name": report["name"], "process": report["process"], "bytes": report["size"], "at": report["mtime"]});
         let list = list["crashes"].as_array().map(Vec::as_slice);
         Ok(json!({"crashes": list.unwrap_or_default().iter().map(one).collect::<Vec<_>>()}))
@@ -368,13 +456,13 @@ impl IosDevice for VPhone {
 
     /// Only a report that the phone lists is read, as it would read any file.
     fn crash(&self, name: &str) -> Result<Value, String> {
-        let list = rpc(&self.socket, "logs.crashes", json!({"limit":1000}))?;
+        let list = self.road.rpc("logs.crashes", json!({"limit":1000}))?;
         let mut reports = list["crashes"].as_array().into_iter().flatten();
         let path = reports
             .find(|report| report["name"] == name)
             .map(|report| report["path"].clone())
             .ok_or("this iPhone has no such report")?;
-        let report = rpc(&self.socket, "logs.crash", json!({"path":path}))?;
+        let report = self.road.rpc("logs.crash", json!({"path":path}))?;
         Ok(json!({"name": name, "text": report["content"], "cut": report["truncated"]}))
     }
 
@@ -384,7 +472,7 @@ impl IosDevice for VPhone {
             params["process"] = process.into();
         }
         let limit = REPLY + Duration::from_secs_f64(seconds);
-        let log = rpc_in(&self.socket, "logs.syslog", params, limit)?;
+        let log = self.road.rpc_in("logs.syslog", params, limit)?;
         // Told in a reply that says it worked.
         if let Some(why) = log["error"].as_str() {
             return Err(why.into());

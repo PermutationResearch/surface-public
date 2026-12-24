@@ -647,6 +647,7 @@ dependencies = [
 name = "surface-android"
 version = "0.1.0"
 dependencies = [
+ "base64",
  "flate2",
  "libc",
  "plist",
@@ -663,6 +664,7 @@ dependencies = [
  "getrandom 0.3.4",
  "httparse",
  "rusqlite",
+ "rustls",
  "serde",
  "serde_json",
  "sha2",
@@ -682,6 +684,7 @@ dependencies = [
  "ab_glyph",
  "flate2",
  "taffy",
+ "zune-jpeg",
 ]
 
 [[package]]
@@ -702,7 +705,6 @@ dependencies = [
  "serde",
  "serde_json",
  "surface-core",
- "zune-jpeg",
 ]
 
 [[package]]

@@ -102,6 +102,25 @@ impl Adb {
             .map(|out| String::from_utf8_lossy(&out).into_owned())
     }
 
+    /// Reach a phone by its network address, which is then its serial.
+    pub fn connect(&self, address: &str) -> Result<(), String> {
+        let mut command = self.command("");
+        command.args(["connect", address]);
+        let said = self.finish(command, Duration::from_secs(30))?;
+        // It says so when it fails, and still ends well.
+        let said = String::from_utf8_lossy(&said);
+        match said.contains("connected to") {
+            true => Ok(()),
+            false => Err(said.trim().to_owned()),
+        }
+    }
+
+    pub fn disconnect(&self, address: &str) -> Result<(), String> {
+        let mut command = self.command("");
+        command.args(["disconnect", address]);
+        self.finish(command, Duration::from_secs(10)).map(|_| ())
+    }
+
     /// Run a command line in the phone's own shell.
     pub fn shell(&self, serial: &str, line: &str, limit: Duration) -> Result<String, String> {
         let mut command = self.command(serial);

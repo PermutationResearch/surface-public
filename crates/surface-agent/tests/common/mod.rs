@@ -697,6 +697,7 @@ impl Desk {
             retry: Duration::from_millis(1),
             settle: Duration::from_millis(1),
             asks: true,
+            ask_every: true,
             log: Box::new(move |line| lines.lock().unwrap().push(line.to_owned())),
             ..Options::new(
                 Arc::clone(&store),

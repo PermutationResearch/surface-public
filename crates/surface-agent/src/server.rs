@@ -284,7 +284,7 @@ impl Server {
                 .picture
                 .then(|| format!("/v1/tasks/{}/approvals/{}.png", task.id, asked.id));
             shown["approval"] = json!({
-                "id": asked.id, "step": proposal["name"], "app": proposal["app"], "seen": proposal["seen"],
+                "id": asked.id, "step": proposal["name"], "near": proposal["near"], "top": proposal["top"], "app": proposal["app"], "seen": proposal["seen"],
                 "typed": proposal["typed"], "picture": picture, "until": date(task.hold_until),
             });
         }

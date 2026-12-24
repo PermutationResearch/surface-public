@@ -218,7 +218,7 @@ impl WebApp {
                 let dy = a["dy"]
                     .as_f64()
                     .ok_or_else(|| Fault::action("Expected dy, how far to scroll"))?;
-                self.drag(from, (from.0, from.1 - dy))?;
+                self.scroll(from, dy)?;
             }
             _ => return Err(Fault::action(format!("A packaged app cannot do {kind}"))),
         }
@@ -321,6 +321,18 @@ impl WebApp {
             pause(15);
         }
         self.finger("touchEnd", &[])
+    }
+
+    /// With a wheel, which goes exactly as far as asked. A finger's first part
+    /// does not scroll, and how much that is depends on the computer.
+    fn scroll(&mut self, (x, y): (f64, f64), dy: f64) -> Result<()> {
+        self.touched = Some(Touch {
+            at: (x, y - dy),
+            name: String::new(),
+        });
+        let ask = json!({"type": "mouseWheel", "x": x, "y": y, "deltaX": 0, "deltaY": dy});
+        self.browser.call("Input.dispatchMouseEvent", ask)?;
+        Ok(())
     }
 
     fn key(&mut self, key: &str, code: u32) -> Result<()> {

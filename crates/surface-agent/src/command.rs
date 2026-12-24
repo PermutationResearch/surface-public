@@ -193,7 +193,12 @@ fn serve(folder: &Path, tokens: &Path) -> Result<String, String> {
     let port = number("PHONE_AGENT_PORT", 8792, 1, 65535)?;
     let parallel = number("PHONE_AGENT_PARALLEL", 4, 1, 100)?;
     let hold = number("PHONE_AGENT_HOLD_MINUTES", 15, 1, 55)?;
-    let asks = number("PHONE_AGENT_ASK", 1, 0, 1)? == 1;
+    let (asks, ask_every) = match var("PHONE_AGENT_ASK").as_deref() {
+        None | Some("serious") => (true, false),
+        Some("every" | "1") => (true, true),
+        Some("never" | "0") => (false, false),
+        Some(_) => return Err("PHONE_AGENT_ASK is serious, every or never".into()),
+    };
     // Say at once that a key is missing, rather than at the first task.
     if let Err(why) = model.make(eyes.is_some(), &from_env) {
         eprintln!("{why}. Tasks of customers without a model of their own will wait for it.");
@@ -218,6 +223,7 @@ fn serve(folder: &Path, tokens: &Path) -> Result<String, String> {
         parallel: parallel as usize,
         hold: Duration::from_secs(hold * 60),
         asks,
+        ask_every,
         ..Options::new(Arc::clone(&store), Arc::clone(&surface), models)
     })?);
     runner.start().map_err(|why| why.to_string())?;
@@ -229,11 +235,11 @@ fn serve(folder: &Path, tokens: &Path) -> Result<String, String> {
         voice,
         log,
     });
-    println!("phone-agent listens on http://127.0.0.1:{port}");
+    println!("Surface agent listens on http://127.0.0.1:{port}");
     thread::spawn(move || server.serve(&listener));
     signals.wait();
     runner.close();
-    Ok("phone-agent stopped.".into())
+    Ok("Surface agent stopped.".into())
 }
 
 /// Ctrl-C and a plain `kill`, kept until this program has put its phones back.

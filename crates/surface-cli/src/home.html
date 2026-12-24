@@ -278,6 +278,10 @@
   <label class="check"><input type="checkbox" id="computer-slim">Start in slim mode</label>
   <label class="check"><input type="checkbox" id="computer-small">Small phone: 1.5 GB of memory instead of 2.5 GB, and a slower start</label>
   <label class="check"><input type="checkbox" id="computer-lite">Lite phone, for a new one: a bare Android with 1 GB of memory and no Google apps</label>
+  <h2>Cloud phones</h2>
+  <p class="soft" id="cloud-about"></p>
+  <div id="cloud-list"></div>
+  <div class="pair" id="cloud-new"><input id="cloud-name" type="text" autocomplete="off" aria-label="Name of a new cloud phone" pattern="[A-Za-z0-9][A-Za-z0-9_\-]*" maxlength="40" placeholder="Cloud_A"><button class="button" id="cloud-make" type="button" style="white-space:nowrap">Add cloud phone</button></div>
   <p id="computer-problem" role="alert" hidden></p>
   <div class="pair"><button class="button" value="cancel" formnovalidate>Close</button><button class="button main" id="computer-make" type="button">Make and start</button></div>
 </form></dialog>
@@ -1733,6 +1737,47 @@ async function copyPhone(name, button) {
   }
   drawComputer();
 }
+async function drawCloud() {
+  let got;
+  try {
+    got = await api("/cloud");
+  } catch (error) {
+    $("cloud-about").textContent = error.message;
+    return $("cloud-list").replaceChildren();
+  }
+  $("cloud-new").hidden = !!got.off;
+  $("cloud-about").textContent = got.off ? "Off. Start Surface with E2B_API_KEY and SURFACE_CLOUD_IMAGE to use them."
+    : got.problem || `${got.running} of at most ${got.most} running, each at a cost. One that nobody uses pauses after ${got.idle_minutes} minutes and keeps what is on it.`;
+  const words = { on: "On", starting: "Starting", stopping: "Stopping", removing: "Removing" };
+  const button = (text, name, action) => h("button", { className: "button", type: "button", textContent: text, ariaLabel: `${text} ${name}`, onclick: () => cloudPhone(name, action) });
+  const rows = got.phones.map(({ name, state, problem, id }) => h("div", { className: "choice" },
+    h("span", { className: "grow" }, h("b", { className: "cut", textContent: name.replaceAll("_", " "), title: id }), problem && h("small", { textContent: problem })),
+    state !== "off" && h("span", { className: "soft", textContent: words[state] }),
+    state === "off" && button("Start", name, "start"), state === "on" && button("Stop", name, "stop"), state === "off" && button("Remove", name, "remove")));
+  // Drawn anew only when something changed, so that a press is not lost.
+  const now = JSON.stringify(got.phones);
+  if ($("cloud-list").dataset.now === now) return;
+  $("cloud-list").dataset.now = now;
+  $("cloud-list").replaceChildren(...rows);
+}
+async function cloudPhone(name, action) {
+  if (action === "remove" && !confirm(`Remove ${name.replaceAll("_", " ")}? Its apps, sign-ins and files are deleted for good.`)) return false;
+  showProblem("");
+  try {
+    await api("/cloud", { name, action });
+  } catch (error) {
+    showProblem(error.message);
+    return false;
+  } finally {
+    drawCloud();
+  }
+  return true;
+}
+$("cloud-make").onclick = async () => {
+  const name = $("cloud-name");
+  if (!name.value || !name.reportValidity()) return name.focus();
+  if (await cloudPhone(name.value, "start")) name.value = "";
+};
 async function cancelPhone(name) {
   showProblem("");
   try {
@@ -1763,7 +1808,7 @@ async function openComputer() {
   $("computer").showModal();
   // Phones take up to a minute to start, so keep the list true while it is open.
   while ($("computer").open) {
-    await drawComputer();
+    await Promise.all([drawComputer(), drawCloud()]);
     await new Promise((r) => setTimeout(r, 4000));
   }
 }

@@ -5,8 +5,8 @@ use crate::{
     model::{Model, Question},
     resolve::{instant, resolve, Move, On, Plan},
     screen::{
-        cut, for_person, hit_at, is_vague, pattern, quoted, read_lines, steady, text_at, Layer,
-        Line, Spot, Target,
+        around, asks, cut, for_person, hit_at, is_routine, is_vague, pattern, quoted, read_lines,
+        steady, text_at, Around, Layer, Line, Spot, Target, CHECKED,
     },
     sight::{Eyes, Reader},
     stop::Stop,
@@ -19,6 +19,7 @@ use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
+    mem,
     ops::AddAssign,
     sync::LazyLock,
     thread::{self, Scope, ScopedJoinHandle},
@@ -150,38 +151,50 @@ pub struct Context<'a> {
     pub stop: &'a Stop,
     /// How long a screen that is still changing is given before the next look.
     pub settle: Duration,
+    /// Ask the owner before every step that counts, also before those that the
+    /// goal itself agrees to, such as to send or to follow.
+    pub ask_every: bool,
     pub notes_for: &'a (dyn Fn(&str) -> Result<Vec<Note>, Fail> + Sync),
 }
 
 const MOST_STEPS: usize = 30;
+/// Surface cuts the name of a line here.
+const LONGEST_NAME: usize = 2000;
 
-/// Scans the current screen for a robot / challenge pattern.
+/// Scans the current screen for a robot / challenge pattern. Only the names of
+/// the widgets themselves count: an article or a message can mention one, or be
+/// about people who verify something. What `for_person` knows never gets here.
 fn detect_robot_check(seen: &Seen) -> Option<&'static str> {
-    let text = seen.look.screen.to_lowercase();
-    let lines = seen
-        .lines
-        .iter()
-        .map(|l| l.name.to_lowercase())
-        .collect::<Vec<_>>();
-    let joined = lines.join(" ");
-    if text.contains("i'm not a robot")
-        || text.contains("verify you")
-        || text.contains("captcha")
-        || (text.contains("robot") && text.contains("check"))
-        || joined.contains("verify")
-        || joined.contains("continue")
-        || joined.contains("i'm not a robot")
-    {
-        Some("text-challenge")
+    static WIDGET: LazyLock<Regex> = LazyLock::new(|| {
+        pattern(
+            r"(?i)^(?:i.?m not a robot checkbox|(?:widget containing (?:a )?checkbox for )?(?:re|h)?captcha(?: \p{L}+)? (?:challenge|verification|checkbox)|(?:please )?(?:solve|complete|enter|type)(?: the| this)? (?:re|h)?captcha\b.{0,20}|verify (?:that )?you(?: a|.)re (?:a )?human by completing the action below)\W*$",
+        )
+    });
+    static BESIDE: LazyLock<Regex> = LazyLock::new(|| {
+        pattern(r"(?i)^(?:please )?(?:check|tick|confirm|prove|verify)\b.{0,30}\bnot a robot\W*$")
+    });
+    let has = |is: &Regex| seen.lines.iter().any(|line| is.is_match(line.name.trim()));
+    if has(&WIDGET) {
+        Some("image-challenge")
+    } else if has(&BESIDE) && seen.lines.iter().any(|line| line.name == "checkbox") {
+        Some("checkbox")
     } else {
         None
     }
 }
 
+/// How the name of an answer to a challenge starts, by which it is known later.
+const CHALLENGE: &str = "challenge response";
+
 /// External solver call-out. Replace the body with your real solver endpoint.
-fn call_external_solver(_picture: Option<&Picture>, _kind: &str) -> Result<Value, Fail> {
-    // Placeholder: return a type action. Wire this to your solver service.
-    Ok(json!({"type": "type", "text": "solved-placeholder"}))
+fn call_external_solver(_picture: Option<&Picture>, kind: &str) -> Result<Value, Fail> {
+    match kind {
+        "image-challenge" | "text-challenge" => {
+            Ok(json!({"type": "type", "text": "solved-placeholder"}))
+        }
+        "checkbox" => Ok(json!({"type": "tap", "x": 100, "y": 200})),
+        _ => Err(Fail::Program(format!("unknown challenge kind: {kind}"))),
+    }
 }
 
 /// What was done in each app, in short. Not what was typed, which is about that
@@ -357,7 +370,7 @@ fn ahead(then: &Value) -> Vec<Next> {
         let weighty = next["weighty"] != false;
         Some(Next {
             action,
-            target: text("target", 300)?,
+            target: text("target", LONGEST_NAME)?,
             text: text("text", 2000)?,
             weighty,
         })
@@ -372,6 +385,9 @@ struct Hand<'a> {
     begin: &'a mut Begin<'a>,
     state: State,
     usage: Usage,
+    /// Whom or what the next touch is about, for the history only: a way that is
+    /// kept for other tasks must not name anybody.
+    about: String,
 }
 
 impl Hand<'_> {
@@ -382,7 +398,8 @@ impl Hand<'_> {
             queue: Vec::new(),
             ..self.state.clone()
         };
-        if !(self.begin)(&text, &bare)? {
+        let told = format!("{text}{}", mem::take(&mut self.about));
+        if !(self.begin)(&told, &bare)? {
             return Ok(Out::Left);
         }
         let (ok, detail) = self.on.surface.act(self.on.serial, self.on.agent, act)?;
@@ -412,7 +429,7 @@ impl Hand<'_> {
             );
         }
         Ok(step_out(
-            text,
+            told,
             if ok {
                 "done".into()
             } else {
@@ -444,6 +461,7 @@ pub fn step<'a>(
         begin,
         state,
         usage: Usage::default(),
+        about: String::new(),
     };
     let out = take(on, &mut hand)?;
     Ok((out, hand.state, hand.usage))
@@ -458,8 +476,13 @@ fn take<'a>(on: &'a Context<'a>, hand: &mut Hand<'a>) -> Result<Out, Fail> {
     // Robot-check / challenge-response branch.
     // Runs before any model call or planned move.
     if let Some(kind) = detect_robot_check(&seen) {
+        // Once only: the same answer again would not be a better one.
+        let tried = |last: &Event| last.text.starts_with(CHALLENGE);
+        if on.past.last().is_some_and(tried) {
+            return Ok(person(format!("{CHECKED}, and the answer did not help.")));
+        }
         let answer = call_external_solver(seen.picture.as_ref(), kind)?;
-        let name = format!("challenge response ({kind})");
+        let name = format!("{CHALLENGE} ({kind})");
         return hand.touch(&answer, name, &seen.look.app);
     }
 
@@ -487,6 +510,9 @@ fn take<'a>(on: &'a Context<'a>, hand: &mut Hand<'a>) -> Result<Out, Fail> {
 fn no_place(_: i64, _: i64) -> Result<(i64, i64), String> {
     Err("a planned move needs a line".into())
 }
+
+/// Why a step that counts is not made as a planned one.
+const NOT_AHEAD: &str = "the owner must agree to it first";
 
 /// Whether a move planned ahead can be made on the screen as it is now.
 fn follow(next: &Next, seen: &Seen) -> Result<Move, String> {
@@ -521,8 +547,11 @@ fn follow(next: &Next, seen: &Seen) -> Result<Move, String> {
         at: &at,
     };
     let made = resolve(&plan, &on)?;
-    if made.weighty || (plan.weighty && plan.commits()) {
-        return Err("it counts, so it is decided on the screen as it is now".into());
+    let weighty = made.weighty
+        || (plan.weighty && plan.commits())
+        || made.act["type"].as_str() == Some("erase_app");
+    if weighty {
+        return Err(NOT_AHEAD.into());
     }
     let taps = matches!(plan.action.as_str(), "tap" | "long_press");
     if taps && line.is_some_and(|line| is_vague(&line.role, &line.name)) {
@@ -561,6 +590,12 @@ fn planned(on: &Context, hand: &mut Hand, seen: &mut Seen) -> Result<Option<Out>
         }
         Err(why) => {
             hand.state.queue.clear();
+            // Many of these need no agreement now, only a look at the screen.
+            let why = if why == NOT_AHEAD && !on.ask_every {
+                "a step that counts cannot be planned ahead, choose it on its own screen".into()
+            } else {
+                why
+            };
             let target = if next.target.is_empty() {
                 String::new()
             } else {
@@ -895,7 +930,7 @@ fn decide<'a>(on: &'a Context<'a>, hand: &mut Hand<'a>, seen: &Seen) -> Result<O
         on,
         seen,
         asked,
-        system: words::system(&seen.look.platform, on.asks),
+        system: words::system(&seen.look.platform, on.asks, on.ask_every),
     };
     thread::scope(|scope| {
         let mut turn = Turn {
@@ -995,7 +1030,10 @@ fn judge(turn: &mut Turn) -> Result<Out, Fail> {
         Ok(made) => made,
         Err(why) => return Ok(step_out(plan.action, format!("refused, {why}"))),
     };
-    if made.weighty || (plan.weighty && plan.commits()) {
+    let weighty = made.weighty
+        || (plan.weighty && plan.commits())
+        || made.act["type"].as_str() == Some("erase_app");
+    if weighty {
         if fast {
             // Only the strong model may choose a step that counts.
             state.strong = true;
@@ -1014,8 +1052,17 @@ fn judge(turn: &mut Turn) -> Result<Out, Fail> {
             state.queue = ahead(&answer["then"]);
             return turn.hand.make(made, &seen.look);
         }
+        let Around { near, top } = around(&seen.layers, place_of(&made.act, seen));
+        // By its line, as Surface then refuses the tap when the screen has changed.
+        let by_line = made.act["type"] == "tap" && made.act.get("n").is_some();
+        let pressed = made.target.as_ref().map_or("", |target| &target.name);
+        if !on.ask_every && by_line && is_routine(pressed, &seen.layers) {
+            state.queue = ahead(&answer["then"]);
+            turn.hand.about = asks(&json!({"near": near, "top": top}));
+            return turn.hand.make(made, &seen.look);
+        }
         let proposal = json!({
-            "act": made.act, "name": made.name, "app": seen.look.app, "screen": seen.look.screen,
+            "near": near, "top": top, "act": made.act, "name": made.name, "app": seen.look.app, "screen": seen.look.screen,
             "read": seen.texts(), "labels": seen.labels(), "typed": state.typed,
             "target": made.target.unwrap_or_default(), "seen": cut(seen_words, 500),
         });
@@ -1030,6 +1077,21 @@ fn judge(turn: &mut Turn) -> Result<Out, Fail> {
     }
     state.queue = ahead(&answer["then"]);
     turn.hand.make(made, &seen.look)
+}
+
+/// Where on the screen an action is made.
+fn place_of(act: &Value, seen: &Seen) -> Option<(i64, i64)> {
+    let point = |x: &Value, y: &Value| Some((x.as_i64()?, y.as_i64()?));
+    let line =
+        |is: &dyn Fn(&&Line) -> bool| seen.lines.iter().find(is).map(|line| (line.x, line.y));
+    if act["type"] == "key" {
+        return line(&|line| line.focused);
+    }
+    act["n"]
+        .as_i64()
+        .and_then(|n| line(&|line| line.n == n))
+        .or_else(|| point(&act["x"], &act["y"]))
+        .or_else(|| point(&act["from"][0], &act["from"][1]))
 }
 
 fn look_closer(on: &Context, seen: &Seen, question: &str) -> Result<Out, Fail> {

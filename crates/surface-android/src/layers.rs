@@ -279,7 +279,8 @@ impl Layers {
         std::iter::successors(layer.parent, |id| self.all[*id].parent).any(|id| id == box_around.id)
     }
 
-    /// A short name for a person to read. Never what was typed into a field.
+    /// What a person would call it, on one line: a post is named by all it says.
+    /// Never what was typed into a field.
     pub fn name(&self, layer: &Layer) -> String {
         if layer.role() == "textbox" {
             let name = [
@@ -287,31 +288,28 @@ impl Layers {
                 layer.description.as_str(),
                 layer.short_id(),
             ];
-            return short(
-                name.into_iter()
-                    .find(|text| !text.is_empty())
-                    .unwrap_or("the text field"),
-            );
+            return cut(name
+                .into_iter()
+                .find(|text| !text.is_empty())
+                .unwrap_or("the text field"));
         }
         // A box that only holds others is named by its id or kind, not by the
         // first text inside, or a whole screen would share one name.
         if layer.label().is_empty() && !layer.clickable && !layer.children.is_empty() {
             let kind = layer.class.rsplit('.').next().unwrap_or("");
-            return short(
-                [layer.short_id(), kind, "view"]
-                    .into_iter()
-                    .find(|text| !text.is_empty())
-                    .unwrap_or("view"),
-            );
+            return cut([layer.short_id(), kind, "view"]
+                .into_iter()
+                .find(|text| !text.is_empty())
+                .unwrap_or("view"));
         }
         let mut queue = vec![layer.id];
         while let Some(id) = queue.pop() {
             if !self.all[id].label().is_empty() && self.all[id].role() != "textbox" {
-                return short(self.all[id].label());
+                return cut(self.all[id].label());
             }
             queue.extend(self.all[id].children.iter().rev());
         }
-        short(if layer.short_id().is_empty() {
+        cut(if layer.short_id().is_empty() {
             layer.role()
         } else {
             layer.short_id()
@@ -334,7 +332,13 @@ impl Layers {
             }
             let name = self.name(layer);
             // Text in a button is already the button's name.
-            if !acts && around.is_some_and(|around| found[around].1.contains(&name)) {
+            let said = |around: usize| {
+                let all = &found[around].1;
+                // A number or a word is in many a long text without being it.
+                all.contains(&name)
+                    && (all.chars().count() <= SHORT || short(all).contains(&short(&name)))
+            };
+            if !acts && around.is_some_and(said) {
                 continue;
             }
             inside[layer.id] = Some(found.len());
@@ -361,6 +365,15 @@ impl Layers {
                     line += word;
                 }
             }
+            // An agent has to know that its text arrived, though not what a
+            // field holds, nor how long a password is.
+            match layer.held() {
+                0 => {}
+                _ if layer.role() != "textbox" => {}
+                _ if layer.password => line += " filled",
+                1 => line += " holding 1 character",
+                held => line += &format!(" holding {held} characters"),
+            }
             line
         };
         let text: Vec<String> = found.iter().enumerate().map(line).collect();
@@ -384,17 +397,26 @@ impl Layers {
     }
 }
 
-fn short(text: &str) -> String {
+/// Long enough for what a whole screen can show of one text.
+const LONGEST: usize = 2000;
+const SHORT: usize = 48;
+
+fn cut(text: &str) -> String {
+    clip(text, LONGEST)
+}
+
+/// A name to show among other words.
+pub(crate) fn short(text: &str) -> String {
+    clip(text, SHORT)
+}
+
+fn clip(text: &str, most: usize) -> String {
     let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    if line.chars().count() <= 48 {
+    if line.chars().count() <= most {
         return line;
     }
-    line.chars()
-        .take(47)
-        .collect::<String>()
-        .trim_end()
-        .to_string()
-        + "…"
+    let start: String = line.chars().take(most - 1).collect();
+    format!("{}…", start.trim_end())
 }
 
 /// `[0,66][1080,2400]`
@@ -454,9 +476,44 @@ mod tests {
         let (targets, text) = layers.targets();
         assert_eq!(
             text,
-            "1 button \"Priya & Sam\" at 540,300\n2 textbox \"code\" at 450,2300 focused"
+            "1 button \"Priya & Sam\" at 540,300\n2 textbox \"code\" at 450,2300 focused filled"
         );
         assert_eq!(targets[1].id, 3);
+    }
+
+    #[test]
+    fn an_agent_can_tell_a_filled_field_from_an_empty_one() {
+        let line = |text: &str| {
+            let field = format!(
+                r#"<node class="android.widget.EditText" text="{text}" hint="What is new?" clickable="true" enabled="true" bounds="[0,0][90,90]" />"#
+            );
+            boxes(&field).targets().1
+        };
+        let empty = r#"1 textbox "What is new?" at 45,45"#;
+        assert_eq!(line("What is new?"), empty);
+        assert_eq!(line(""), empty);
+        assert_eq!(line("été 🎄"), format!("{empty} holding 5 characters"));
+    }
+
+    #[test]
+    fn a_long_text_is_given_whole() {
+        let post = format!("{}the code is K113", "so many words ".repeat(20));
+        let inner = [post.as_str(), "11", "Reply"].map(|text| {
+            format!(r#"<node class="android.widget.TextView" text="{text}" enabled="true" bounds="[0,0][90,90]" />"#)
+        });
+        let layers = boxes(&button(&post, "[0,0][900,900]", &inner.concat()));
+        let (_, text) = layers.targets();
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(
+            lines.len(),
+            3,
+            "the text of the button is there once: {text}"
+        );
+        assert!(lines[0].contains("the code is K113\""), "{text}");
+        assert!(lines[1].contains("\"11\""), "a count is not lost: {text}");
+        assert_eq!(short(&post).chars().last(), Some('…'));
+        let book = boxes(&button(&"word ".repeat(9000), "[0,0][900,900]", ""));
+        assert!(book.targets().1.len() < 2100);
     }
 
     fn boxes(nodes: &str) -> Layers {

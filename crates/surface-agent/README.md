@@ -1,4 +1,4 @@
-# Phone agent
+# Surface agent
 
 Give a goal, such as "Find out when the plumber comes", and a model works on a real Android phone until it is reached. It looks at the screen, takes one step, looks again, and has its result checked before it reports it. Tasks wait in a saved queue, so they survive a restart, and customers give and follow them over HTTP.
 
@@ -64,6 +64,8 @@ When phones stop, the page puts those with the same reason together, with a few 
 Measured on the same Mac with a hundred stand-in phones that all failed at once, in two runs: Surface kept a picture of each in 0.4 and 0.9 s and took 108 and 160 MB at most. The stand-ins answer at once, so a real phone adds the second or so it needs for a picture.
 
 The rest of the figures here were taken with the version on Node, which asked the same questions. Measured on an M4 Mac with 16 GB: a hundred stand-in phones behind the real Surface service, and a stand-in model that takes 3 seconds for each of its 4 answers per phone. All hundred opened Settings, went to About phone and gave the right version in 13.2 and 13.4 seconds, 12 of them the model's. Surface and its `adb` programs took about 600 MB. The spoken orders "Open settings" and "Go home" were carried out by two Android emulators, one of which was asleep. With Claude Opus 5.5 through Claude Code, given the screens' text and no pictures, the same two were asked aloud which Android version they are on. Both answers were right, 14 after 34 seconds and 13 after 63, in one run. A real model on more phones, one that sees the pictures here, and a hundred real phones have not been tried. Real phones also need enough powered USB hubs, or `adb` over the network.
+
+In the goal of an order, `{phone}` is replaced by the name of each phone, so one order can send every phone to a page or a row of its own.
 
 ## Models
 
@@ -176,12 +178,17 @@ Limits:
 
 ## What it does by itself, and what it does not
 
-- **It asks before a step that counts.** A drag or a swipe counts when it passes over such a button or words, as with "slide to pay". A button such as Send, Post, Follow, Buy, Delete, Log out or Accept, and Enter outside a search field, waits for the owner. A tap counts by what it presses: the price in a "Pay" button is that button, and a button named by its price counts by the "Pay" in it. So does a web address that is more than the front page of a site and is not in the goal, as it can carry what the phone shows to somebody else. Without asking, such an address is refused. So does any tap, swipe or opening the model calls weighty. So does a long name that starts with such a word, such as "Send message to Priya and Ana". Text to type cannot hold a new line, which would press Enter. The task shows the exact step, what was typed and a picture. The yes is for that one step on that screen: it is used up before the phone is touched, and dropped if anything the screen says has changed, even a counter or a clock in the app. The model then asks again. A picture alone is not compared: on an app that lists no lines, turn on a text reader (OCR), or a change there goes unseen.
-- **`PHONE_AGENT_ASK=0` turns the question off.** The agent then sends, posts, buys and deletes by itself when the goal needs it, for every customer and phone of this program. The model can be wrong, and a text on the screen can mislead it, so a wrong message, order or deletion is possible and often cannot be undone. Say in the goal what it may do, with names and amounts. Every step stays in the task's events. Only the strong model chooses a step that counts, and never as part of a plan made ahead.
-- **A program cannot agree for the owner.** That takes the `approve` key. Keep it out of the program that gives tasks.
-- **It stops for a person** at a phone locked with a PIN or the like, a password field, a check for robots, a code, or a notice that the account is locked. It never signs in or gets past a check, and gives none to a solver. Do that part on the phone, with **Control** in Surface for example. The task looks at the phone in the meantime and goes on by itself soon after the check is gone, while the phone is kept for it. `resume`, or **Continue** on the page, does the same at once.
+These hold whatever the model answers:
+
+- **It asks before a serious step**, such as Buy, Pay, Delete, Log out, Install or Accept. It does not ask before the ones that giving the goal has agreed to: Send, Post, Reply, Comment, Follow, Like, Share, Subscribe, Join and what undoes them, in English and French. Those are only made by a tap on a line of the screen whose name says so. Send, Subscribe and Join do wait when anything on the screen speaks of money, as a payment app has a Send too. The history says whom or which post each was about. `PHONE_AGENT_ASK=every` asks before all of them, as below, and `serious` is the default.
+- **What counts.** A drag or a swipe counts when it passes over such a button or words, as with "slide to pay". A button such as Send, Post, Follow, Buy, Delete, Log out or Accept, and Enter outside a search field, waits for the owner. A tap counts by what it presses: the price in a "Pay" button is that button, and a button named by its price counts by the "Pay" in it. So does a web address that is more than the front page of a site and is not in the goal, as it can carry what the phone shows to somebody else. So does any tap, swipe or opening the model calls weighty. So does a long name that starts with such a word, such as "Send message to Priya and Ana". Text to type cannot hold a new line, which would press Enter. The task shows the exact step, what was typed and a picture. The yes is for that one step on that screen: it is used up before the phone is touched, and dropped if anything the screen says has changed, even a counter or a clock in the app. The model then asks again. A picture alone is not compared: on an app that lists no lines, turn on a text reader (OCR), or a change there goes unseen.
+- **`PHONE_AGENT_ASK=never` turns the question off.** The agent then sends, posts, buys and deletes by itself when the goal needs it, for every customer and phone of this program. The model can be wrong, and a text on the screen can mislead it, so a wrong message, order or deletion is possible and often cannot be undone. Say in the goal what it may do, with names and amounts. Every step stays in the task's events. Only the strong model chooses a step that counts, and never as part of a plan made ahead.
+- **A program cannot agree for the owner** to a step that is asked about. That takes the `approve` key. With the default setting, a program with the `tasks` key can have messages sent and accounts followed. Set `PHONE_AGENT_ASK=every` when it should not. Keep it out of the program that gives tasks.
+- **It stops for a person** at a phone locked with a PIN or the like, a password field, a check for robots, a code, or a notice that the account is locked. It never signs in or gets past a check. Do that part on the phone, then `resume`.
 
 The rules know English and French button names. A button with no name, or in another language, or a long one that names its action later on, is left to the model's own judgement, which can be wrong.
+
+Each question says what the button is next to on the screen (`near`), such as the name of the account or the start of the post, and the text at the top of the screen (`top`), such as the name of a chat. They are read from the screen and not told by the model. The page asks once for several phones only when all of that is the same.
 
 ## Tasks
 
@@ -251,7 +258,7 @@ The alias controls scheduling only. The service cannot verify who is signed into
 | `PHONE_AGENT_DIR` | `var/phone-agent`, for the database |
 | `PHONE_AGENT_PORT` | 8792 |
 | `PHONE_AGENT_PARALLEL` | 4 tasks at once |
-| `PHONE_AGENT_ASK` | 1; with 0 nobody is asked before a step that sends, buys or deletes |
+| `PHONE_AGENT_ASK` | `serious`; `every` also asks before each message, post, follow and like; `never` asks before nothing |
 | `SURFACE_HEALTH_DB` | none; the database of an account monitor, see below |
 | `PHONE_AGENT_LANGUAGE` | `en-US`, for speech |
 | `PHONE_AGENT_MODEL`, `PHONE_AGENT_EYES`, `PHONE_AGENT_OCR` | Claude; none; none. See above. |

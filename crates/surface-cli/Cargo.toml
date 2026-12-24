@@ -21,6 +21,7 @@ surface-webapp = { path = "../surface-webapp" }
 base64 = "0.22"
 getrandom = "0.3"
 httparse = "1"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 rusqlite = { version = "0.32", features = ["bundled"] }
 sha2 = "0.10"
 tungstenite = "0.24"

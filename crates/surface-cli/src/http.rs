@@ -1,7 +1,9 @@
 //! One HTTP request per connection. WebSockets send coalesced snapshots and
 //! never enqueue frames for a client that is behind.
 use crate::{
-    apps, phones,
+    apps,
+    cloud::{self, Cloud},
+    phones,
     server::{self, ApiError, Response, Result},
     world::World,
 };
@@ -166,6 +168,7 @@ fn serve_request(
     stream: &mut TcpStream,
     world: &World,
     phones: &Phones,
+    cloud: Option<&Arc<Cloud>>,
     access: &Access,
 ) -> Result<Option<Response>> {
     let start = Instant::now();
@@ -252,6 +255,9 @@ fn serve_request(
             return phones::procedures(phones, req.method().as_str(), rest, &body).map(Some);
         }
     }
+    if path == "/v1/cloud" {
+        return cloud::route(cloud, req.method().as_str(), &body).map(Some);
+    }
     if path == "/v1/metrics" {
         let text = phones.metrics().into_bytes();
         return Ok(Some((200, "text/plain; version=0.0.4", text)));
@@ -335,7 +341,8 @@ fn respond(mut stream: TcpStream, (status, content, data): Response) -> io::Resu
 }
 pub fn serve(
     world: World,
-    phones: Phones,
+    phones: Arc<Phones>,
+    cloud: Option<Arc<Cloud>>,
     listener: TcpListener,
     token: String,
     dashboard_key: Option<String>,
@@ -350,7 +357,6 @@ pub fn serve(
                 thread::sleep(Duration::from_secs_f64(1.0 / 120.0));
             }
         })?;
-    let phones = Arc::new(phones);
     let watched = Arc::downgrade(&phones);
     thread::Builder::new()
         .name("surface-phones".into())
@@ -380,10 +386,11 @@ pub fn serve(
         let lease = Arc::clone(&leases);
         let world = Arc::clone(&world);
         let phones = Arc::clone(&phones);
+        let cloud = cloud.clone();
         let access = Arc::clone(&access);
         if let Err(err) = thread::Builder::new().spawn(move || {
             let _lease = lease;
-            let response = serve_request(&mut stream, &world, &phones, &access)
+            let response = serve_request(&mut stream, &world, &phones, cloud.as_ref(), &access)
                 .unwrap_or_else(|e| Some(e.response()));
             if let Some(response) = response {
                 let _ = respond(stream, response);

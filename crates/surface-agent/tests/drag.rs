@@ -18,6 +18,7 @@ fn layer(role: &str, name: &str, at: [f64; 4], clickable: bool) -> Layer {
         clickable,
         password: false,
         frame: Frame { x, y, w, h },
+        ..Layer::default()
     }
 }
 

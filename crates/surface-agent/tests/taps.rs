@@ -22,6 +22,7 @@ fn layer(role: &str, name: &str, label: &str, at: [f64; 4]) -> Layer {
         clickable: role != "text",
         password: false,
         frame: Frame { x, y, w, h },
+        ..Layer::default()
     }
 }
 

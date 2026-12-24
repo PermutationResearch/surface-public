@@ -163,22 +163,13 @@ impl Browser {
 
 impl Drop for Browser {
     fn drop(&mut self) {
-        // Chrome ends by itself when its pipe closes, and its helpers with it.
+        // Chrome ends by itself when its pipe closes.
         hold(&self.writer).take();
-        let until = Instant::now() + CLOSING;
-        while matches!(self.child.try_wait(), Ok(None)) {
-            if Instant::now() > until {
-                let _ = self.child.kill();
-                let _ = self.child.wait();
-                break;
-            }
-            thread::sleep(Duration::from_millis(10));
-        }
+        start::close(&mut self.child);
         if let Some(reader) = self.reader.take() {
             let _ = reader.join();
         }
-        // A helper that ends a little later can still write a file, which keeps
-        // the folder and what the app saved in it.
+        // What the app saved goes with the folder, so one try is not enough.
         let until = Instant::now() + CLOSING;
         while fs::remove_dir_all(&self.profile).is_err()
             && self.profile.exists()
@@ -301,6 +292,7 @@ mod start {
     pub fn chrome(_: &std::path::Path) -> Result<(Child, File, File)> {
         Err(Fault::browser("Packaged web apps need macOS or Linux"))
     }
+    pub fn close(_: &mut Child) {}
 }
 
 #[cfg(unix)]
@@ -455,7 +447,90 @@ mod start {
                 Ok(())
             });
         }
-        let child = command.spawn().map_err(failed)?;
+        // A group of its own, so that its helpers can be ended with it.
+        let child = command.process_group(0).spawn().map_err(failed)?;
         Ok((child, File::from(writer), File::from(events)))
+    }
+
+    /// Waits until Chrome has ended, or ends it. Then ends the helpers that
+    /// outlive it, which could still write a file, and waits until they are gone.
+    pub fn close(child: &mut Child) {
+        let group = child.id() as i32;
+        let wait = |more: &dyn Fn() -> bool| {
+            let until = Instant::now() + CLOSING;
+            while more() && Instant::now() < until {
+                thread::sleep(Duration::from_millis(10));
+            }
+        };
+        // SAFETY: all zeroes is a valid siginfo_t, and waitid only fills it in.
+        // WNOWAIT leaves the child to be collected, so its number stays its own.
+        // macOS also tells of a child that was only stopped, hence the code.
+        wait(&|| unsafe {
+            let mut about: libc::siginfo_t = std::mem::zeroed();
+            let how = libc::WEXITED | libc::WNOHANG | libc::WNOWAIT;
+            let ended = [libc::CLD_EXITED, libc::CLD_KILLED, libc::CLD_DUMPED];
+            libc::waitid(libc::P_PID, child.id(), &mut about, how) == 0
+                && !ended.contains(&about.si_code)
+        });
+        // SAFETY: the group is Chrome's own, and still has its number.
+        unsafe { libc::killpg(group, libc::SIGKILL) };
+        let _ = child.wait();
+        // SAFETY: signal 0 is never delivered, it only asks who is there.
+        wait(&|| unsafe { libc::killpg(group, 0) } == 0);
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::process::Command;
+
+    /// The numbers of the programs that use this folder.
+    fn using(folder: &str, kind: &str) -> Vec<i32> {
+        let ps = Command::new("ps").args(["-axwwo", "pid,command"]).output();
+        String::from_utf8_lossy(&ps.unwrap().stdout)
+            .lines()
+            .filter(|line| line.contains(folder) && line.contains(kind))
+            .map(|line| line.split_whitespace().next().unwrap().parse().unwrap())
+            .collect()
+    }
+
+    /// A Chrome that is too slow to close is ended, and so are its helpers, which
+    /// it can then no longer end itself.
+    #[test]
+    fn no_helper_outlives_a_chrome_that_hangs() {
+        let profile = start::profile().unwrap();
+        let folder = profile.to_str().unwrap().to_owned();
+        let (mut child, writer, events) = match start::chrome(&profile) {
+            Err(fault)
+                if fault.detail.starts_with("Install Chrome")
+                    && std::env::var_os("CI").is_none() =>
+            {
+                eprintln!("SKIPPED: {fault}");
+                return fs::remove_dir(profile).unwrap();
+            }
+            started => started.unwrap_or_else(|fault| panic!("{fault}")),
+        };
+        let until = Instant::now() + STARTED;
+        let helper = loop {
+            if let [helper, ..] = using(&folder, "network.mojom.NetworkService")[..] {
+                break helper;
+            }
+            assert!(Instant::now() < until, "Chrome started no network helper");
+            thread::sleep(Duration::from_millis(50));
+        };
+        for hangs in [child.id() as i32, helper] {
+            // SAFETY: this is the Chrome that was started here, and its helper.
+            assert_eq!(unsafe { libc::kill(hangs, libc::SIGSTOP) }, 0);
+        }
+        drop((writer, events));
+        start::close(&mut child);
+        let left = using(&folder, "");
+        for helper in &left {
+            // SAFETY: as above.
+            unsafe { libc::kill(*helper, libc::SIGKILL) };
+        }
+        let _ = fs::remove_dir_all(profile);
+        assert!(left.is_empty(), "still running: {left:?}");
     }
 }

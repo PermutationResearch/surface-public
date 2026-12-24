@@ -1,6 +1,6 @@
 #!/bin/sh
 # Run on your computer: brings the server's phones to this computer's adb over
-# SSH, so Surface shows them next to the local ones and the phone agent can
+# SSH, so Surface shows them next to the local ones and surface agent can
 # use them.  ./tunnel.sh user@server 4
 set -eu
 server=${1:?user@server}

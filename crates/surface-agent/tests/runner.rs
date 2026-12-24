@@ -71,6 +71,7 @@ fn runner(store: &Arc<Store>, surface: &Arc<Surface>, model: &Arc<Scripted>) -> 
         settle: Duration::from_millis(1),
         asks: true,
         log: Box::new(|_| {}),
+        ask_every: true,
         ..Options::new(
             Arc::clone(store),
             Arc::clone(surface),
@@ -335,7 +336,7 @@ fn a_no_is_told_to_the_model_with_the_owners_words() {
     reach(&desk.store, &id, "done");
     assert_eq!(desk.phones.world().phones["P1"].screen, "chat");
     let prompt = &model.asked()[2].prompt;
-    let told = r#"tap "Send": they said no, do not do it, and said: I will call her"#;
+    let told = r#"tap "Send", next to "See you at four", with "Priya" at the top of the screen: they said no, do not do it, and said: I will call her"#;
     assert!(prompt.contains(told), "{prompt}");
 }
 
@@ -578,6 +579,53 @@ fn a_password_or_a_robot_check_stops_the_task_before_the_model_is_asked() {
         desk.store.ask(desk.ana.id, &id, Ask::Resume).unwrap();
         reach(&desk.store, &id, "needs_person");
         assert_eq!(desk.phones.acts("P1").len(), 1);
+        desk.runner.close();
+    }
+}
+
+/// Opens this screen from the phone's home, for a model that then says it is done.
+fn on_screen(lines: &[(&str, &str)]) -> (Desk, Arc<Scripted>, String) {
+    let done = plan("done", json!({"text": "Read it"}));
+    let (desk, model) = Desk::new(&["P1"], Scripted::new([tap(3), done.clone(), done]));
+    let shown = common::screen("org.shop", lines, &[]);
+    desk.phones.world().screens.insert("robot".into(), shown);
+    let id = task(&desk, "Read the page");
+    desk.start();
+    (desk, model, id)
+}
+
+#[test]
+fn a_page_about_captchas_is_read_like_any_other() {
+    for text in [
+        "What is a captcha?",
+        "Ana: the captcha on their site is awful",
+        "How we verify that reviews are written by human beings",
+        "reCAPTCHA and hCaptcha are the two that most sites use",
+    ] {
+        let (desk, _, id) = on_screen(&[
+            ("text", "Help"),
+            ("text", text),
+            ("checkbox", "checkbox"),
+            ("button", "Robot vacuums"),
+        ]);
+        reach(&desk.store, &id, "done");
+        assert_eq!(desk.phones.kinds("P1"), ["tap"], "{text}");
+        desk.runner.close();
+    }
+}
+
+#[test]
+fn a_challenge_is_answered_once_and_then_left_to_a_person() {
+    for widget in [
+        "reCAPTCHA requires verification",
+        "hCaptcha challenge",
+        "Please solve the reCAPTCHA to continue",
+    ] {
+        let (desk, model, id) = on_screen(&[("text", "One moment"), ("text", widget)]);
+        let reason = reach(&desk.store, &id, "needs_person").reason.unwrap();
+        assert!(reason.contains("checks who is there"), "{reason}");
+        assert_eq!(model.asked().len(), 1, "only for the way there");
+        assert_eq!(desk.phones.kinds("P1"), ["tap", "type"]);
         desk.runner.close();
     }
 }
@@ -854,7 +902,7 @@ fn only_one_program_works_from_a_folder() {
     let (_store, folder) = temp_store();
     let unlock = lock_folder(&folder.0).unwrap();
     let second = lock_folder(&folder.0).map(drop).unwrap_err();
-    assert!(second.message.contains("Another phone-agent"), "{second}");
+    assert!(second.message.contains("Another Surface agent"), "{second}");
     drop(unlock);
     drop(lock_folder(&folder.0).unwrap());
 }

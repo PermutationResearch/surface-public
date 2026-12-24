@@ -21,6 +21,17 @@
   .running { border-left-color: #1f5fd0; } .done { border-left-color: #21883c; } .failed { border-left-color: #b3261e; } .waiting, .needs_person { border-left-color: #c27a00; }
   .question { border: 1px solid #c27a00; border-radius: 8px; padding: 12px; margin: 8px 0; }
   .pictures { display: flex; gap: 8px; overflow-x: auto; } .pictures img { height: 200px; border: 1px solid var(--line); display: block; }
+  button.hold { position: relative; overflow: hidden; touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+  button.hold::before { content: ""; position: absolute; inset: 0; background: #0b2f6e; transform: scaleX(var(--held, 0)); transform-origin: left; }
+  button.hold span { position: relative; }
+  #level { display: inline-flex; align-items: center; gap: 3px; height: 28px; }
+  #level i { width: 4px; height: 28px; border-radius: 2px; background: #1f5fd0; transform: scaleY(var(--loud, .12)); }
+  #work { position: fixed; left: 50%; bottom: 16px; transform: translateX(-50%); display: flex; align-items: center; gap: 10px; max-width: calc(100vw - 32px); box-sizing: border-box; border-radius: 999px; background: Canvas; box-shadow: 0 2px 12px #0004; }
+  #work::before { content: ""; flex: none; width: 14px; height: 14px; box-sizing: border-box; border: 2px solid var(--line); border-top-color: #1f5fd0; border-radius: 50%; animation: turn 1s linear infinite; }
+  #work.asks::before { background: #c27a00; border-color: #c27a00; animation: none; }
+  main { padding-bottom: 64px; }
+  @keyframes turn { to { transform: rotate(1turn); } }
+  @media (prefers-reduced-motion: reduce) { #work::before { animation: none; } #level i { transform: scaleY(.5); } }
   [hidden] { display: none !important; }
 </style>
 <h1>Phone commander</h1>
@@ -37,6 +48,7 @@
 <main hidden>
   <div class="row">
     <button id="talk" type="button">Speak</button>
+    <span id="level" aria-hidden="true" hidden></span>
     <span id="heard" class="soft" role="status">Press Speak, say the order and stop talking. You can also type it.</span>
   </div>
   <textarea id="goal" maxlength="4000" aria-label="Order" placeholder="What should every phone do?"></textarea>
@@ -53,6 +65,7 @@
     <div id="failures"></div>
     <div id="phones" class="phones"></div>
   </section>
+  <button id="work" type="button" hidden></button>
 </main>
 
 <script>
@@ -82,6 +95,63 @@ const attempt = (work) => async (event) => {
   said();
   try { await work(event); } catch (error) { said(error); }
 };
+
+// ---- a button to hold ----
+// It fills while it is held and works only once it is full, so that no stray
+// tap or key agrees to a payment. Let go sooner, and it empties again. A screen
+// reader presses without holding, and is asked a second time instead.
+const HOLD = 1200, EMPTY = 350, AGAIN = 5000;
+function hold(label, work) {
+  const text = make("span", { textContent: label });
+  const button = make("button", { className: "main hold", type: "button" }, text);
+  let full = 0, held = false, over = false, moving = false, last = 0, sure = 0, touched = -Infinity;
+  const step = (now) => {
+    moving = false;
+    if (over || !button.isConnected) return;
+    full = Math.max(0, Math.min(1, full + (held ? (now - last) / HOLD : (last - now) / EMPTY)));
+    last = now;
+    button.style.setProperty("--held", full);
+    if (full === 1) return finish();
+    if (held || full) move();
+  };
+  const move = () => { if (!moving) { moving = true; requestAnimationFrame(step); } };
+  const finish = async () => {
+    over = true; button.disabled = true; text.textContent = "Agreed";
+    button.style.setProperty("--held", 1);
+    if (await work()) return;
+    over = held = false; full = 0; button.disabled = false; text.textContent = label;
+    button.style.setProperty("--held", 0);
+  };
+  const press = () => {
+    if (held || over) return;
+    held = true; text.textContent = "Keep holding…";
+    if (!moving) last = performance.now();
+    move();
+  };
+  const release = () => {
+    if (!held || over) return;
+    held = false; text.textContent = label;
+  };
+  button.onpointerdown = (event) => { if (event.isPrimary && event.button === 0) { button.setPointerCapture(event.pointerId); press(); } };
+  button.onpointermove = (event) => {
+    const { left, right, top, bottom } = button.getBoundingClientRect();
+    if (event.clientX < left || event.clientX > right || event.clientY < top || event.clientY > bottom) release();
+  };
+  button.onpointerup = () => { touched = performance.now(); release(); };
+  button.onpointercancel = button.onlostpointercapture = button.onblur = release;
+  button.oncontextmenu = (event) => event.preventDefault();
+  const key = ({ key }) => key === " " || key === "Enter";
+  button.onkeydown = (event) => { if (key(event)) { event.preventDefault(); if (!event.repeat) press(); } };
+  button.onkeyup = (event) => { if (key(event)) { event.preventDefault(); release(); } };
+  button.onclick = () => {
+    // A click that follows a finger or a mouse is the end of a short press.
+    if (over || performance.now() - touched < 500) return;
+    if (sure && performance.now() - sure < AGAIN) return finish();
+    sure = performance.now(); text.textContent = "Press again to agree";
+    setTimeout(() => { if (!over && !held) text.textContent = label; }, AGAIN);
+  };
+  return button;
+}
 
 // ---- the order ----
 const targets = () => phones.filter((phone) => phone.on).map((phone) => phone.id);
@@ -131,31 +201,52 @@ function show(order) {
       make("small", { className: "soft" }, task.result ?? task.reason ?? task.doing ?? ""))));
   const used = now.tasks.reduce((sum, { tokens }) => sum + tokens.input + tokens.output, 0);
   $("used").textContent = used ? `${used.toLocaleString("en")} tokens used` : "";
+  working(now.counts);
   questions(now.tasks.filter((task) => task.approval));
   failures(now);
 }
 
-// Phones that ask the very same thing are answered together.
+// Stays in sight while the page is scrolled, until all phones are done.
+function working({ queued = 0, running = 0, waiting = 0 }) {
+  const busy = queued + running, phones = (count) => `${count} ${count === 1 ? "phone" : "phones"}`;
+  const text = [busy && `${phones(busy)} at work`, waiting && `${phones(waiting)} ${waiting === 1 ? "asks" : "ask"} you`].filter(Boolean).join(", ");
+  $("work").hidden = !text;
+  $("work").classList.toggle("asks", waiting > 0);
+  if ($("work").textContent !== text) $("work").textContent = text;
+}
+$("work").onclick = () => ($("questions").firstChild ?? $("order")).scrollIntoView({ block: "center" });
+
+// Phones that ask the very same thing, about the same person or post, are
+// answered together.
 function questions(tasks) {
   const ids = tasks.map((task) => task.approval.id).join();
   if (ids === asked) return;
   asked = ids;
-  const same = Map.groupBy(tasks, ({ approval: { step, app, typed } }) => JSON.stringify([step, app, typed]));
+  const same = Map.groupBy(tasks, ({ approval: { step, near, top, app, typed } }) => JSON.stringify([step, near, top, app, typed]));
   $("questions").replaceChildren(...[...same.values()].map((group) => {
-    const { step, app, typed } = group[0].approval;
-    const answer = (approve) => attempt(async () => {
-      if (!keys.approve) throw Error("Reload the page and give your approve key to answer.");
-      try {
-        await each(group, (task) => call("POST", `/v1/tasks/${task.task}/approvals/${task.approval.id}`, JSON.stringify({ approve }), keys.approve));
-      } finally { await refresh(); }
-    });
+    const { step, near, top, app, typed } = group[0].approval;
+    const { phone, account } = group[0], quote = (text) => `“${text}”`;
+    // Tells whether every phone took the answer.
+    const answer = async (approve) => {
+      let taken = false;
+      await attempt(async () => {
+        if (!keys.approve) throw Error("Reload the page and give your approve key to answer.");
+        try {
+          await each(group, (task) => call("POST", `/v1/tasks/${task.task}/approvals/${task.approval.id}`, JSON.stringify({ approve }), keys.approve));
+          taken = true;
+        } finally { await refresh(); }
+      })();
+      return taken;
+    };
     return make("div", { className: "question" },
-      make("b", {}, `${group.length === 1 ? group[0].phone + " wants" : group.length + " phones want"} to: ${step}`),
+      make("b", {}, `${group.length === 1 ? phone + (account ? ` (${account})` : "") + " wants" : group.length + " phones want"} to: ${step}`),
+      near?.length ? make("div", {}, `Next to it: ${near.map(quote).join(", ")}`) : "",
+      top && !near?.includes(top) ? make("div", {}, `At the top of the screen: ${quote(top)}`) : "",
       make("div", { className: "soft" }, `In ${app}.` + (typed?.length ? ` Typed: ${[typed].flat().join(" / ")}` : "")),
       make("div", { className: "pictures" }, ...group.filter((task) => task.approval.picture).map((task) => make("figure", { style: "margin:8px 0" }, picture(task.phone, task.approval.picture), make("figcaption", { className: "soft" }, task.phone)))),
       make("div", { className: "row" },
-        make("button", { className: "main", onclick: answer(true) }, group.length === 1 ? "Agree" : `Agree for all ${group.length}`),
-        make("button", { onclick: answer(false) }, "Do not do it")));
+        hold(group.length === 1 ? "Hold to agree" : `Hold to agree for all ${group.length}`, () => answer(true)),
+        make("button", { onclick: () => answer(false) }, "Do not do it")));
   }));
 }
 function picture(phone, path) {
@@ -199,6 +290,14 @@ function failures(now) {
 }
 
 // ---- the voice ----
+// The bars move with the voice itself: the newest loudness is in the middle and
+// runs outwards, so a dead microphone is a flat line.
+const BARS = 9, louds = Array(BARS).fill(0);
+$("level").append(...louds.map(() => make("i")));
+function level(volume) {
+  louds.pop(); louds.unshift(Math.min(1, Math.sqrt(volume) * 2.2));
+  [...$("level").children].forEach((bar, i) => bar.style.setProperty("--loud", Math.max(0.12, louds[Math.abs(i - (BARS >> 1))])));
+}
 // Records until it has been quiet for a while after speech, at most a minute.
 const QUIET = 1500, NOTHING = 6000, LONGEST = 60_000;
 let recording = null;
@@ -208,19 +307,20 @@ async function record() {
   try {
     const ear = audio.createAnalyser();
     audio.createMediaStreamSource(mic).connect(ear);
-    const parts = [], level = new Float32Array(ear.fftSize);
+    const parts = [], wave = new Float32Array(ear.fftSize);
     const recorder = new MediaRecorder(mic);
     recorder.ondataavailable = ({ data }) => parts.push(data);
     const stopped = new Promise((done) => { recorder.onstop = done; });
     recorder.start();
     recording = () => recorder.state === "recording" && recorder.stop();
     $("talk").disabled = false; $("talk").textContent = "Stop"; $("talk").classList.add("on");
-    $("heard").textContent = "Listening…";
+    $("heard").textContent = "Listening…"; $("level").hidden = false;
     const began = performance.now();
     let floor = 0.01, loud = 0, spoke = false;
     const watch = setInterval(() => {
-      ear.getFloatTimeDomainData(level);
-      const now = performance.now(), volume = Math.hypot(...level) / Math.sqrt(level.length);
+      ear.getFloatTimeDomainData(wave);
+      const now = performance.now(), volume = Math.hypot(...wave) / Math.sqrt(wave.length);
+      level(volume);
       // Speech is well above the room, whose own noise is learned as it goes.
       if (volume > Math.max(0.012, floor * 3)) { loud = now; spoke = true; }
       else floor = floor * 0.95 + volume * 0.05;
@@ -230,7 +330,7 @@ async function record() {
     clearInterval(watch);
     return spoke ? wav(await audio.decodeAudioData(await new Blob(parts).arrayBuffer())) : null;
   } finally {
-    recording = null;
+    recording = null; $("level").hidden = true;
     mic.getTracks().forEach((track) => track.stop());
     audio.close();
   }

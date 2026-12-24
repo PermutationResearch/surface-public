@@ -1,11 +1,13 @@
 mod accounts;
 mod apps;
 mod builds;
+mod cloud;
 mod http;
 mod mcp;
 mod phone_command;
 mod phones;
 mod server;
+mod tunnel;
 mod world;
 
 use std::env;
@@ -76,6 +78,7 @@ fn main() {
                 }
             }
         }
+        "cloud" => println!("{}", cmd_cloud(&args).unwrap_or_else(fatal)),
         #[cfg(unix)]
         "ios" => println!("{}", cmd_ios(&args).unwrap_or_else(fatal)),
         #[cfg(unix)]
@@ -83,6 +86,7 @@ fn main() {
         _ => {
             eprintln!("usage: surface serve [--bind 127.0.0.1:8787] [--apps examples] [--adb path/to/adb|off] [--local-dashboard] [--ios-on-demand]");
             eprintln!("       surface phone list | start | run | stop | copy | slim | unslim");
+            eprintln!("       surface cloud list | start | stop | remove");
             eprintln!("       surface ios status | start | stop | check");
             eprintln!("       surface samsung [--install]");
             eprintln!("       surface agent serve | customer | phone | key …");
@@ -131,6 +135,20 @@ fn access_token(root: &Path) -> Result<String, String> {
 }
 
 fn cmd_mcp(args: &[String]) -> Result<(), String> {
+    server_client(args)?
+        .serve(std::io::stdin().lock(), std::io::stdout().lock())
+        .map_err(|why| why.to_string())
+}
+
+fn cmd_cloud(args: &[String]) -> Result<String, String> {
+    let client = server_client(args)?;
+    let words = args.iter().position(|arg| arg == "--url");
+    let words = &args[..words.unwrap_or(args.len())];
+    cloud::command(|path, body| client.json(path, body), words)
+}
+
+/// Speaks to the `surface serve` that runs, with its own key.
+fn server_client(args: &[String]) -> Result<mcp::Mcp, String> {
     let root = data_folder();
     // One made here would not be the server's.
     if env::var_os("SURFACE_TOKEN").is_none() && !root.join("access-token").exists() {
@@ -141,9 +159,7 @@ fn cmd_mcp(args: &[String]) -> Result<(), String> {
     }
     let url = flag(args, "--url").unwrap_or_else(|| "http://127.0.0.1:8787".into());
     let agent = flag(args, "--agent").unwrap_or_else(|| format!("mcp-{}", std::process::id()));
-    mcp::Mcp::new(&url, access_token(&root)?, agent)?
-        .serve(std::io::stdin().lock(), std::io::stdout().lock())
-        .map_err(|why| why.to_string())
+    mcp::Mcp::new(&url, access_token(&root)?, agent)
 }
 
 fn cmd_serve(args: &[String]) -> Result<(), String> {
@@ -176,6 +192,11 @@ fn cmd_serve(args: &[String]) -> Result<(), String> {
         );
     }
     let adb = Adb::new(adb_program(args));
+    let cloud = cloud::Settings::from_env()?;
+    if cloud.is_some() && adb.program() == "off" {
+        return Err("cloud phones need adb, which is off".into());
+    }
+    let cloud_adb = adb.clone();
     if let Ok(sdk) = Sdk::find(adb.program()) {
         std::thread::spawn(move || phone_command::clean_up(&sdk));
     }
@@ -194,7 +215,12 @@ fn cmd_serve(args: &[String]) -> Result<(), String> {
         .then(world::random_id)
         .transpose()
         .map_err(|e| e.1)?;
-    http::serve(world, phones, listener, token, dashboard_key).map_err(|e| e.to_string())
+    let phones = Arc::new(phones);
+    let cloud = cloud.map(|with| cloud::Cloud::new(with, cloud_adb, Arc::clone(&phones)));
+    if let Some(cloud) = &cloud {
+        cloud.watch();
+    }
+    http::serve(world, phones, cloud, listener, token, dashboard_key).map_err(|e| e.to_string())
 }
 
 /// The saved iPhone, which keeps running when this ends.

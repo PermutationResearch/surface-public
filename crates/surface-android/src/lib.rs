@@ -13,6 +13,7 @@ mod copy;
 pub mod emulator;
 mod failure;
 pub mod fingerprint;
+mod guest;
 pub mod host;
 pub mod hvf;
 pub mod hvf_binding;
@@ -33,7 +34,6 @@ mod stats;
 mod still;
 pub mod throwaway;
 mod together;
-#[cfg(unix)]
 mod vphone;
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -248,7 +248,14 @@ fn missing(app: &str) -> String {
 }
 
 impl Phone {
-    fn connect(adb: &Adb, serial: &str, store: Option<&PathBuf>) -> Result<Self, String> {
+    /// `far` is the name of one that runs elsewhere, where this computer cannot
+    /// start or close its emulator.
+    fn connect(
+        adb: &Adb,
+        serial: &str,
+        far: Option<String>,
+        store: Option<&PathBuf>,
+    ) -> Result<Self, String> {
         let ask = "getprop sys.boot_completed; getprop ro.boot.qemu.avd_name; getprop ro.product.model; getprop ro.build.version.release; wm size; wm density";
         let out = adb.shell(serial, ask, QUICK)?;
         let lines: Vec<&str> = out.lines().map(str::trim).collect();
@@ -266,13 +273,17 @@ impl Phone {
                 .unwrap_or("")
         };
         let (width, height) = last(" size:").split_once('x').unwrap_or(("1080", "2400"));
-        let name = if text(1).is_empty() {
+        let name = if let Some(far) = &far {
+            far.replace('_', " ")
+        } else if text(1).is_empty() {
             text(2)
         } else {
             text(1).replace('_', " ")
         };
         // An emulator's serial is only its port, so its own name tells it apart.
-        let key = if text(1).is_empty() {
+        let key = if let Some(far) = &far {
+            format!("cloud-{far}")
+        } else if text(1).is_empty() {
             serial.to_string()
         } else {
             format!("emulator-{}", text(1))
@@ -292,7 +303,7 @@ impl Phone {
         Ok(Self {
             serial: serial.into(),
             // A stock dm2q has an emulator serial but no SDK console or AVD.
-            emulator: if text(1).is_empty() && text(2) == samsung::MODEL {
+            emulator: if far.is_some() || text(1).is_empty() && text(2) == samsung::MODEL {
                 None
             } else {
                 Emulator::find(adb, serial, &text(1), output)
@@ -772,7 +783,7 @@ impl Phone {
         power.starts.retain(|at| at.elapsed() < STARTS_WITHIN);
         let result = if power.starts.len() < STARTS {
             power.starts.push(Instant::now());
-            emulator.start(fresh)
+            emulator.start(fresh, None)
         } else {
             Err(format!(
                 "It did not stay on after {STARTS} restarts in 10 minutes"
@@ -987,7 +998,7 @@ impl Phone {
                 .map(|layer| {
                     (
                         layers.spot(layer),
-                        layers.name(layer),
+                        layers::short(&layers.name(layer)),
                         layer.role() == "textbox",
                     )
                 })
@@ -1258,7 +1269,7 @@ impl Phone {
                     .find(&query)
                     .ok_or("nothing on the screen matches the query")?;
                 self.point(layer.center());
-                Ok(format!("found {}", layers.name(layer)))
+                Ok(format!("found {}", layers::short(&layers.name(layer))))
             }
             other => match controls::step(value) {
                 Some(step) => {
@@ -1297,7 +1308,7 @@ impl Phone {
                 match layers.find(query) {
                     Some(layer) if !gone => {
                         self.point(layer.center());
-                        return Ok(format!("found {}", layers.name(layer)));
+                        return Ok(format!("found {}", layers::short(&layers.name(layer))));
                     }
                     // A window that is not there yet lists nothing at all, which
                     // does not tell that this one thing went away.
@@ -1359,7 +1370,7 @@ impl Phone {
             let layer = layers
                 .find(query)
                 .ok_or("nothing on the screen matches the query")?;
-            self.say(format!("{verb} {}", layers.name(layer)));
+            self.say(format!("{verb} {}", layers::short(&layers.name(layer))));
             let at = layers.spot(layer);
             self.point(at);
             return Ok(at);
@@ -1442,8 +1453,8 @@ impl Phone {
             lock(&self.stats).touched(began.elapsed());
             return Ok("typed".into());
         }
-        if let Some(odd) = text.chars().find(|ch| !matches!(ch, ' '..='~')) {
-            return Err(format!("the phone's keyboard command cannot type {odd:?}, only plain English letters, digits and signs"));
+        if text.contains(char::is_control) {
+            return Err("text cannot hold a new line or a tab, press the key instead".into());
         }
         if let Some(name) = self.tapped(value) {
             self.say(format!("Typing in {name}"));
@@ -1457,16 +1468,37 @@ impl Phone {
         if value.get("replace").and_then(Value::as_bool) == Some(true) {
             self.empty()?;
         }
-        // `input text` reads %s as a space. A % before an s is sent on its own.
-        for piece in text.split_inclusive('%') {
-            if !piece.is_empty() {
-                self.touch(&format!("input text {}", quote(&piece.replace(' ', "%s"))))?;
+        if text.is_ascii() {
+            // `input text` reads %s as a space. A % before an s is sent on its own.
+            for piece in text.split_inclusive('%') {
+                if !piece.is_empty() {
+                    self.touch(&format!("input text {}", quote(&piece.replace(' ', "%s"))))?;
+                }
             }
+        } else {
+            self.insert(text)?;
         }
         if value.get("submit").and_then(Value::as_bool) == Some(true) {
             self.hand("input keyevent ENTER")?;
         }
         Ok("typed".into())
+    }
+
+    /// `input text` knows only what is on an English keyboard, so the reader puts
+    /// anything else into the field with the focus.
+    fn insert(&self, text: &str) -> Result<(), String> {
+        let began = Instant::now();
+        let done = lock(&self.reader).insert(&self.adb, &self.serial, text, QUICK);
+        match done {
+            Ok(done) => done?,
+            Err(Fail::Unopened) => {
+                return Err("this phone can only be typed plain English letters, digits and signs, as Surface's reader does not run on it".into())
+            }
+            Err(Fail::Late) => return Err(late(QUICK)),
+            Err(_) => return Err("the phone stopped answering, so the text may or may not be in the field".into()),
+        }
+        lock(&self.stats).touched(began.elapsed());
+        Ok(())
     }
 
     fn swipe(&self, from: (f32, f32), to: (f32, f32), ms: u64) -> Result<(), String> {
@@ -1783,6 +1815,9 @@ pub struct Phones {
     adb: Adb,
     store: Option<PathBuf>,
     list: Mutex<BTreeMap<String, Arc<Phone>>>,
+    /// The names of phones that run elsewhere, by serial. They are copies of one
+    /// phone, so what they say of themselves does not tell them apart.
+    far: Mutex<BTreeMap<String, String>>,
     /// The claims on phones that left the list, by `Phone::identity`, so that a
     /// lost connection does not hand a phone to another agent. Lock `list` first.
     away: Mutex<BTreeMap<String, Away>>,
@@ -1808,6 +1843,9 @@ pub struct Phones {
     procedures: Mutex<()>,
     /// The phones that a procedure runs on now.
     at_work: Mutex<BTreeSet<String>>,
+    /// The iPhones that QEMU runs on this computer, from `SURFACE_IPHONES`: see
+    /// `guest`. Or what is wrong with that setting.
+    guests: Result<Vec<(String, guest::Guest)>, String>,
     ios_setup: Arc<Mutex<Value>>,
     #[cfg(unix)]
     vm_socket: Option<PathBuf>,
@@ -1862,6 +1900,7 @@ impl Phones {
             adb,
             store,
             list: Mutex::new(BTreeMap::new()),
+            far: Mutex::default(),
             away: Mutex::default(),
             problem: Mutex::new(String::new()),
             asked: Mutex::new(None),
@@ -1877,6 +1916,7 @@ impl Phones {
             procedures: Mutex::default(),
             at_work: Mutex::default(),
             simulators: std::env::var("SURFACE_IOS_SIMULATORS").unwrap_or_default(),
+            guests: guest::named(&std::env::var("SURFACE_IPHONES").unwrap_or_default()),
             #[cfg(unix)]
             vm_socket: std::env::var_os("SURFACE_IOS_VM_SOCKET")
                 .filter(|s| !s.is_empty())
@@ -1904,6 +1944,11 @@ impl Phones {
     pub fn with_samsung(mut self) -> Self {
         self.samsung = samsung::enabled(self.adb.program());
         self
+    }
+
+    /// Give the phone at this address a name of its own, before it is connected.
+    pub fn call(&self, serial: &str, name: &str) {
+        lock(&self.far).insert(serial.into(), name.into());
     }
 
     pub fn is_samsung(&self, name: &str) -> bool {
@@ -2586,6 +2631,7 @@ impl Phones {
                 Ok(()) => {}
             }
         }
+        problems.extend(self.look_guests());
         problems.extend(self.look_simulators());
         *lock(&self.problem) = problems.join(". ");
     }
@@ -2646,8 +2692,9 @@ impl Phones {
                 Some((_, Err(()))) => self.remove(serial),
                 None => {}
             }
+            let far = lock(&self.far).get(serial).cloned();
             let mut phone =
-                Phone::connect(&self.adb, serial, self.store.as_ref()).map_err(|err| {
+                Phone::connect(&self.adb, serial, far, self.store.as_ref()).map_err(|err| {
                     self.check_start(serial, err == BOOTING);
                     format!("{serial}: {err}")
                 })?;
@@ -2726,10 +2773,13 @@ impl Phones {
             phone.see_app();
             return Ok(());
         }
-        let vm = vphone::VPhone::connect(socket)?;
+        self.add_vm(id, name, vphone::VPhone::connect(socket)?)
+    }
+
+    fn add_vm(&self, id: String, name: &str, vm: vphone::VPhone) -> Result<(), String> {
         let phone = Phone::ios(
             &self.adb,
-            id.clone(),
+            id,
             name.into(),
             Box::new(vm),
             self.store.as_ref(),
@@ -2737,6 +2787,31 @@ impl Phones {
         phone.see_app();
         self.add(phone);
         Ok(())
+    }
+
+    /// Add the iPhones named in `SURFACE_IPHONES` that run, and drop those that
+    /// stopped.
+    fn look_guests(&self) -> Vec<String> {
+        let guests = match &self.guests {
+            Ok(guests) => guests,
+            Err(why) => return vec![why.clone()],
+        };
+        let look = |(name, guest): &(String, guest::Guest)| {
+            let id = format!("ios-vm-{name}");
+            if !guest.running() {
+                self.remove(&id);
+                return Err(format!("Waiting for the iPhone {name} at {guest}"));
+            }
+            let known = lock(&self.list).get(&id).cloned();
+            if let Some(phone) = known {
+                phone.see_app();
+                return Ok(());
+            }
+            let vm = vphone::VPhone::at(vphone::Road::Guest(guest.clone()))
+                .map_err(|why| format!("{name}: {why}"))?;
+            self.add_vm(id, name, vm)
+        };
+        guests.iter().filter_map(|one| look(one).err()).collect()
     }
 
     /// Add the simulators named in `SURFACE_IOS_SIMULATORS` that run, and drop
@@ -3936,6 +4011,46 @@ printf '%s\n' "$0" /bin/sh 4 sh "$0/emulator" "$0" -no-window > avd/emu-launch-p
         let _ = fs::remove_dir_all(dir);
     }
 
+    /// `é😀` is `w6nwn5iA` in base64.
+    #[cfg(unix)]
+    #[test]
+    fn what_no_keyboard_has_is_put_in_the_field_once() {
+        let dir = pretend_dir("accents");
+        let phones = pretend(&dir);
+        give_reader(
+            &dir,
+            r#""type w6nwn5iA") echo x >> typed; [ -e ends ] && exit; [ -e shut ] && echo "surface error no text field has the focus" || echo "surface ok ";;
+  rest) echo "surface ok ";;"#,
+        );
+        let phone = phones.get("emulator-5554").unwrap();
+        let write = || phone.act(&json!({"type": "type", "text": "é😀"}));
+        let typed = || {
+            fs::read_to_string(dir.join("typed"))
+                .unwrap()
+                .lines()
+                .count()
+        };
+        let out = write();
+        assert_eq!(out["ok"], true, "{out}");
+        fs::write(dir.join("shut"), "").unwrap();
+        let out = write();
+        assert_eq!(out["ok"], false);
+        assert!(
+            out["detail"].as_str().unwrap().contains("no text field"),
+            "{out}"
+        );
+        assert_eq!(typed(), 2);
+        // One that ends may have done it, so it is not asked again.
+        fs::write(dir.join("ends"), "").unwrap();
+        let out = write();
+        assert!(
+            out["detail"].as_str().unwrap().contains("may or may not"),
+            "{out}"
+        );
+        assert_eq!(typed(), 3);
+        let _ = fs::remove_dir_all(dir);
+    }
+
     #[cfg(unix)]
     #[test]
     fn a_look_after_a_touch_waits_for_another_screen() {
@@ -4334,7 +4449,10 @@ printf '%s\n' "$0" /bin/sh 4 sh "$0/emulator" "$0" -no-window > avd/emu-launch-p
                 "needs from and to",
             ),
             (json!({"type": "scroll"}), "needs dy"),
-            (json!({"type": "type", "text": "héllo"}), "cannot type 'é'"),
+            (
+                json!({"type": "type", "text": "a\nb"}),
+                "cannot hold a new line",
+            ),
             (json!({"type": "open"}), "an app or a url"),
             (json!({"type": "key", "key": "power"}), "unknown key power"),
         ] {
