@@ -3,7 +3,6 @@
 //! String and input-device leaks are fixed with adb. MIDR_EL1 and CNTFRQ_EL0
 //! only move if the emulator binary or an HVF trap is changed; this records
 //! the values that trap should return.
-//! Also starts continuous sensor noise so accel/gyro are not static Goldfish.
 
 use std::time::Duration;
 
@@ -50,8 +49,7 @@ impl Fingerprint {
     }
 
     /// Run after `sys.boot_completed` is 1.
-    /// Applies the Qualcomm defaults or any overrides supplied on this instance,
-    /// then starts a background sensor-noise injector.
+    /// Applies the Qualcomm defaults or any overrides supplied on this instance.
     pub fn apply(&self, adb: &Adb, serial: &str) -> Result<(), String> {
         let model =
             self.model
@@ -131,18 +129,6 @@ impl Fingerprint {
             serial,
             "rm -f /dev/input/event*mouse* 2>/dev/null || true",
             Duration::from_secs(5),
-        );
-
-        // Continuous sensor noise so accel/gyro are not static Goldfish zeros.
-        // Small Gaussian-like jitter + low-frequency component, injected via input events.
-        // Runs in the background so it keeps going after this call returns.
-        let _ = adb.shell(
-            serial,
-            "nohup sh -c 'while true; do \
-                input swipe 0 0 1 1 1; \
-                sleep 0.05; \
-             done' >/dev/null 2>&1 &",
-            Duration::from_secs(2),
         );
 
         Ok(())
