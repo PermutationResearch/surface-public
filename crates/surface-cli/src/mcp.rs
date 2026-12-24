@@ -147,6 +147,8 @@ impl Mcp {
             "screenshot" => self.screenshot(given),
             "apps" => self.json("/v1/android-apps", None).map(pretty),
             "install" => self.install(given),
+            "media" => self.json("/v1/media", None).map(pretty),
+            "add_media" => self.add_media(given),
             "crashes" => self.crashes(given),
             "system_log" => self.system_log(given),
             _ => return None,
@@ -221,10 +223,19 @@ impl Mcp {
     }
 
     fn install(&self, given: &Value) -> Said {
-        let app = word(given, "app");
-        let path = format!("/v1/android-apps/{}/install", plain(app, "app")?);
+        let app = plain(word(given, "app"), "app")?;
+        self.put(given, &format!("/v1/android-apps/{app}/install"))
+    }
+
+    fn add_media(&self, given: &Value) -> Said {
+        let media = plain(word(given, "media"), "file")?;
+        self.put(given, &format!("/v1/media/{media}/add"))
+    }
+
+    /// Put something that Surface keeps on the one phone that is named.
+    fn put(&self, given: &Value, path: &str) -> Said {
         let ask = json!({"agent": self.agent, "devices": [word(given, "phone")]});
-        let out = self.json(&path, Some(ask))?;
+        let out = self.json(path, Some(ask))?;
         let said = word(&out["phones"][0], "detail").to_owned();
         match out["ok"] == true {
             true => Ok(text(said)),
@@ -281,7 +292,7 @@ impl Mcp {
         let told: Value = serde_json::from_slice(&reply.body).unwrap_or_default();
         Err(match (reply.status, told["detail"].as_str().or(told["error"].as_str())) {
             (401, _) => "Surface refused the key. Set SURFACE_OPTCHAT_DIR to the folder that `surface serve` keeps its files in.".into(),
-            (404, _) => "Surface has no such phone, app or report".into(),
+            (404, _) => "Surface has no such phone, app, file or report".into(),
             (_, Some(why)) => why.into(),
             (status, None) => format!("Surface answered {status}"),
         })
@@ -392,6 +403,9 @@ fn tools() -> Value {
         tool("apps", "List the apps kept in Surface that `install` can put on a phone.", true, &[], json!({})),
         tool("install", "Install an app that Surface keeps on a phone, and open it.", false, &["phone", "app"],
             json!({"phone": phone, "app": {"type": "string", "description": "The app's id, from `apps`"}})),
+        tool("media", "List the pictures and videos kept in Surface that `add_media` can put on a phone.", true, &[], json!({})),
+        tool("add_media", "Put a picture or a video that Surface keeps in a phone's gallery, so that an app there can pick it. On Android it is in the album Surface.", false, &["phone", "media"],
+            json!({"phone": phone, "media": {"type": "string", "description": "The file's id, from `media`"}})),
         tool("crashes", "List an iPhone VM's crash reports, or read the one with that name. They can hold personal data.", true, &["phone"],
             json!({"phone": phone, "name": {"type": "string"}})),
         tool("system_log", "What an iPhone VM's apps and system write down in the next seconds. It can hold personal data.", true, &["phone"],

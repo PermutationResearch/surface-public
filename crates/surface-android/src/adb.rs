@@ -129,6 +129,19 @@ impl Adb {
         self.finish(command, limit).map(|_| ())
     }
 
+    /// Copy a file of this computer to the phone.
+    pub fn push(
+        &self,
+        serial: &str,
+        file: &Path,
+        there: &str,
+        limit: Duration,
+    ) -> Result<(), String> {
+        let mut command = self.command(serial);
+        command.arg("push").arg(file).arg(there);
+        self.finish(command, limit).map(|_| ())
+    }
+
     /// Ask the emulator itself, rather than the phone in it.
     pub fn console(&self, serial: &str, line: &str, limit: Duration) -> Result<String, String> {
         let mut command = self.command(serial);

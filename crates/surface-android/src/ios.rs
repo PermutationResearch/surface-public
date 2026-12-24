@@ -44,6 +44,10 @@ pub(crate) trait IosDevice: Send + Sync {
     fn install(&self, _ipa: &Path) -> Result<(), String> {
         Err(VM_ONLY.into())
     }
+    /// Put a picture or a video in its Photos.
+    fn add_media(&self, _file: &Path) -> Result<(), String> {
+        Err("an iPhone VM takes no pictures or videos from here".into())
+    }
     fn crashes(&self) -> Result<Value, String> {
         Err(VM_ONLY.into())
     }
@@ -70,6 +74,9 @@ impl IosDevice for Simulator {
     }
     fn layers(&self) -> Result<Layers, String> {
         Layers::parse(&self.tree()?)
+    }
+    fn add_media(&self, file: &Path) -> Result<(), String> {
+        self.add_media(file)
     }
     fn front(&self) -> Result<String, String> {
         self.front()

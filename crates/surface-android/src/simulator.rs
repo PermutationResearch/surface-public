@@ -261,6 +261,13 @@ impl Simulator {
             .map_err(|_| "no app on this simulator opens that link".into())
     }
 
+    pub fn add_media(&self, file: &Path) -> Result<(), String> {
+        run(Command::new("xcrun")
+            .args(["simctl", "addmedia", &self.udid])
+            .arg(file))
+        .map(|_| ())
+    }
+
     pub fn screenshot(&self) -> Result<Vec<u8>, String> {
         let file =
             std::env::temp_dir().join(format!("surface-{}-{}.png", self.udid, std::process::id()));

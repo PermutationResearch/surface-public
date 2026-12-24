@@ -3,7 +3,7 @@
 use crate::{
     apps,
     cloud::{self, Cloud},
-    phones,
+    media, phones,
     server::{self, ApiError, Response, Result},
     world::World,
 };
@@ -133,10 +133,17 @@ fn authorize(req: &Request, addr: SocketAddr, access: &Access) -> Result<usize> 
     let image = path.ends_with("/diff") && media == "image/png";
     let bytes = media == "application/octet-stream";
     let (package, app) = (path == "/v1/builds" && bytes, path == apps::PATH && bytes);
-    if req.method() == "POST" && !image && !package && !app && media != "application/json" {
+    let gallery = media::sent(path).is_some() && bytes;
+    if req.method() == "POST"
+        && !image
+        && !package
+        && !app
+        && !gallery
+        && media != "application/json"
+    {
         return Err(ApiError(
             415,
-            "expected application/json, PNG for diff or application/octet-stream for builds and android-apps".into(),
+            "expected application/json, PNG for diff or application/octet-stream for builds, android-apps and media".into(),
         ));
     }
     if req.method() != "POST" && len > 0 {
@@ -144,6 +151,8 @@ fn authorize(req: &Request, addr: SocketAddr, access: &Access) -> Result<usize> 
     }
     let limit = if app {
         apps::MAX_APP
+    } else if gallery {
+        media::MAX_MEDIA
     } else if package {
         surface_webapp::MAX_PACKAGE
     } else if image || path.ends_with("/diff") || path.ends_with("/messages") {
@@ -199,6 +208,18 @@ fn serve_request(
         })?;
         return Ok(Some(server::ok(saved)));
     }
+    if let ("POST", Some(name)) = (req.method().as_str(), media::sent(req.uri().path())) {
+        if media_type(&req) != "application/octet-stream" {
+            let reason = "send the picture or video as application/octet-stream";
+            return Err(ApiError(415, reason.into()));
+        }
+        stream
+            .set_read_timeout(Some(TIMEOUT))
+            .map_err(ApiError::internal)?;
+        let left = (len - body.len()) as u64;
+        let saved = world.media.save(name, &body, &mut *stream, left)?;
+        return Ok(Some(server::ok(saved)));
+    }
     let mut filled = body.len();
     body.resize(len, 0);
     while filled < len {
@@ -246,6 +267,10 @@ fn serve_request(
             .android_apps
             .route(phones, method, rest, &body)
             .map(Some);
+    }
+    if let Some(rest) = path.strip_prefix(media::PATH) {
+        let method = req.method().as_str();
+        return world.media.route(phones, method, rest, &body).map(Some);
     }
     if path == "/v1/phones" {
         return phones::computer(phones, req.method().as_str(), &body).map(Some);

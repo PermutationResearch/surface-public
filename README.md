@@ -39,6 +39,8 @@ Open [the simulators](http://127.0.0.1:8787/canvas). Copy the token from the che
 
 **Install app** puts any APK on one Android phone or on all that are on, or an IPA on an iPhone VM, and says for each phone that refused it why. An app that comes in several parts (`.apks`, `.xapk`, `.aab`) has to be made into one APK first.
 
+**Add photo** puts a picture or a video in the gallery of one phone or of all that are on, so that an app there can pick it, as for a post. It takes JPEG, PNG, GIF, WebP, HEIC, MP4, MOV and WebM files of up to 1 GB, on Android phones and in the iOS Simulator, but not on an iPhone VM. On Android they are in the album Surface. Surface keeps the file until **Forget file**, which leaves the copies on the phones. A program does the same with `POST /v1/media/NAME`, with the file as `application/octet-stream`, and then `POST /v1/media/ID/add` with `{"devices": ["emulator-5554"]}`.
+
 ```bash
 surface run --spec app.ipa --script steps.json --png screen.png
 ```
@@ -292,7 +294,7 @@ Check the action report's `ok`, `code`, `detail` and `claims`, even for HTTP 200
 
 ### As MCP tools
 
-`surface mcp` gives an agent program such as Claude Code the phones of a running `surface serve` as tools: `phones`, `claim`, `release`, `look`, `act`, `screenshot`, `apps`, `install`, `crashes` and `system_log`. Most programs take it in this form:
+`surface mcp` gives an agent program such as Claude Code the phones of a running `surface serve` as tools: `phones`, `claim`, `release`, `look`, `act`, `screenshot`, `apps`, `install`, `media`, `add_media`, `crashes` and `system_log`. Most programs take it in this form:
 
 ```json
 {"mcpServers": {"surface": {
@@ -302,7 +304,7 @@ Check the action report's `ok`, `code`, `detail` and `claims`, even for HTTP 200
 }}}
 ```
 
-`SURFACE_OPTCHAT_DIR` is the folder that the server keeps its files in, with its key. `--url` names another port. The tools act as one agent, with the name after `--agent`, and what it claimed is released when the program closes. They reach only a Surface on the same computer. They cannot start or stop a phone, or erase an app. The program sees all that is on a phone's screen, and the model behind it does too.
+`SURFACE_OPTCHAT_DIR` is the folder that the server keeps its files in, with its key. `--url` names another port. The tools act as one agent, with the name after `--agent`, and what it claimed is released when the program closes. They reach only a Surface on the same computer. They cannot start or stop a phone, or erase an app, and `add_media` puts only files on a phone that were sent to Surface before. The program sees all that is on a phone's screen, and the model behind it does too.
 
 ## Run checks
 

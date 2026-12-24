@@ -3,6 +3,7 @@
 use crate::{
     apps::Apps,
     builds::Builds,
+    media::Media,
     server::{ApiError, Result},
 };
 use serde_json::{json, Value};
@@ -90,6 +91,7 @@ pub struct World {
     opened: AtomicU64,
     pub builds: Builds,
     pub android_apps: Apps,
+    pub media: Media,
     pub root: PathBuf,
 }
 impl World {
@@ -100,6 +102,7 @@ impl World {
             opened: AtomicU64::new(0),
             builds: Builds::default(),
             android_apps: Apps::new(&root),
+            media: Media::new(&root),
             root,
         }
     }
