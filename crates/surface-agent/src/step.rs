@@ -93,6 +93,8 @@ pub struct State {
     /// The phone has no app of the name that the goal gives.
     pub unnamed: bool,
     pub opened: Opened,
+    /// One-shot guard so a challenge is answered at most once per task.
+    pub challenged: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -390,6 +392,12 @@ struct Hand<'a> {
 
 impl Hand<'_> {
     fn touch(&mut self, act: &Value, text: String, app: &str) -> Result<Out, Fail> {
+        // Human-like delay before any input action.
+        let kind = act["type"].as_str().unwrap_or_default();
+        if matches!(kind, "tap" | "long_press" | "swipe" | "type") {
+            self.on.stop.sleep(Duration::from_millis(180))?;
+        }
+
         // Nobody knows after a crash whether the touch happened, so the moves
         // planned after it are dropped and the model looks for itself.
         let bare = State {
@@ -411,7 +419,6 @@ impl Hand<'_> {
             };
         }
         // An app is told by its name or address, not by the way to it.
-        let kind = act["type"].as_str().unwrap_or_default();
         if ok && !["open", "home", "wait"].contains(&kind) {
             let name = match kind {
                 "type" => "type the text",
@@ -472,13 +479,12 @@ fn take<'a>(on: &'a Context<'a>, hand: &mut Hand<'a>) -> Result<Out, Fail> {
     };
 
     // Robot-check / challenge-response branch.
-    // Runs before any model call or planned move.
+    // Runs before any model call or planned move. One-shot only.
     if let Some(kind) = detect_robot_check(&seen) {
-        // Once only: the same answer again would not be a better one.
-        let tried = |last: &Event| last.text.starts_with(CHALLENGE);
-        if on.past.last().is_some_and(tried) {
+        if hand.state.challenged {
             return Ok(person(format!("{CHECKED}, and the answer did not help.")));
         }
+        hand.state.challenged = true;
         let answer = call_external_solver(seen.picture.as_ref(), kind)?;
         let name = format!("{CHALLENGE} ({kind})");
         return hand.touch(&answer, name, &seen.look.app);
