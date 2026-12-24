@@ -261,7 +261,10 @@ fn network(value: &Value) -> Result<Step, String> {
         return Err("proxy may only be host:port".into());
     }
 
-    let rotate = value.get("rotate").and_then(Value::as_bool).unwrap_or(false);
+    let rotate = value
+        .get("rotate")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
 
     let line = if rotate {
         // Dedicated 5G rotation: toggle mobile data so the carrier hands out a new IP.

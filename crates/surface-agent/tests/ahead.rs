@@ -2,9 +2,9 @@ mod common;
 #[path = "common/steps.rs"]
 mod steps;
 
-use common::{made, plan, Scripted};
+use common::{made, plan, until, Scripted};
 use serde_json::{json, Value};
-use std::{sync::mpsc, thread, time::Duration};
+use std::{sync::mpsc, thread};
 use steps::{ended, proposed, taken, Steps};
 use surface_agent::{model::Question, step::Status};
 
@@ -166,9 +166,10 @@ fn the_move_is_made_while_the_model_is_still_writing_the_rest_of_its_answer() {
     let out = thread::scope(|scope| {
         let release = release;
         let out = scope.spawn(|| steps.step(&model).expect("a step").0);
-        thread::sleep(Duration::from_millis(100));
-        let screen = steps.phones.world().phones["P1"].screen.clone();
-        assert_eq!(screen, "chat", "tapped before the answer was finished");
+        // The model holds its answer back until it is released below.
+        until("the tap before the answer is finished", || {
+            (steps.phones.world().phones["P1"].screen == "chat").then_some(())
+        });
         release.send(()).expect("the model waits");
         out.join().expect("the step ends")
     });

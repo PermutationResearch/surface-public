@@ -36,6 +36,18 @@ def run(*words):
     return done.stdout
 
 
+def detach(device):
+    """macOS can hold a disk for a moment after its last file was closed."""
+    end = time.monotonic() + 15
+    while True:
+        done = subprocess.run(["hdiutil", "detach", device], capture_output=True, text=True)
+        if not done.returncode:
+            return
+        if "Resource busy" not in done.stderr or time.monotonic() >= end:
+            sys.exit(done.stderr.strip() or "hdiutil failed")
+        time.sleep(0.5)
+
+
 def shadow():
     return CHANGES/(IMAGE.stem + ".shadow")
 
@@ -84,7 +96,7 @@ def open_disk():
     if device and mount:
         sys.exit(f"{IMAGE} is mounted without a shadow file. Eject {mount} first.")
     if device:
-        run("hdiutil", "detach", device)
+        detach(device)
     CHANGES.mkdir(mode=0o700, parents=True, exist_ok=True)
     known, now = CHANGES/"image.plist", stamp()
     if not shadow().exists():
@@ -161,7 +173,7 @@ def close():
     device, mount, _ = attached()
     if not device:
         return print("It is not attached.")
-    run("hdiutil", "detach", device)
+    detach(device)
     print("Detached. What changed is kept on the Mac.")
 
 
