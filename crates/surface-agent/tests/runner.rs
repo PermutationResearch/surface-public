@@ -581,6 +581,53 @@ fn a_password_or_a_robot_check_stops_the_task_before_the_model_is_asked() {
     }
 }
 
+/// Opens this screen from the phone's home, for a model that then says it is done.
+fn on_screen(lines: &[(&str, &str)]) -> (Desk, Arc<Scripted>, String) {
+    let done = plan("done", json!({"text": "Read it"}));
+    let (desk, model) = Desk::new(&["P1"], Scripted::new([tap(3), done.clone(), done]));
+    let shown = common::screen("org.shop", lines, &[]);
+    desk.phones.world().screens.insert("robot".into(), shown);
+    let id = task(&desk, "Read the page");
+    desk.start();
+    (desk, model, id)
+}
+
+#[test]
+fn a_page_about_captchas_is_read_like_any_other() {
+    for text in [
+        "What is a captcha?",
+        "Ana: the captcha on their site is awful",
+        "How we verify that reviews are written by human beings",
+        "reCAPTCHA and hCaptcha are the two that most sites use",
+    ] {
+        let (desk, _, id) = on_screen(&[
+            ("text", "Help"),
+            ("text", text),
+            ("checkbox", "checkbox"),
+            ("button", "Robot vacuums"),
+        ]);
+        reach(&desk.store, &id, "done");
+        assert_eq!(desk.phones.kinds("P1"), ["tap"], "{text}");
+        desk.runner.close();
+    }
+}
+
+#[test]
+fn a_challenge_is_answered_once_and_then_left_to_a_person() {
+    for widget in [
+        "reCAPTCHA requires verification",
+        "hCaptcha challenge",
+        "Please solve the reCAPTCHA to continue",
+    ] {
+        let (desk, model, id) = on_screen(&[("text", "One moment"), ("text", widget)]);
+        let reason = reach(&desk.store, &id, "needs_person").reason.unwrap();
+        assert!(reason.contains("checks who is there"), "{reason}");
+        assert_eq!(model.asked().len(), 1, "only for the way there");
+        assert_eq!(desk.phones.kinds("P1"), ["tap", "type"]);
+        desk.runner.close();
+    }
+}
+
 #[test]
 fn nobody_answers_the_phone_is_freed_and_the_question_withdrawn() {
     let now = Arc::new(AtomicI64::new(1_000_000));

@@ -2,7 +2,8 @@
 //! not. The reason is a plain sentence, which the model reads as the outcome.
 use crate::{
     screen::{
-        self, is_search, is_weighty, names_along, pattern, quoted, weighty_at, Layer, Line, Target,
+        self, called, is_search, is_weighty, names_along, pattern, quoted, weighty_at, Layer, Line,
+        Target,
     },
     surface::Look,
 };
@@ -104,7 +105,7 @@ fn drag_end(text: &str, line: Option<&Line>, on: &On) -> Result<(Point, String),
     if let Some(found) = ONTO.captures(text) {
         let onto = on.lines.iter().find(|line| found[1].parse() == Ok(line.n));
         let onto = onto.ok_or_else(|| format!("there is no line {} on the screen", &found[1]))?;
-        return Ok(((onto.x, onto.y), quoted(&onto.name)));
+        return Ok(((onto.x, onto.y), called(&onto.name)));
     }
     let number = |text: &str| text.parse::<i64>().unwrap_or(i64::MAX);
     if let Some(found) = POINT.captures(text) {
@@ -149,7 +150,7 @@ pub fn resolve(plan: &Plan, on: &On) -> Result<Move, String> {
             }
             let (act, mut name, mut target, (x, y)) = if let Some(line) = line {
                 let act = json!({"type": plan.action, "n": line.n, "look": on.look.look});
-                let name = format!("{verb} {}", quoted(&line.name));
+                let name = format!("{verb} {}", called(&line.name));
                 (act, name, target(line), (line.x, line.y))
             } else {
                 let (x, y) = (on.place)(plan.x, plan.y)?;
@@ -157,7 +158,7 @@ pub fn resolve(plan: &Plan, on: &On) -> Result<Move, String> {
                 let what = if under.name.is_empty() {
                     "the screen".into()
                 } else {
-                    quoted(&under.name)
+                    called(&under.name)
                 };
                 (
                     json!({"type": plan.action, "x": x, "y": y}),
@@ -171,7 +172,7 @@ pub fn resolve(plan: &Plan, on: &On) -> Result<Move, String> {
             if !field && !weighty {
                 let size = (on.look.width, on.look.height);
                 if let Some(presses) = weighty_at(on.layers, x, y, size) {
-                    name = format!("{name}, which presses {}", quoted(&presses));
+                    name = format!("{name}, which presses {}", called(&presses));
                     target.name = presses;
                     weighty = true;
                 }
@@ -218,7 +219,7 @@ pub fn resolve(plan: &Plan, on: &On) -> Result<Move, String> {
         "enter" => {
             let field = on.lines.iter().find(|line| line.focused);
             let place = field
-                .map(|field| format!(" in {}", quoted(&field.name)))
+                .map(|field| format!(" in {}", called(&field.name)))
                 .unwrap_or_default();
             Ok(Move {
                 act: json!({"type": "key", "key": "enter"}),
@@ -300,7 +301,7 @@ pub fn resolve(plan: &Plan, on: &On) -> Result<Move, String> {
             let verb = if hold { "hold and drag" } else { "drag" };
             let what = match start.name.as_str() {
                 "" => format!("from {},{}", from.0, from.1),
-                name => quoted(name),
+                name => called(name),
             };
             Ok(Move {
                 act,

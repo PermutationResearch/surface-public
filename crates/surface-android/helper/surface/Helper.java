@@ -9,8 +9,10 @@ import android.content.pm.ActivityInfo;
 import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
 import android.graphics.Rect;
+import android.os.Bundle;
 import android.os.HandlerThread;
 import android.os.Looper;
+import android.util.Base64;
 import android.view.accessibility.AccessibilityNodeInfo;
 import java.io.BufferedReader;
 import java.io.FileOutputStream;
@@ -82,6 +84,10 @@ public final class Helper {
                     reply = tree == null ? "none" : "ok " + tree;
                 } else if (line.equals("apps")) {
                     reply = "ok " + apps();
+                } else if (line.startsWith("type ")) {
+                    String why = type(events.getLooper(), new String(
+                            Base64.decode(line.substring(5), Base64.DEFAULT), StandardCharsets.UTF_8));
+                    reply = why == null ? "ok " : "error " + why;
                 } else if (line.equals("rest") && screen != null) {
                     rest(REST_MS, SETTLE_LIMIT_MS);
                     reply = "ok ";
@@ -149,11 +155,7 @@ public final class Helper {
     }
 
     private static String tree(Looper looper) throws Exception {
-        boolean first = screen == null;
-        if (first) {
-            connect(looper);
-        }
-        rest(first ? FIRST_REST_MS : REST_MS, REST_LIMIT_MS);
+        begin(looper);
         AccessibilityNodeInfo root = null;
         for (int tries = 0; tries < 10 && root == null; tries++) {
             if (tries > 0) {
@@ -170,6 +172,73 @@ public final class Helper {
         root.getBoundsInScreen(all);
         add(xml, root, all, 0);
         return xml.append("</hierarchy>").toString();
+    }
+
+    private static void begin(Looper looper) throws Exception {
+        boolean first = screen == null;
+        if (first) {
+            connect(looper);
+        }
+        rest(first ? FIRST_REST_MS : REST_MS, REST_LIMIT_MS);
+    }
+
+    /**
+     * Puts text where the cursor is, or in place of what is selected. Says why
+     * not, or null. What the field holds is never part of that.
+     */
+    private static String type(Looper looper, String text) throws Exception {
+        begin(looper);
+        AccessibilityNodeInfo field = null;
+        for (int tries = 0; tries < 10 && field == null; tries++) {
+            if (tries > 0) {
+                Thread.sleep(100);
+            }
+            forget();
+            field = screen.findFocus(AccessibilityNodeInfo.FOCUS_INPUT);
+        }
+        if (field == null || !field.isEditable()) {
+            return "no text field has the focus, tap one first";
+        }
+        String held = held(field);
+        if (field.isPassword() && !held.isEmpty()) {
+            return "a password field that is not empty takes only plain English letters, digits and signs";
+        }
+        int from = field.getTextSelectionStart();
+        int to = field.getTextSelectionEnd();
+        if (from < 0 || to < 0 || from > held.length() || to > held.length()) {
+            from = to = held.length();
+        }
+        int start = Math.min(from, to);
+        int end = Math.max(from, to);
+        Bundle all = new Bundle();
+        all.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE,
+                held.substring(0, start) + text + held.substring(end));
+        if (!field.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, all)) {
+            return "this field takes only plain English letters, digits and signs";
+        }
+        // Some apps take it a moment later, or say yes and do nothing.
+        boolean taken = false;
+        for (int tries = 0; tries < 20 && !taken; tries++) {
+            Thread.sleep(tries == 0 ? 0 : 50);
+            forget();
+            taken = field.refresh() && !held(field).equals(held);
+        }
+        if (!taken) {
+            return "the text did not appear in the field";
+        }
+        if (end < held.length()) {
+            Bundle cursor = new Bundle();
+            cursor.putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, start + text.length());
+            cursor.putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, start + text.length());
+            field.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, cursor);
+        }
+        return null;
+    }
+
+    /** An empty field can give its hint as its text. */
+    private static String held(AccessibilityNodeInfo field) {
+        CharSequence text = field.getText();
+        return text == null || field.isShowingHintText() ? "" : text.toString();
     }
 
     private static void rest(long quiet, long limit) {

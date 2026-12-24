@@ -188,6 +188,38 @@ impl Reader {
         self.ask("apps\n", adb, serial, limit)
     }
 
+    /// Put text into the field with the focus, where its cursor is. The inner
+    /// error says why the field did not take it. Never asked twice, as the text
+    /// could then be in the field twice.
+    pub fn insert(
+        &mut self,
+        adb: &Adb,
+        serial: &str,
+        text: &str,
+        limit: Duration,
+    ) -> Result<Result<(), String>, Fail> {
+        let until = Instant::now() + limit;
+        if !self.session.as_mut().is_some_and(Session::is_open) {
+            self.session = None;
+            self.session = Some(start(adb, serial, until).map_err(|fail| match fail {
+                Fail::Late => Fail::Late,
+                _ => Fail::Unopened,
+            })?);
+        }
+        let answer = self.session.as_mut().map_or(Err(Fail::Unopened), |open| {
+            open.send(&format!("type {}\n", base64(text.as_bytes())))?;
+            reply(open, until)
+        });
+        match answer {
+            Ok(text) if text.starts_with("ok") => Ok(Ok(())),
+            Ok(text) => Ok(Err(text.trim_start_matches("error ").into())),
+            Err(fail) => {
+                self.session = None;
+                Err(fail)
+            }
+        }
+    }
+
     fn ask(
         &mut self,
         line: &str,

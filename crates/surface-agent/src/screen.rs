@@ -106,6 +106,18 @@ pub fn cut(text: &str, most: usize) -> &str {
         .map_or(text, |(at, _)| &text[..at])
 }
 
+/// A name for people to read among others.
+pub fn called(name: &str) -> String {
+    let start = cut(name, 80);
+    if start.len() == name.len() {
+        return quoted(name);
+    }
+    quoted(&format!("{}…", start.trim_end()))
+}
+
+/// So much of a line says what kind of line it is. The rest can be a whole post.
+const START: usize = 48;
+
 /// How the reason starts when it is the app that wants to know who is there.
 pub const CHECKED: &str = "The app checks who is there";
 
@@ -118,7 +130,7 @@ pub fn for_person<'a>(
     if layers.iter().any(|layer| layer.password) {
         return Some("The app asks for a password.".into());
     }
-    let mut labels = labels.into_iter().map(str::trim);
+    let mut labels = labels.into_iter().map(|label| cut(label.trim(), START));
     let check = labels.find(|label| CHECKS.iter().any(|is| is.is_match(label)))?;
     Some(format!("{CHECKED}: {}.", quoted(cut(check, 80))))
 }
@@ -187,7 +199,7 @@ fn words(name: &str) -> Vec<String> {
 /// others will see. A long name is mostly a row of a list, which can mention
 /// anything, so it counts only when it starts with such a word.
 pub fn is_weighty(name: &str) -> bool {
-    let words = words(name);
+    let words = words(cut(name, START));
     let says = |i: usize| {
         let next = words.get(i + 1);
         let phrase = |(first, then): &(&str, &[&str])| {
