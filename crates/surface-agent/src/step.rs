@@ -5,10 +5,10 @@ use crate::{
     model::{Model, Question},
     resolve::{instant, resolve, Move, On, Plan},
     screen::{
-        around, asks, cut, for_person, hit_at, is_routine, is_vague, pattern, quoted, read_lines,
-        steady, text_at, Around, Layer, Line, Spot, Target, CHECKED,
+        around, asks, called, cut, for_person, hit_at, is_routine, is_vague, is_weighty, pattern,
+        quoted, read_lines, steady, text_at, Around, Layer, Line, Spot, Target, CHECKED,
     },
-    sight::{Eyes, Reader},
+    sight::{Eyes, Finder, Reader},
     stop::Stop,
     store::{Event, Note},
     surface::{Look, Picture, Surface},
@@ -21,7 +21,7 @@ use serde_json::{json, Value};
 use std::{
     mem,
     ops::AddAssign,
-    sync::LazyLock,
+    sync::{LazyLock, Mutex, PoisonError},
     thread::{self, Scope, ScopedJoinHandle},
     time::Duration,
 };
@@ -144,6 +144,8 @@ pub struct Context<'a> {
     pub fast: Option<&'a dyn Model>,
     pub reader: Option<&'a Reader>,
     pub eyes: Option<&'a Eyes>,
+    /// Finds what the model names in words on the picture.
+    pub finder: Option<&'a Finder>,
     pub serial: &'a str,
     pub agent: &'a str,
     pub stop: &'a Stop,
@@ -670,7 +672,12 @@ struct Sight<'a> {
     seen: &'a Seen,
     asked: String,
     system: &'static str,
+    /// What was looked for last on this screen, and what came of it.
+    found: Mutex<Option<(String, Found)>>,
 }
+
+/// A place on the phone, or why there is none.
+type Found = Result<(i64, i64), String>;
 
 impl Sight<'_> {
     fn who(&self, fast: bool) -> &dyn Model {
@@ -681,7 +688,86 @@ impl Sight<'_> {
         self.seen.picture.as_ref().filter(|_| model.vision())
     }
 
-    fn resolve(&self, plan: &Plan) -> Result<Move, String> {
+    /// Whether the thing to tap is told in words alone.
+    fn in_words(&self, plan: &Plan) -> bool {
+        self.on.finder.is_some()
+            && matches!(plan.action.as_str(), "tap" | "long_press")
+            && plan.line == 0
+            && plan.x <= 0
+            && plan.y <= 0
+            && !plan.text.trim().is_empty()
+    }
+
+    fn find(&self, finder: &Finder, what: &str) -> Result<Found, Fail> {
+        let on = self.on;
+        let mut last = self.found.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some((_, found)) = last.as_ref().filter(|(known, _)| known == what) {
+            return Ok(found.clone());
+        }
+        let look = |fresh: Option<Picture>| {
+            let Some(picture) = fresh.as_ref().or(self.seen.picture.as_ref()) else {
+                return Ok(Err("the app forbids pictures of this screen".to_owned()));
+            };
+            let place = match finder(picture, on.stop, what) {
+                Err(Fail::Stopped) => return Err(Fail::Stopped),
+                Err(why) => return Ok(Err(why.to_string())),
+                Ok(place) => place,
+            };
+            // What is said about the rest of the screen has to be true of this
+            // picture too, as it tells what the tap would press.
+            if fresh.is_some() {
+                let now = on.surface.look(on.serial, on.stop)?;
+                if (&now.app, &now.screen) != (&self.seen.look.app, &self.seen.look.screen) {
+                    return Ok(Err("the screen changed meanwhile".into()));
+                }
+            }
+            Ok(place.ok_or_else(|| format!("{} was not found on the picture", called(what))))
+        };
+        let fresh = match self.seen.picture {
+            Some(_) => None,
+            None => on.surface.picture(on.serial, on.stop)?,
+        };
+        let found = look(fresh)?;
+        *last = Some((what.into(), found.clone()));
+        Ok(found)
+    }
+
+    /// The outer error ends the step, the inner one is for the model to read.
+    fn resolve(&self, plan: &Plan) -> Result<Result<Move, String>, Fail> {
+        let Some(finder) = self.on.finder.filter(|_| self.in_words(plan)) else {
+            return Ok(self.resolve_at(plan, None));
+        };
+        let what = cut(plan.text.trim(), 200);
+        let (x, y) = match self.find(finder, what)? {
+            Ok(place) => place,
+            Err(why) => return Ok(Err(why)),
+        };
+        // 0 would stand for no place.
+        let plan = Plan {
+            x: x.max(1),
+            y: y.max(1),
+            ..plan.clone()
+        };
+        Ok(self.resolve_at(&plan, Some((plan.x, plan.y))).map(|made| {
+            let weighty = made.weighty || is_weighty(what);
+            let mut target = made.target.unwrap_or_default();
+            let mut name = made.name;
+            if target.name.is_empty() {
+                let verb = if plan.action == "tap" { "tap" } else { "hold" };
+                name = format!("{verb} {} at {},{}", called(what), plan.x, plan.y);
+                target.name = what.into();
+            }
+            Move {
+                name,
+                weighty,
+                target: Some(target),
+                ..made
+            }
+        }))
+    }
+
+    /// `found` is a place on the phone already.
+    fn resolve_at(&self, plan: &Plan, found: Option<(i64, i64)>) -> Result<Move, String> {
         let Seen {
             look,
             lines,
@@ -691,6 +777,7 @@ impl Sight<'_> {
             ..
         } = self.seen;
         let place = |x, y| match picture {
+            _ if found.is_some() => Ok((x, y)),
             None => Err("there is no picture to give a place on, use a line".into()),
             Some(picture) if self.on.model.vision() => Ok(self.on.model.place(picture, x, y)),
             Some(_) => Ok((x, y)),
@@ -816,7 +903,7 @@ impl<'scope> Turn<'scope, '_, '_, '_> {
         if self.early.is_some() || (plan.weighty && plan.commits()) {
             return;
         }
-        let Ok(made) = self.sight.resolve(&plan) else {
+        let Ok(Ok(made)) = self.sight.resolve(&plan) else {
             return;
         };
         let now = self.sight.key(&plan);
@@ -922,6 +1009,7 @@ fn decide<'a>(on: &'a Context<'a>, hand: &mut Hand<'a>, seen: &Seen) -> Result<O
         read: &read,
         told: &seen.told,
         size: size.map(|(size, ..)| size),
+        finds: on.finder.is_some(),
         notes: &notes,
     });
     let sight = Sight {
@@ -929,6 +1017,7 @@ fn decide<'a>(on: &'a Context<'a>, hand: &mut Hand<'a>, seen: &Seen) -> Result<O
         seen,
         asked,
         system: words::system(&seen.look.platform, on.ask_every),
+        found: Mutex::default(),
     };
     thread::scope(|scope| {
         let mut turn = Turn {
@@ -1024,7 +1113,7 @@ fn judge(turn: &mut Turn) -> Result<Out, Fail> {
     if plan.action == "look_closer" {
         return look_closer(on, seen, cut(plan.text.trim(), 500));
     }
-    let made = match sight.resolve(&plan) {
+    let made = match sight.resolve(&plan)? {
         Ok(made) => made,
         Err(why) => return Ok(step_out(plan.action, format!("refused, {why}"))),
     };

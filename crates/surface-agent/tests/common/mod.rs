@@ -287,6 +287,11 @@ impl Phones {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
+    /// For something that happens to the phones in the middle of a step.
+    pub fn shared(&self) -> Arc<Mutex<World>> {
+        Arc::clone(&self.world)
+    }
+
     pub fn acts(&self, serial: &str) -> Vec<Value> {
         self.world().phones[serial].acts.clone()
     }

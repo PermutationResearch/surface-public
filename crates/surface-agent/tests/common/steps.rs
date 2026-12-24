@@ -4,7 +4,7 @@ use crate::common::{no_stop, Phones, Scripted};
 use std::{sync::Arc, time::Duration};
 use surface_agent::{
     model::{Model, Question},
-    sight::{Eyes, Reader},
+    sight::{Eyes, Finder, Reader},
     step::{step, Context, Out, State, Status, Usage},
     store::{Event, Note},
     surface::{Picture, Surface},
@@ -36,6 +36,7 @@ pub struct Steps {
     pub fast: Option<Arc<Scripted>>,
     pub reader: Option<Reader>,
     pub eyes: Option<Eyes>,
+    pub finder: Option<Finder>,
     pub settle: Duration,
     pub ask_every: bool,
 }
@@ -66,6 +67,7 @@ impl Steps {
             fast: None,
             reader: None,
             eyes: None,
+            finder: None,
             settle: Duration::from_millis(1),
             ask_every: true,
         }
@@ -85,6 +87,7 @@ impl Steps {
             fast: self.fast.as_deref().map(|fast| fast as &dyn Model),
             reader: self.reader.as_ref(),
             eyes: self.eyes.as_ref(),
+            finder: self.finder.as_ref(),
             serial: "P1",
             agent: "a",
             stop: &stop,

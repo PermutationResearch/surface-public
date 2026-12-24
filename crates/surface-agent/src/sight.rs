@@ -117,3 +117,75 @@ pub fn make_eyes(model: Box<dyn Model>) -> Eyes {
         Ok(cut(answer.trim(), 1500).to_owned())
     })
 }
+
+/// Says where the middle of a thing on a picture is, in the picture's pixels, or
+/// that it is not there.
+pub type Finder =
+    Box<dyn Fn(&Picture, &Stop, &str) -> Result<Option<(i64, i64)>, Fail> + Send + Sync>;
+
+/// A decision model: it writes nothing, and answers a question about a picture
+/// with a box or with how likely a yes is.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct FinderSettings {
+    model: String,
+    url: String,
+    key_env: Option<String>,
+}
+
+/// How sure the finder must be that the thing is there at all.
+const THERE: f64 = 0.5;
+
+pub fn make_finder(
+    settings: FinderSettings,
+    env: &dyn Fn(&str) -> Option<String>,
+) -> Result<Finder, String> {
+    if settings.model.is_empty() || !web::is_url(&settings.url) {
+        return Err("The finder needs a model, and a url that starts with http or https.".into());
+    }
+    let key = settings.key_env.map(|name| {
+        let key = env(&name).filter(|key| !key.is_empty());
+        key.ok_or_else(|| format!("{name} is not set"))
+    });
+    let key = key.transpose()?;
+    // The interface of OpenRouter, which a server of one's own can speak too.
+    let url = format!("{}/api/v1/decisions", settings.url.trim_end_matches('/'));
+    Ok(Box::new(move |picture, stop, what| {
+        let image = format!("data:image/png;base64,{}", STANDARD.encode(&picture.png));
+        let body = json!({
+            "model": settings.model,
+            "state": [{"type": "image_url", "image_url": {"url": image}}],
+            "questions": {
+                "there": {"type": "noul", "instructions": format!("Does this phone screen show this: {what}?")},
+                "where": {"type": "box", "instructions": format!("Where is this: {what}?")},
+            },
+        });
+        let auth = key
+            .iter()
+            .map(|key| ("Authorization", format!("Bearer {key}")));
+        let reply = web::post_json(web::Post {
+            url: url.clone(),
+            headers: auth.collect(),
+            body: body.to_string(),
+            timeout: Duration::from_secs(60),
+            who: "The finder",
+            stop,
+        })?;
+        let answers = &reply["answers"];
+        let there = answers["there"]["noul"].as_f64();
+        if there.is_some_and(|there| there < THERE) {
+            return Ok(None);
+        }
+        // In parts of the picture, from its top left.
+        let side = |name: &str| {
+            let part = answers["where"]["box"][name].as_f64();
+            part.filter(|part| (0.0..=1.0).contains(part))
+        };
+        let middle = |low: &str, high: &str, size: u32| {
+            let (low, high) = (side(low)?, side(high)?);
+            (low < high).then(|| ((low + high) / 2.0 * f64::from(size)) as i64)
+        };
+        let x = middle("left", "right", picture.width);
+        Ok(x.zip(middle("top", "bottom", picture.height)))
+    }))
+}

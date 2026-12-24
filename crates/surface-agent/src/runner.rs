@@ -5,7 +5,7 @@ use crate::{
     model::{Broken, Model, Settings},
     monitor::{self, Monitor},
     screen,
-    sight::{Eyes, Reader},
+    sight::{Eyes, Finder, Reader},
     step::{step, ways_of, Context, Out, State, Status, Usage},
     stop::Stop,
     store::{End, Store, Task},
@@ -32,6 +32,7 @@ pub struct Options {
     pub fast: Option<Arc<dyn Model>>,
     pub reader: Option<Reader>,
     pub eyes: Option<Eyes>,
+    pub finder: Option<Finder>,
     /// Who says whether the account of a phone is in trouble.
     pub monitor: Option<Monitor>,
     /// How many phones work at the same time.
@@ -55,6 +56,7 @@ impl Options {
             fast: None,
             reader: None,
             eyes: None,
+            finder: None,
             monitor: None,
             parallel: 4,
             hold: Duration::from_secs(15 * 60),
@@ -645,6 +647,7 @@ impl Inner {
             fast: self.with.fast.as_deref(),
             reader: self.with.reader.as_ref(),
             eyes: self.with.eyes.as_ref(),
+            finder: self.with.finder.as_ref(),
             serial,
             agent: &agent,
             stop,
