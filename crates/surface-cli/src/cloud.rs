@@ -152,6 +152,15 @@ fn valid(name: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || "_-".contains(c))
 }
 
+/// Whether a port here can be had. A program that is being started can hold on to
+/// one that was just closed, for a moment.
+fn free(port: u16) -> bool {
+    (0..20).any(|n| {
+        sleep(Duration::from_millis(if n == 0 { 0 } else { 50 }));
+        TcpListener::bind(("127.0.0.1", port)).is_ok()
+    })
+}
+
 impl Cloud {
     pub fn new(with: Settings, adb: Adb, phones: Arc<Phones>) -> Arc<Cloud> {
         Arc::new(Cloud {
@@ -378,6 +387,15 @@ impl Cloud {
     fn bring_up(self: &Arc<Self>, name: String) {
         let me = Arc::clone(self);
         thread::spawn(move || {
+            let port = me.list().phones.get(&name).map_or(0, |entry| entry.port);
+            if !free(port) {
+                // Pausing it would take it from the Surface that has it.
+                if let Some(entry) = me.list().phones.get_mut(&name) {
+                    let why = format!("port {port} is in use, maybe by another Surface");
+                    (entry.state, entry.problem) = (State::Off, Some(why));
+                }
+                return;
+            }
             let result = me.up(&name);
             let mut list = me.list();
             let Some(entry) = list.phones.get_mut(&name) else {
@@ -938,6 +956,26 @@ mod tests {
             .unwrap();
         set.cloud.tick();
         assert_eq!(told(), 1);
+    }
+
+    #[test]
+    fn a_phone_of_another_surface_is_not_paused() {
+        let theirs = TcpListener::bind("127.0.0.1:5994").unwrap();
+        let set = set(3, vec![machine("m1", "A", 5994, "running")]);
+        set.cloud.tick();
+        for _ in 0..500 {
+            if !set.phone("A")["problem"].is_null() {
+                break;
+            }
+            sleep(Duration::from_millis(20));
+        }
+        assert!(set.phone("A")["problem"].as_str().unwrap().contains("5994"));
+        set.cloud.tick();
+        assert_eq!(set.world.lock().unwrap().machines[0]["state"], "running");
+        assert!(set.asked("POST /sandboxes/m1/pause").is_empty());
+        drop(theirs);
+        set.cloud.start("A").unwrap();
+        set.reach("A", "on");
     }
 
     #[test]

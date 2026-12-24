@@ -326,7 +326,7 @@ pub fn lock_folder(folder: &Path) -> Result<Connection> {
     match db.execute_batch("PRAGMA locking_mode = EXCLUSIVE; BEGIN EXCLUSIVE;") {
         Ok(()) => Ok(db),
         Err(_) => Err(wrong(format!(
-            "Another phone-agent already works from {}.",
+            "Another Surface agent already works from {}.",
             folder.display()
         ))),
     }

@@ -901,7 +901,7 @@ fn only_one_program_works_from_a_folder() {
     let (_store, folder) = temp_store();
     let unlock = lock_folder(&folder.0).unwrap();
     let second = lock_folder(&folder.0).map(drop).unwrap_err();
-    assert!(second.message.contains("Another phone-agent"), "{second}");
+    assert!(second.message.contains("Another Surface agent"), "{second}");
     drop(unlock);
     drop(lock_folder(&folder.0).unwrap());
 }

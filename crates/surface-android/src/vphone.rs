@@ -208,6 +208,11 @@ impl IosDevice for VPhone {
                 description: text("label"),
                 hint: text("placeholder"),
                 text: if field { String::new() } else { text("value") },
+                length: if text("value") == text("placeholder") {
+                    0
+                } else {
+                    text("value").chars().count()
+                },
                 x: dimension("x"),
                 y: dimension("y"),
                 w,
