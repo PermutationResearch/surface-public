@@ -583,7 +583,7 @@ while !server.done && Date() < end { RunLoop.current.run(until: Date().addingTim
         let (_, text) = layers.targets();
         assert_eq!(
             text,
-            "1 button \"General\" at 585,1174\n2 checkbox \"Airplane Mode\" at 585,1350 on\n3 textbox \"Search\" at 494,2376 focused\n4 textbox \"Password\" at 494,2460"
+            "1 button \"General\" at 585,1174\n2 checkbox \"Airplane Mode\" at 585,1350 on\n3 textbox \"Search\" at 494,2376 focused holding 9 characters\n4 textbox \"Password\" at 494,2460"
         );
         assert!(layers.json().to_string().contains(r#""password":true"#));
     }

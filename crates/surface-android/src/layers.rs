@@ -356,6 +356,15 @@ impl Layers {
                     line += word;
                 }
             }
+            // An agent has to know that its text arrived, though not what a
+            // field holds, nor how long a password is.
+            match layer.held() {
+                0 => {}
+                _ if layer.role() != "textbox" => {}
+                _ if layer.password => line += " filled",
+                1 => line += " holding 1 character",
+                held => line += &format!(" holding {held} characters"),
+            }
             line
         };
         let text: Vec<String> = found.iter().enumerate().map(line).collect();
@@ -458,9 +467,23 @@ mod tests {
         let (targets, text) = layers.targets();
         assert_eq!(
             text,
-            "1 button \"Priya & Sam\" at 540,300\n2 textbox \"code\" at 450,2300 focused"
+            "1 button \"Priya & Sam\" at 540,300\n2 textbox \"code\" at 450,2300 focused filled"
         );
         assert_eq!(targets[1].id, 3);
+    }
+
+    #[test]
+    fn an_agent_can_tell_a_filled_field_from_an_empty_one() {
+        let line = |text: &str| {
+            let field = format!(
+                r#"<node class="android.widget.EditText" text="{text}" hint="What is new?" clickable="true" enabled="true" bounds="[0,0][90,90]" />"#
+            );
+            boxes(&field).targets().1
+        };
+        let empty = r#"1 textbox "What is new?" at 45,45"#;
+        assert_eq!(line("What is new?"), empty);
+        assert_eq!(line(""), empty);
+        assert_eq!(line("été 🎄"), format!("{empty} holding 5 characters"));
     }
 
     #[test]
