@@ -212,6 +212,15 @@ impl Layers {
             .find(|layer| layer.w > 0.0 && layer.h > 0.0 && query.matches(layer))
     }
 
+    /// What has this name, the nearest to a point when several do.
+    pub fn named(&self, name: &str, (x, y): (f32, f32)) -> Option<&Layer> {
+        let far = |layer: &Layer| (layer.center().0 - x).hypot(layer.center().1 - y);
+        self.all
+            .iter()
+            .filter(|layer| layer.w > 0.0 && layer.h > 0.0 && self.name(layer) == name)
+            .min_by(|a, b| far(a).total_cmp(&far(b)))
+    }
+
     /// The innermost layer at a point.
     pub fn at(&self, x: f32, y: f32) -> Option<&Layer> {
         let inside = |layer: &&Layer| {

@@ -36,6 +36,9 @@ pub fn route(phones: &Phones, method: &str, parts: &[&str], body: &[u8]) -> Resu
         let claimed = phones.claim(&value).map_err(|why| ApiError(409, why))?;
         return Ok(ok(claimed));
     }
+    if (method, parts) == ("POST", &["actions"]) {
+        return Ok(ok(phones.act_together(&value).map_err(ApiError::bad)?));
+    }
     if (method, rest) == ("POST", &["release"]) {
         let agent = value["agent"].as_str().unwrap_or_default();
         return match phones.release(serial, agent) {
@@ -58,7 +61,7 @@ pub fn route(phones: &Phones, method: &str, parts: &[&str], body: &[u8]) -> Resu
         ("POST", ["slim"]) if value["on"] == false => ok(phone.unslim().map_err(ApiError::bad)?),
         ("POST", ["slim"]) => ok(phone.slim(&value).map_err(ApiError::bad)?),
         ("POST", ["stop"]) => {
-            phone.stop().map_err(ApiError::bad)?;
+            phones.stop(serial).map_err(ApiError::bad)?;
             ok(json!({"ok": true}))
         }
         ("GET", ["screenshot.png"]) => {
@@ -96,7 +99,8 @@ pub fn route(phones: &Phones, method: &str, parts: &[&str], body: &[u8]) -> Resu
 
 /// The phones made on this computer: `GET /v1/phones` lists them, a POST with a
 /// name starts one. A start the computer has no memory for is held until it
-/// has, and the reply says what it waits for. `cancel` takes it out again.
+/// has, and the reply says what it waits for. `cancel` takes it out again, `stop`
+/// turns it off, and `copy` makes a new phone from the one named.
 pub fn computer(phones: &Phones, method: &str, body: &[u8]) -> Result<Response> {
     match method {
         "GET" => Ok(ok(phones.computer().map_err(ApiError::bad)?)),
@@ -107,6 +111,16 @@ pub fn computer(phones: &Phones, method: &str, body: &[u8]) -> Result<Response> 
                 phones.cancel(name).map_err(ApiError::bad)?;
                 return Ok(ok(json!({"ok": true})));
             }
+            if value["stop"] == true {
+                let name = value["name"].as_str().unwrap_or_default();
+                phones.stop(name).map_err(ApiError::bad)?;
+                return Ok(ok(json!({"ok": true})));
+            }
+            if let Some(from) = value["copy"].as_str() {
+                let to = value["name"].as_str().unwrap_or_default();
+                let name = phones.copy(from, to).map_err(ApiError::bad)?;
+                return Ok(ok(json!({"ok": true, "name": name})));
+            }
             Ok(ok(match phones.start(&value).map_err(ApiError::bad)? {
                 Start::Now => json!({"ok": true}),
                 Start::Waiting(why) => json!({"ok": true, "waiting": why}),
@@ -114,6 +128,26 @@ pub fn computer(phones: &Phones, method: &str, body: &[u8]) -> Result<Response> 
         }
         _ => Err(ApiError::missing()),
     }
+}
+
+/// Steps kept under a name: `GET /v1/procedures` lists them, a POST keeps one,
+/// and a POST to `/NAME/run` does one on `phones`.
+pub fn procedures(phones: &Phones, method: &str, rest: &str, body: &[u8]) -> Result<Response> {
+    let parts: Vec<&str> = rest.split('/').filter(|part| !part.is_empty()).collect();
+    let value = || serde_json::from_slice::<Value>(body).map_err(ApiError::bad);
+    Ok(ok(match (method, parts.as_slice()) {
+        ("GET", []) => phones.procedures(),
+        ("POST", []) => phones.keep_procedure(&value()?).map_err(ApiError::bad)?,
+        ("GET", [name]) => phones.procedure(name).map_err(ApiError::bad)?,
+        ("DELETE", [name]) => {
+            phones.forget_procedure(name).map_err(ApiError::bad)?;
+            json!({"ok": true})
+        }
+        ("POST", [name, "run"]) => phones
+            .run_procedure(name, &value()?)
+            .map_err(ApiError::bad)?,
+        _ => return Err(ApiError::missing()),
+    }))
 }
 
 /// Pass a phone's live screen on until the viewer leaves or the phone stops.

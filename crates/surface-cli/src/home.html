@@ -245,6 +245,7 @@
       <button class="icon" data-act="back" type="button" aria-label="Back"><svg viewBox="0 0 18 18"><path d="M11 4 6 9l5 5"/></svg></button>
       <button class="icon" data-act="home" type="button" aria-label="Home"><svg viewBox="0 0 18 18"><circle cx="9" cy="9" r="5"/></svg></button>
       <button class="icon" data-act="recents" type="button" aria-label="Recent apps"><svg viewBox="0 0 18 18"><rect x="4.5" y="4.5" width="9" height="9" rx="1"/></svg></button>
+      <button class="text" id="together" type="button" aria-pressed="false" title="Do the same on every other phone that is on. A phone that does not show what you tap is left alone.">All phones</button>
     </span>
     <hr>
     <button class="icon" id="out" type="button" aria-label="Zoom out"><svg viewBox="0 0 18 18"><path d="M4 9h10"/></svg></button>
@@ -275,6 +276,7 @@
   <h2 id="computer-title">Phones on this computer</h2>
   <p class="soft" id="computer-memory"></p>
   <div id="computer-list"></div>
+  <div class="pair"><button class="button" id="computer-start" type="button">Start all</button><button class="button" id="computer-stop" type="button">Stop all</button></div>
   <label>New phone<input id="computer-name" type="text" autocomplete="off" pattern="[A-Za-z0-9_][A-Za-z0-9_.\-]*" placeholder="Pixel_B"></label>
   <label class="check"><input type="checkbox" id="computer-slim">Start in slim mode</label>
   <label class="check"><input type="checkbox" id="computer-small">Small phone: 1.5 GB of memory instead of 2.5 GB, and a slower start</label>
@@ -1018,18 +1020,36 @@ function setMode(next) {
   $("mode-select").setAttribute("aria-pressed", mode === "select");
   $("mode-control").setAttribute("aria-pressed", mode === "control");
   $("keys").hidden = mode !== "control";
+  setTogether(together && mode === "control");
   stage.classList.toggle("control", mode === "control");
   hovered = null;
   drawBoxes();
 }
 
+// What is done on the chosen phone is then done on the others too.
+let together = false;
+function setTogether(on) {
+  together = on;
+  $("together").setAttribute("aria-pressed", on);
+}
+async function followWith(phone, action) {
+  const d = phone.data;
+  const others = [...phones.values()].map((p) => p.data).filter((one) => one.id !== d.id && !isSim(one) && isOn(one));
+  if (!others.length) return;
+  const out = await api("/devices/actions", { by: "You", phones: others.map((one) => one.id), screen: [d.width, d.height], ...action });
+  const left = out.phones.filter((one) => !one.ok);
+  if (left.length) toast(`Not done on ${left.length} of ${others.length} other phones. ${left.slice(0, 3).map((one) => `${one.name ?? one.id}: ${one.detail}`).join(". ")}`);
+}
+
 // Actions on one phone run in order. `by` shows a person is at the controls.
 function act(phone, action) {
+  const follows = together && !isSim(phone.data);
   phone.queue = phone.queue.then(async () => {
     try {
       const asked = isSim(phone.data) ? await forSim(phone.data, action) : action;
       const done = asked && (await api(at(phone.data) + "/actions", { by: "You", ...asked }));
       if (done && !done.ok) toast(done.detail);
+      else if (done && follows) await followWith(phone, action);
     } catch (error) {
       toast(error.message);
     }
@@ -1723,6 +1743,7 @@ $("native").onclick = () => {
 };
 $("fit").onclick = () => { moved = !!chosen; fit(chosen ? [chosen] : undefined); };
 $("mode-select").onclick = () => setMode("select");
+$("together").onclick = () => { setTogether(!together); $("together").blur(); };
 $("mode-control").onclick = () => {
   const first = [...phones.values()].find((p) => isShown(p.data));
   if (!chosen && first) choose(first.data.id, true);
@@ -1767,9 +1788,38 @@ async function drawComputer() {
   $("computer-memory").textContent = got.free_mb == null ? "" : `${gb(got.free_mb)} of ${gb(got.total_mb)} memory free. A phone needs about ${gb(got.needs_mb)}, a small one ${gb(got.small_needs_mb)}, a lite one ${gb(got.lite_needs_mb)}.`;
   const words = { on: "On", starting: "Starting" };
   $("computer-list").replaceChildren(...got.phones.map((phone) => h("div", { className: "choice" },
-    h("span", { className: "grow" }, h("b", { className: "cut", textContent: phone.name.replaceAll("_", " ") }), (phone.lite || phone.problem || phone.waiting) && h("small", { textContent: [phone.lite && "Lite", phone.problem, phone.waiting && "Waiting for memory, and starts by itself when there is enough"].filter(Boolean).join(". ") })),
-    phone.state === "waiting" ? h("button", { className: "button", type: "button", textContent: "Cancel", onclick: () => cancelPhone(phone.name) })
-      : words[phone.state] ? h("span", { className: "soft", textContent: words[phone.state] }) : h("button", { className: "button", type: "button", textContent: "Start", onclick: () => startPhone(phone.name) }))));
+    h("span", { className: "grow" }, h("b", { className: "cut", textContent: phone.name.replaceAll("_", " ") }), (phone.lite || phone.problem || phone.waiting) && h("small", { textContent: [phone.lite && "Lite", phone.problem, phone.waiting && `Waits, and starts by itself. ${phone.waiting}`].filter(Boolean).join(". ") })),
+    ...(phone.state === "waiting" ? [h("button", { className: "button", type: "button", textContent: "Cancel", onclick: () => cancelPhone(phone.name) })]
+      : words[phone.state] ? [h("span", { className: "soft", textContent: words[phone.state] })] : [h("button", { className: "button", type: "button", textContent: "Copy", title: "Make another phone with the same apps, data and accounts", onclick: (event) => copyPhone(phone.name, event.target) }),
+        h("button", { className: "button", type: "button", textContent: "Start", onclick: () => startPhone(phone.name) })]))));
+  computerPhones = got.phones;
+}
+let computerPhones = [];
+// Each gets its turn, so one that fails does not keep the others.
+async function withAll(state, body) {
+  showProblem("");
+  const problems = [];
+  await Promise.all(computerPhones.filter((phone) => phone.state === state).map(async ({ name }) => {
+    try {
+      await api("/phones", { name, ...body });
+    } catch (error) {
+      problems.push(`${name.replaceAll("_", " ")}: ${error.message}`);
+    }
+  }));
+  showProblem(problems.join(". "));
+  drawComputer();
+}
+async function copyPhone(name, button) {
+  showProblem("");
+  button.disabled = true;
+  button.textContent = "Copying";
+  try {
+    await api("/phones", { copy: name, name: $("computer-name").value });
+    $("computer-name").value = "";
+  } catch (error) {
+    showProblem(error.message);
+  }
+  drawComputer();
 }
 async function drawCloud() {
   let got;
@@ -1830,7 +1880,7 @@ async function startPhone(name, lite = false) {
   try {
     const got = await api("/phones", { name, slim: $("computer-slim").checked, small: $("computer-small").checked, lite });
     $("computer-name").value = "";
-    if (got.waiting) showProblem(`${name.replaceAll("_", " ")} waits for memory: ${got.waiting}`);
+    if (got.waiting) showProblem(`${name.replaceAll("_", " ")} waits: ${got.waiting}`);
   } catch (error) {
     return showProblem(error.message);
   }
@@ -1847,6 +1897,8 @@ async function openComputer() {
   }
 }
 $("add-phone").onclick = $("empty-start").onclick = openComputer;
+$("computer-start").onclick = () => withAll("off", { slim: $("computer-slim").checked, small: $("computer-small").checked });
+$("computer-stop").onclick = () => withAll("on", { stop: true });
 $("computer-make").onclick = () => {
   const name = $("computer-name");
   if (name.value && name.reportValidity()) startPhone(name.value, $("computer-lite").checked);

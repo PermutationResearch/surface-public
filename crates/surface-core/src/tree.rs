@@ -12,7 +12,8 @@ use crate::font::{
 };
 use crate::frame::Frame;
 use crate::geom::{
-    Align, AxisSize, Color, Direction, Justify, Padding, Position, Rect, Style, DESK, TEXT_INSET,
+    Align, AxisSize, Color, Direction, Fit, Justify, Padding, Position, Rect, Style, DESK,
+    TEXT_INSET,
 };
 use taffy::geometry::{Point as TPoint, Rect as TRect, Size as TSize};
 use taffy::style::{
@@ -312,14 +313,16 @@ fn to_taffy(style: &Style, scroll: bool, in_row: bool) -> TStyle {
     let gap: LengthPercentage = length(style.gap);
     TStyle {
         display: Display::Flex,
-        flex_direction: match style.direction {
-            Direction::Row => FlexDirection::Row,
-            Direction::Column => FlexDirection::Column,
+        flex_direction: match (style.direction, style.reversed) {
+            (Direction::Row, false) => FlexDirection::Row,
+            (Direction::Row, true) => FlexDirection::RowReverse,
+            (Direction::Column, false) => FlexDirection::Column,
+            (Direction::Column, true) => FlexDirection::ColumnReverse,
         },
-        flex_wrap: if style.wrap {
-            FlexWrap::Wrap
-        } else {
-            FlexWrap::NoWrap
+        flex_wrap: match (style.wrap, style.wrap_reversed) {
+            (false, _) => FlexWrap::NoWrap,
+            (true, false) => FlexWrap::Wrap,
+            (true, true) => FlexWrap::WrapReverse,
         },
         size: TSize {
             width: dim(width),
@@ -995,12 +998,20 @@ fn paint_own(draw: &mut dyn Draw, node: &Node, opacity: f32) {
         }
         Widget::Image { src, .. } => match &node.image {
             Some(picture) => {
-                let (at, radius) = if node.style.contain {
-                    (contained(picture, node.frame), 0.0)
-                } else {
-                    (node.frame, radius)
+                let (whole, inside) = (node.frame, clip.intersect(node.frame));
+                let mut paint = |picture: &Frame, at, radius, clip| {
+                    let stretch = node.style.fit == Fit::Stretch;
+                    paint_picture(draw, picture, at, (radius, opacity), stretch, clip, grid);
                 };
-                paint_picture(draw, picture, at, (radius, opacity), clip, grid);
+                match node.style.fit {
+                    Fit::Cover | Fit::Stretch => paint(picture, whole, radius, clip),
+                    Fit::Contain => paint(picture, contained(picture, whole, false), 0.0, clip),
+                    Fit::Center => paint(picture, contained(picture, whole, true), 0.0, clip),
+                    Fit::Repeat => match repeated(picture, whole) {
+                        Some((all, at)) => paint(&all, at, 0.0, inside),
+                        None => paint(picture, contained(picture, whole, true), 0.0, clip),
+                    },
+                }
             }
             None => {
                 let missing = Some(crate::geom::LINE.scale_alpha(opacity));
@@ -1335,9 +1346,42 @@ fn taps(
 }
 
 /// The largest box with the picture's own shape that fits the middle of `rect`.
-fn contained(picture: &Frame, rect: Rect) -> Rect {
+/// The picture next to and below itself until it covers the box, and where that
+/// goes. None when it would take too much memory.
+fn repeated(picture: &Frame, rect: Rect) -> Option<(Frame, Rect)> {
+    let one = contained(picture, rect, true);
+    if one.w <= 0.0 || one.h <= 0.0 {
+        return None;
+    }
+    let (across, down) = ((rect.w / one.w).ceil(), (rect.h / one.h).ceil());
+    let pixels = picture.pixels.len() as f32 / 4.0;
+    if across * down * pixels > 8_388_608.0 {
+        return None;
+    }
+    let row = picture.width as usize * 4;
+    let mut all = Vec::with_capacity((across * down * pixels) as usize * 4);
+    for _ in 0..down as usize {
+        for line in picture.pixels.chunks_exact(row) {
+            for _ in 0..across as usize {
+                all.extend_from_slice(line);
+            }
+        }
+    }
+    let frame = Frame {
+        width: picture.width * across as u32,
+        height: picture.height * down as u32,
+        pixels: all,
+    };
+    let at = Rect::new(rect.x, rect.y, one.w * across, one.h * down);
+    Some((frame, at))
+}
+
+/// Where a whole picture goes in the middle of its box, made larger to fill it
+/// unless it keeps its size.
+fn contained(picture: &Frame, rect: Rect, keeps_size: bool) -> Rect {
     let (pw, ph) = (picture.width.max(1) as f32, picture.height.max(1) as f32);
-    let scale = (rect.w / pw).min(rect.h / ph);
+    let most = if keeps_size { 1.0 } else { f32::INFINITY };
+    let scale = (rect.w / pw).min(rect.h / ph).min(most);
     let (w, h) = (pw * scale, ph * scale);
     Rect::new(
         rect.x + (rect.w - w) * 0.5,
@@ -1353,6 +1397,7 @@ fn paint_picture(
     picture: &Frame,
     rect: Rect,
     (radius, opacity): (f32, f32),
+    stretch: bool,
     clip: Rect,
     grid: u8,
 ) {
@@ -1362,14 +1407,18 @@ fn paint_picture(
         return;
     }
     // Picture pixels per screen pixel.
-    let step = (pw / rect.w).min(ph / rect.h);
-    let left = (pw - rect.w * step) * 0.5;
-    let top = (ph - rect.h * step) * 0.5;
+    let (mut wide_step, mut tall_step) = (pw / rect.w, ph / rect.h);
+    if !stretch {
+        wide_step = wide_step.min(tall_step);
+        tall_step = wide_step;
+    }
+    let left = (pw - rect.w * wide_step) * 0.5;
+    let top = (ph - rect.h * tall_step) * 0.5;
     if grid == 1 {
         shade(draw, rect, clip, |px, py| {
-            let sx = left + (px as f32 - rect.x) * step;
-            let sy = top + (py as f32 - rect.y) * step;
-            average(picture, sx, sy, step)
+            let sx = left + (px as f32 - rect.x) * wide_step;
+            let sy = top + (py as f32 - rect.y) * tall_step;
+            average(picture, (sx, sy), (wide_step, tall_step))
                 .scale_alpha(opacity * coverage(rect, radius, (px, py), grid, 0.0))
         });
         return;
@@ -1378,8 +1427,8 @@ fn paint_picture(
     let (x0, y0) = (seen.x.floor() as i32, seen.y.floor() as i32);
     let wide = ((seen.x + seen.w).ceil() as i32 - x0).max(0) as usize;
     let tall = ((seen.y + seen.h).ceil() as i32 - y0).max(0) as usize;
-    let across = taps(x0, wide, (rect.x, left, step), picture.width, grid);
-    let down = taps(y0, tall, (rect.y, top, step), picture.height, grid);
+    let across = taps(x0, wide, (rect.x, left, wide_step), picture.width, grid);
+    let down = taps(y0, tall, (rect.y, top, tall_step), picture.height, grid);
     shade(draw, rect, clip, |px, py| {
         let (across, down) = (&across[(px - x0) as usize], &down[(py - y0) as usize]);
         // Weight colour by opacity, so see-through pixels do not darken an edge.
@@ -1411,16 +1460,16 @@ fn paint_picture(
 }
 
 /// Mean colour of the picture pixels under the square at (x, y) with side `side`.
-fn average(picture: &Frame, x: f32, y: f32, side: f32) -> Color {
-    let span = |from: f32, limit: u32| {
+fn average(picture: &Frame, (x, y): (f32, f32), (wide, tall): (f32, f32)) -> Color {
+    let span = |from: f32, side: f32, limit: u32| {
         let first = (from.floor().max(0.0) as u32).min(limit - 1);
         let last = ((from + side).ceil() as u32).clamp(first + 1, limit);
         first..last
     };
     // Weight colour by opacity, so see-through pixels do not darken an edge.
     let (mut r, mut g, mut b, mut a, mut count) = (0u64, 0u64, 0u64, 0u64, 0u64);
-    for py in span(y, picture.height) {
-        for px in span(x, picture.width) {
+    for py in span(y, tall, picture.height) {
+        for px in span(x, wide, picture.width) {
             let i = (py as usize * picture.width as usize + px as usize) * 4;
             let alpha = u64::from(picture.pixels[i + 3]);
             r += u64::from(picture.pixels[i]) * alpha;

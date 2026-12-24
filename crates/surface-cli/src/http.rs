@@ -275,6 +275,11 @@ fn serve_request(
     if path == "/v1/phones" {
         return phones::computer(phones, req.method().as_str(), &body).map(Some);
     }
+    if let Some(rest) = path.strip_prefix("/v1/procedures") {
+        if rest.is_empty() || rest.starts_with('/') {
+            return phones::procedures(phones, req.method().as_str(), rest, &body).map(Some);
+        }
+    }
     if path == "/v1/cloud" {
         return cloud::route(cloud, req.method().as_str(), &body).map(Some);
     }

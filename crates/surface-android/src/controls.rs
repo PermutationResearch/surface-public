@@ -260,12 +260,32 @@ fn network(value: &Value) -> Result<Step, String> {
     }) {
         return Err("proxy may only be host:port".into());
     }
-    let line = format!("settings put global http_proxy {proxy}");
+
+    let rotate = value.get("rotate").and_then(Value::as_bool).unwrap_or(false);
+
+    let line = if rotate {
+        // Dedicated 5G rotation: toggle mobile data so the carrier hands out a new IP.
+        // Keep the proxy string for the exit that comes back.
+        format!(
+            "svc data disable; sleep 2; svc data enable; settings put global http_proxy {proxy}"
+        )
+    } else {
+        format!("settings put global http_proxy {proxy}")
+    };
+
     Ok(Step {
-        doing: format!("set proxy {proxy}"),
+        doing: if rotate {
+            format!("rotate and set proxy {proxy}")
+        } else {
+            format!("set proxy {proxy}")
+        },
         line,
         console: false,
-        done: format!("proxy {proxy}"),
+        done: if rotate {
+            format!("rotated, proxy {proxy}")
+        } else {
+            format!("proxy {proxy}")
+        },
     })
 }
 

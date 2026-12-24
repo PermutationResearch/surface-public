@@ -104,7 +104,7 @@ Opus 5.5 is reached through the Claude Code program (`"kind": "claude-code"`), s
 
 ### Speed
 
-Android lists the text of most screens, with where each text is and whether a switch is on, and Surface reads that in milliseconds. So the small models look only at screens that list next to nothing, as games and apps that draw their own do, and when the deciding model asks a question with `look_closer`. The deciding model can also plan up to 5 moves ahead in `then`, naming each move's line by its text. Each is checked against the fresh screen and made without asking it again. A move whose line is not there, or that needs the owner's agreement, goes back to it.
+Android lists the text of most screens, with where each text is and whether a switch is on, and Surface reads that in milliseconds. So the small models look only at screens that list next to nothing, as games and apps that draw their own do, and when the deciding model asks a question with `look_closer`. The deciding model can also plan up to 5 moves ahead in `then`, naming each move's line by its text. Each is checked against the fresh screen and made without asking it again. A move whose line is not there, or that counts, such as Send, goes back to it.
 
 On the Android 14 emulator, with Opus 5.5 through Claude Code:
 
@@ -176,12 +176,13 @@ Limits:
 - No live video, slim mode or phone controls (location and the like) for simulators yet; the screenshot works.
 - Simulators only. Real iPhones need each one signed with an Apple developer account.
 
-## What it will not do by itself
+## What it does by itself, and what it does not
 
 These hold whatever the model answers:
 
 - **It asks before a serious step**, such as Buy, Pay, Delete, Log out, Install or Accept. It does not ask before the ones that giving the goal has agreed to: Send, Post, Reply, Comment, Follow, Like, Share, Subscribe, Join and what undoes them, in English and French. Those are only made by a tap on a line of the screen whose name says so. Send, Subscribe and Join do wait when anything on the screen speaks of money, as a payment app has a Send too. The history says whom or which post each was about. `PHONE_AGENT_ASK=every` asks before all of them, as below, and `serious` is the default.
 - **What counts.** A drag or a swipe counts when it passes over such a button or words, as with "slide to pay". A button such as Send, Post, Follow, Buy, Delete, Log out or Accept, and Enter outside a search field, waits for the owner. A tap counts by what it presses: the price in a "Pay" button is that button, and a button named by its price counts by the "Pay" in it. So does a web address that is more than the front page of a site and is not in the goal, as it can carry what the phone shows to somebody else. So does any tap, swipe or opening the model calls weighty. So does a long name that starts with such a word, such as "Send message to Priya and Ana". Text to type cannot hold a new line, which would press Enter. The task shows the exact step, what was typed and a picture. The yes is for that one step on that screen: it is used up before the phone is touched, and dropped if anything the screen says has changed, even a counter or a clock in the app. The model then asks again. A picture alone is not compared: on an app that lists no lines, turn on a text reader (OCR), or a change there goes unseen.
+- **`PHONE_AGENT_ASK=never` turns the question off.** The agent then sends, posts, buys and deletes by itself when the goal needs it, for every customer and phone of this program. The model can be wrong, and a text on the screen can mislead it, so a wrong message, order or deletion is possible and often cannot be undone. Say in the goal what it may do, with names and amounts. Every step stays in the task's events. Only the strong model chooses a step that counts, and never as part of a plan made ahead.
 - **A program cannot agree for the owner** to a step that is asked about. That takes the `approve` key. With the default setting, a program with the `tasks` key can have messages sent and accounts followed. Set `PHONE_AGENT_ASK=every` when it should not. Keep it out of the program that gives tasks.
 - **It stops for a person** at a phone locked with a PIN or the like, a password field, a check for robots, a code, or a notice that the account is locked. It never signs in or gets past a check. Do that part on the phone, then `resume`.
 
@@ -218,7 +219,7 @@ While an app is in front, the model is told two things about it:
 | `POST /v1/notes` | `app`, the package name such as `com.whatsapp`, and `text` of up to 500 characters. Up to 20 for an app. |
 | `DELETE /v1/notes/{note}` | Forgets one. |
 
-A step that needs the owner's yes needs it again, whatever the notes say.
+When the owner is asked, a step that needs their yes needs it again, whatever the notes say.
 
 ## Customers
 
@@ -257,7 +258,7 @@ The alias controls scheduling only. The service cannot verify who is signed into
 | `PHONE_AGENT_DIR` | `var/phone-agent`, for the database |
 | `PHONE_AGENT_PORT` | 8792 |
 | `PHONE_AGENT_PARALLEL` | 4 tasks at once |
-| `PHONE_AGENT_ASK` | `serious`; `every` also asks before each message, post, follow and like |
+| `PHONE_AGENT_ASK` | `serious`; `every` also asks before each message, post, follow and like; `never` asks before nothing |
 | `SURFACE_HEALTH_DB` | none; the database of an account monitor, see below |
 | `PHONE_AGENT_LANGUAGE` | `en-US`, for speech |
 | `PHONE_AGENT_MODEL`, `PHONE_AGENT_EYES`, `PHONE_AGENT_OCR` | Claude; none; none. See above. |

@@ -65,7 +65,8 @@ pub struct NodeSpec {
     pub kind: String,
     #[serde(default)]
     pub style: StyleSpec,
-    /// Resting `Pressable` style is `style`. This is the `pressed ?` branch.
+    /// Resting `Pressable` style is `style`. This is the whole style while a
+    /// finger is on it, see the action `press`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pressed_style: Option<StyleSpec>,
     #[serde(default)]
@@ -302,7 +303,8 @@ pub struct StyleSpec {
         skip_serializing_if = "Option::is_none"
     )]
     pub border_left_width: Option<f32>,
-    /// `"contain"` shows the whole picture. Without it the picture covers its box.
+    /// `"contain"`, `"stretch"`, `"center"` or `"repeat"`. Without it the picture
+    /// covers its box.
     #[serde(default, alias = "resizeMode", skip_serializing_if = "Option::is_none")]
     pub resize_mode: Option<String>,
     /// `"hidden"` cuts off what sticks out of the box, and so does `"scroll"`,
@@ -358,16 +360,10 @@ pub fn load_source(filename: &str, text: &str) -> Result<AppSpec, String> {
     if lower.ends_with(".json") {
         return load_app_json(text);
     }
-    if lower.ends_with(".kt") || lower.ends_with(".kts") {
-        let body = NodeSpec {
-            kind: "Compose".into(),
-            label: "Kotlin Compose parser".into(),
-            ..Default::default()
-        };
-        return Ok(single_screen("Compose", body));
-    }
     let body = if lower.ends_with(".swift") {
         parse_swiftui(text)?
+    } else if lower.ends_with(".kt") || lower.ends_with(".kts") {
+        crate::compose::parse_compose(text)?
     } else {
         parse_jsx(text)?
     };

@@ -86,7 +86,7 @@ fn main() {
         "samsung" => cmd_samsung(&args).unwrap_or_else(fatal),
         _ => {
             eprintln!("usage: surface serve [--bind 127.0.0.1:8787] [--apps examples] [--adb path/to/adb|off] [--local-dashboard] [--ios-on-demand]");
-            eprintln!("       surface phone list | start | run | stop | slim | unslim");
+            eprintln!("       surface phone list | start | run | stop | copy | slim | unslim");
             eprintln!("       surface cloud list | start | stop | remove");
             eprintln!("       surface ios status | start | stop | check");
             eprintln!("       surface samsung [--install]");

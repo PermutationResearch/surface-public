@@ -1,5 +1,6 @@
 // The phone wall: every connected phone live, one selected for hands-on control
 // or an agent goal. Names stay in this browser; actions go through the server.
+import { takeOver } from "./post.mjs";
 const $ = (id) => document.getElementById(id);
 const grid = $("grid");
 const live = $("live");
@@ -80,10 +81,18 @@ function draw(adb) {
 }
 
 let stopper = null;
+// The draft that this run posts.
+let draft = "";
+function carry(text) {
+  draft = text;
+  $("draft").hidden = !text;
+  $("draft").textContent = text && "Draft: " + text;
+}
 function select(serial) {
   if (serial !== selected) stopper?.abort();
   selected = serial;
   $("panel").hidden = !serial;
+  carry("");
   $("steps").replaceChildren();
   if (serial) {
     $("name").value = names[serial] || "";
@@ -206,7 +215,8 @@ function decide(what, why, signal) {
   }).finally(() => ($("ask").hidden = true));
 }
 
-$("go").onclick = async () => {
+$("go").onclick = run;
+async function run() {
   if (running) return stopper.abort();
   const goal = $("goal").value.trim();
   if (!goal || !selected) return $("goal").focus();
@@ -218,7 +228,7 @@ $("go").onclick = async () => {
   $("steps").replaceChildren();
   try {
     for (let n = 1; n <= maxSteps; n++) {
-      let result = await call("/phones/" + serial + "/step", { goal, history }, stopper.signal);
+      let result = await call("/phones/" + serial + "/step", { goal, history, draft }, stopper.signal);
       let yes = true;
       if (result.ask) {
         yes = await decide(result.note, result.ask.why, stopper.signal);
@@ -237,8 +247,18 @@ $("go").onclick = async () => {
     else note(e.message, true);
   }
   running = false;
+  carry("");
   $("go").textContent = "Run agent";
-};
+}
 
 $("limit").textContent = "Up to " + maxSteps + " steps per run";
-refresh();
+await refresh();
+const job = takeOver();
+if (job) {
+  if (phones.some((p) => p.serial === job.serial && p.state === "device")) {
+    select(job.serial);
+    $("goal").value = job.goal;
+    carry(job.draft);
+    run();
+  } else $("state").textContent = "The phone for this draft is no longer connected. Nothing was posted.";
+}

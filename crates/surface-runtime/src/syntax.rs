@@ -18,7 +18,7 @@ use crate::spec::{NodeSpec, PressSpec, StyleSpec};
 type Styles = Map<String, Value>;
 
 /// How deep elements, blocks and style values may nest. Each level uses the stack.
-const MAX_DEPTH: usize = 64;
+pub(crate) const MAX_DEPTH: usize = 64;
 
 pub fn parse_jsx(source: &str) -> Result<NodeSpec, String> {
     let (cleaned, root) = strip_comments(source, true)?;
@@ -961,7 +961,7 @@ enum Place {
 }
 
 /// The source without its comments, and where its first JSX element starts.
-fn strip_comments(source: &str, jsx: bool) -> Result<(String, Option<usize>), String> {
+pub(crate) fn strip_comments(source: &str, jsx: bool) -> Result<(String, Option<usize>), String> {
     let mut out = String::with_capacity(source.len());
     let mut chars = source.chars();
     let mut root = None;

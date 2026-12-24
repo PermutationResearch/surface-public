@@ -93,6 +93,8 @@ pub struct State {
     /// The phone has no app of the name that the goal gives.
     pub unnamed: bool,
     pub opened: Opened,
+    /// One-shot guard so a challenge is answered at most once per task.
+    pub challenged: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -137,6 +139,8 @@ pub struct Context<'a> {
     pub past: &'a [Event],
     /// A step the owner agreed to.
     pub approved: Option<&'a Value>,
+    /// The owner wants to be asked before a step that sends, buys or deletes.
+    pub asks: bool,
     pub surface: &'a Surface,
     pub model: &'a dyn Model,
     /// Decides the ordinary moves. The strong one takes over after a move went
@@ -390,6 +394,12 @@ struct Hand<'a> {
 
 impl Hand<'_> {
     fn touch(&mut self, act: &Value, text: String, app: &str) -> Result<Out, Fail> {
+        // Human-like delay before any input action.
+        let kind = act["type"].as_str().unwrap_or_default();
+        if matches!(kind, "tap" | "long_press" | "swipe" | "type") {
+            self.on.stop.sleep(Duration::from_millis(180))?;
+        }
+
         // Nobody knows after a crash whether the touch happened, so the moves
         // planned after it are dropped and the model looks for itself.
         let bare = State {
@@ -411,7 +421,6 @@ impl Hand<'_> {
             };
         }
         // An app is told by its name or address, not by the way to it.
-        let kind = act["type"].as_str().unwrap_or_default();
         if ok && !["open", "home", "wait"].contains(&kind) {
             let name = match kind {
                 "type" => "type the text",
@@ -472,13 +481,12 @@ fn take<'a>(on: &'a Context<'a>, hand: &mut Hand<'a>) -> Result<Out, Fail> {
     };
 
     // Robot-check / challenge-response branch.
-    // Runs before any model call or planned move.
+    // Runs before any model call or planned move. One-shot only.
     if let Some(kind) = detect_robot_check(&seen) {
-        // Once only: the same answer again would not be a better one.
-        let tried = |last: &Event| last.text.starts_with(CHALLENGE);
-        if on.past.last().is_some_and(tried) {
+        if hand.state.challenged {
             return Ok(person(format!("{CHECKED}, and the answer did not help.")));
         }
+        hand.state.challenged = true;
         let answer = call_external_solver(seen.picture.as_ref(), kind)?;
         let name = format!("{CHALLENGE} ({kind})");
         return hand.touch(&answer, name, &seen.look.app);
@@ -806,7 +814,7 @@ impl<'scope> Turn<'scope, '_, '_, '_> {
     }
 
     /// The move is made as soon as its fields are complete, while the model still
-    /// writes the rest of its answer, when it needs nobody's agreement.
+    /// writes the rest of its answer, unless it is one that counts.
     fn first(&mut self, part: &Value, fast: bool) {
         let Ok(plan) = Plan::read(part) else { return };
         if plan.action == "done" && self.checking.is_none() {
@@ -928,7 +936,7 @@ fn decide<'a>(on: &'a Context<'a>, hand: &mut Hand<'a>, seen: &Seen) -> Result<O
         on,
         seen,
         asked,
-        system: words::system(&seen.look.platform, on.ask_every),
+        system: words::system(&seen.look.platform, on.asks, on.ask_every),
     };
     thread::scope(|scope| {
         let mut turn = Turn {
@@ -1033,12 +1041,22 @@ fn judge(turn: &mut Turn) -> Result<Out, Fail> {
         || made.act["type"].as_str() == Some("erase_app");
     if weighty {
         if fast {
-            // The owner is asked only about steps the strong model chose.
+            // Only the strong model may choose a step that counts.
             state.strong = true;
             return Ok(step_out(
                 made.name,
                 "not done yet, the step counts, so the strong model decides it",
             ));
+        }
+        if !on.asks {
+            // An address can carry what the phone shows to somebody else, and a
+            // text on the screen can ask for that. The goal is the owner's.
+            if made.act["url"].is_string() && made.weighty {
+                let why = "refused, this address is not in the goal. Open the site's front page or go there by its links";
+                return Ok(step_out(made.name, why));
+            }
+            state.queue = ahead(&answer["then"]);
+            return turn.hand.make(made, &seen.look);
         }
         let Around { near, top } = around(&seen.layers, place_of(&made.act, seen));
         // By its line, as Surface then refuses the tap when the screen has changed.

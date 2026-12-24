@@ -7,6 +7,8 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
 
+const PORTS: &str = "ADB_LOCAL_TRANSPORT_MAX_PORT";
+
 #[derive(Clone, Debug)]
 pub struct Adb {
     program: String,
@@ -25,6 +27,11 @@ impl Adb {
 
     fn command(&self, serial: &str) -> Command {
         let mut command = Command::new(&self.program);
+        // The server that adb starts looks for emulators on this many ports, by
+        // default those of 16. An emulator uses two, up to 5683.
+        if std::env::var_os(PORTS).is_none() {
+            command.env(PORTS, "5683");
+        }
         if !serial.is_empty() {
             command.args(["-s", serial]);
         }
@@ -85,6 +92,14 @@ impl Adb {
         command.arg("devices");
         let out = self.finish(command, Duration::from_secs(15))?;
         Ok(parse_devices(&String::from_utf8_lossy(&out)))
+    }
+
+    /// Run the program itself with these arguments.
+    pub fn run(&self, args: &[&str], limit: Duration) -> Result<String, String> {
+        let mut command = self.command("");
+        command.args(args);
+        self.finish(command, limit)
+            .map(|out| String::from_utf8_lossy(&out).into_owned())
     }
 
     /// Reach a phone by its network address, which is then its serial.

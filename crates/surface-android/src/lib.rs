@@ -9,6 +9,7 @@ pub mod adb;
 pub mod apk;
 mod apps;
 mod controls;
+mod copy;
 pub mod emulator;
 mod failure;
 pub mod fingerprint;
@@ -21,7 +22,9 @@ pub mod ipa;
 #[cfg(unix)]
 pub mod iphone;
 pub mod layers;
+pub mod ldplayer;
 pub mod media;
+mod procedure;
 pub mod record;
 pub mod samsung;
 pub mod sdk;
@@ -31,12 +34,12 @@ mod slim;
 mod stats;
 mod still;
 pub mod throwaway;
+mod together;
 mod vphone;
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::process::Child;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::{self, sleep};
 use std::time::{Duration, Instant};
@@ -47,6 +50,7 @@ use adb::{quote, Adb};
 use emulator::{Emulator, OnPort};
 use host::Memory;
 use layers::{Layer, Layers, Query};
+use ldplayer::LdPlayer;
 use record::{clip, word, Activity, Notes};
 use sdk::{short_of_memory, How, Sdk};
 use session::{Fail, Reader, Shell};
@@ -97,6 +101,8 @@ const STARTS_WITHIN: Duration = Duration::from_secs(600);
 /// An emulator that answered this recently still has its port.
 const HEARD: Duration = Duration::from_secs(1);
 const REPLACED: &str = "this phone is gone, and another one has taken its place";
+/// LDPlayer is asked for its instances this often.
+const LD_FRESH: Duration = Duration::from_secs(5);
 /// How often the phones that wait for memory are tried again. Memory comes
 /// free without telling anybody.
 const WAITING_RETRY: Duration = Duration::from_secs(3);
@@ -1827,6 +1833,12 @@ fn app_name(package: &str) -> String {
         .unwrap_or_default()
 }
 
+/// Phones that start at the same moment. Each keeps several cores busy, and one
+/// that gets none of them for long looks frozen.
+fn most_at_once() -> usize {
+    thread::available_parallelism().map_or(2, |cores| (cores.get() / 4).max(2))
+}
+
 /// All phones `adb` can see.
 pub struct Phones {
     samsung: bool,
@@ -1853,6 +1865,14 @@ pub struct Phones {
     memory: MemoryLeft,
     /// The iOS Simulators to use, from `SURFACE_IOS_SIMULATORS`: see `simulator`.
     simulators: String,
+    /// Phones that may start at the same moment.
+    at_once: usize,
+    ldplayer: Option<LdPlayer>,
+    instances: Mutex<(Option<Instant>, Vec<ldplayer::Instance>)>,
+    /// Held while a kept procedure is changed.
+    procedures: Mutex<()>,
+    /// The phones that a procedure runs on now.
+    at_work: Mutex<BTreeSet<String>>,
     /// The iPhones that QEMU runs on this computer, from `SURFACE_IPHONES`: see
     /// `guest`. Or what is wrong with that setting.
     guests: Result<Vec<(String, guest::Guest)>, String>,
@@ -1919,7 +1939,12 @@ impl Phones {
             waiting: Mutex::default(),
             tried: Mutex::new(None),
             memory: Box::new(Sdk::memory),
+            at_once: most_at_once(),
             ios_setup: ios::setup_progress(),
+            ldplayer: LdPlayer::find(),
+            instances: Mutex::default(),
+            procedures: Mutex::default(),
+            at_work: Mutex::default(),
             simulators: std::env::var("SURFACE_IOS_SIMULATORS").unwrap_or_default(),
             guests: guest::named(&std::env::var("SURFACE_IPHONES").unwrap_or_default()),
             #[cfg(unix)]
@@ -1976,11 +2001,23 @@ impl Phones {
     pub fn computer(&self) -> Result<Value, String> {
         let mut computer = match self.sdk_computer() {
             Ok(value) => value,
-            Err(reason) if self.samsung || self.has_iphone() => {
+            Err(reason) if self.samsung || self.has_iphone() || self.ldplayer.is_some() => {
                 json!({"phones": [], "sdk_problem": reason})
             }
             Err(reason) => return Err(reason),
         };
+        for one in self.instances() {
+            let listed = one.serials().iter().any(|id| self.get(id).is_some());
+            let state = match one.on {
+                true if listed => "on",
+                true => "starting",
+                false => "off",
+            };
+            let phones = computer["phones"].as_array_mut().unwrap();
+            phones.push(
+                json!({"name": one.title, "state": state, "lite": false, "ldplayer": one.index}),
+            );
+        }
         if self.samsung {
             let state = if self.named(samsung::MODEL).is_some() {
                 "on"
@@ -2079,6 +2116,9 @@ impl Phones {
         if let Some(iphone) = self.iphone.as_ref().filter(|iphone| iphone.name == name) {
             return iphone.start().map(|_| Start::Now);
         }
+        if let Some(one) = self.instance(name) {
+            return self.launch_instance(&one, is("force"));
+        }
         // One that was just closed must not count as on.
         self.look();
         let running = lock(&self.list).values().any(|phone| {
@@ -2101,7 +2141,7 @@ impl Phones {
             .iter()
             .any(|held| held.name == name && held.failed.is_none())
         {
-            return Err(format!("{name} already waits for memory"));
+            return Err(format!("{name} already waits"));
         }
         // Asked again after its turn failed.
         waiting.retain(|held| held.name != name);
@@ -2123,7 +2163,7 @@ impl Phones {
             .find(|held| held.failed.is_none())
             .filter(|_| !how.force);
         let why = match ahead {
-            Some(first) => Some(format!("{} waits for memory before it", first.name)),
+            Some(first) => Some(format!("{} waits before it", first.name)),
             None => self.short(&sdk, plan, how, &starting),
         };
         if let Some(why) = why {
@@ -2162,6 +2202,13 @@ impl Phones {
         how: How,
         starting: &BTreeMap<String, Starting>,
     ) -> Option<String> {
+        let booting = starting.values().filter(|one| one.failed.is_none());
+        let booting = booting.count();
+        if booting >= self.at_once && !how.force {
+            return Some(format!(
+                "{booting} phones are starting, and more at once would slow them all down"
+            ));
+        }
         let kept: u64 = starting
             .values()
             .filter(|start| start.failed.is_none())
@@ -2224,6 +2271,119 @@ impl Phones {
                 }
             }
         }
+    }
+
+    /// The phones of LDPlayer, as they were a few seconds ago.
+    fn instances(&self) -> Vec<ldplayer::Instance> {
+        let Some(player) = &self.ldplayer else {
+            return Vec::new();
+        };
+        let mut known = lock(&self.instances);
+        if known.0.is_none_or(|at| at.elapsed() >= LD_FRESH) {
+            // One that does not answer now keeps what it said last.
+            if let Ok(now) = player.instances() {
+                known.1 = now;
+            }
+            known.0 = Some(Instant::now());
+        }
+        known.1.clone()
+    }
+
+    fn instance(&self, name: &str) -> Option<ldplayer::Instance> {
+        self.instances().into_iter().find(|one| one.title == name)
+    }
+
+    fn launch_instance(&self, one: &ldplayer::Instance, force: bool) -> Result<Start, String> {
+        let player = self.ldplayer.as_ref().ok_or("LDPlayer is gone")?;
+        if one.on {
+            return Err(format!("{} is already on", one.title));
+        }
+        let taken = one.serials().iter().find_map(|id| self.get(id));
+        if let Some(other) = taken {
+            return Err(format!(
+                "{} needs the port that {} has now. Turn that off first",
+                one.title, other.info.name
+            ));
+        }
+        let free = host::memory(true).map(|memory| memory.free_mb);
+        if let Some(free) = free.filter(|free| *free < sdk::ROOM_MB && !force) {
+            return Err(format!(
+                "this computer has {free} MB of memory free, and a phone needs about {}",
+                sdk::ROOM_MB
+            ));
+        }
+        player.launch(one.index)?;
+        lock(&self.instances).0 = None;
+        Ok(Start::Now)
+    }
+
+    /// Turn off a phone by its id or name, whichever program runs it.
+    pub fn stop(&self, name: &str) -> Result<(), String> {
+        let phone = self.named(name);
+        let is = |one: &ldplayer::Instance| match &phone {
+            Some(phone) => phone.emulator.is_none() && one.serials().contains(&phone.serial),
+            None => one.title == name,
+        };
+        if let (Some(player), Some(one)) = (&self.ldplayer, self.instances().into_iter().find(is)) {
+            if let Some(phone) = &phone {
+                phone.write_out(QUICK);
+            }
+            player.quit(one.index)?;
+            lock(&self.instances).0 = None;
+            return Ok(());
+        }
+        phone.ok_or_else(|| format!("{name} is not on"))?.stop()
+    }
+
+    /// Copy a phone that is off, with its apps and data. Without a name for the
+    /// copy it gets the first free one. Returns that name.
+    pub fn copy(&self, from: &str, to: &str) -> Result<String, String> {
+        if self.is_samsung(from) || self.is_samsung(to) {
+            return Err("The saved Samsung phone cannot be copied".into());
+        }
+        #[cfg(unix)]
+        if self
+            .iphone
+            .as_ref()
+            .is_some_and(|iphone| iphone.name == from)
+        {
+            return Err("copy an iPhone with: surface ios copy".into());
+        }
+        if let (Some(player), Some(one)) = (&self.ldplayer, self.instance(from)) {
+            if one.on {
+                return Err(format!(
+                    "turn {from} off first, its files change while it is on"
+                ));
+            }
+            let taken = |name: &str| self.instances().iter().any(|one| one.title == name);
+            let to = match to {
+                "" => (2..10_000)
+                    .map(|number| format!("{from}_{number}"))
+                    .find(|name| !taken(name))
+                    .ok_or_else(|| format!("{from} has too many copies"))?,
+                to if taken(to) => return Err(format!("there is already a phone {to}")),
+                to if to.starts_with('-') => return Err("a name cannot begin with a dash".into()),
+                to => to.into(),
+            };
+            player.copy(one.index, &to)?;
+            lock(&self.instances).0 = None;
+            return Ok(to);
+        }
+        // Held while the files are copied, so that Surface starts neither.
+        self.check_starting();
+        let starting = lock(&self.starting);
+        if starting
+            .get(from)
+            .is_some_and(|start| start.failed.is_none())
+        {
+            return Err(format!("{from} is starting, turn it off first"));
+        }
+        let sdk = Sdk::find(self.adb.program())?;
+        let to = match to {
+            "" => sdk.free_name(from)?,
+            to => to.into(),
+        };
+        sdk.copy(from, &to).map(|()| to)
     }
 
     /// What a phone waits for, when its start is held back.
@@ -2427,25 +2587,10 @@ impl Phones {
     fn each(&self, serials: &[&str], what: impl Fn(&Phone) -> Value + Sync) -> Vec<Value> {
         let here = serials.iter().any(|serial| serial.starts_with("emulator-"));
         let most = if here { INSTALLS_HERE } else { INSTALLS };
-        let next = AtomicUsize::new(0);
-        let out = Mutex::new(vec![Value::Null; serials.len()]);
-        thread::scope(|scope| {
-            for _ in 0..most.min(serials.len()) {
-                scope.spawn(|| {
-                    while let Some(serial) = serials.get(next.fetch_add(1, Ordering::Relaxed)) {
-                        let mut done = match self.get(serial) {
-                            Some(phone) => what(&phone),
-                            None => json!({"ok": false, "detail": "this phone is not connected"}),
-                        };
-                        done["id"] = json!(serial);
-                        let at = serials.iter().position(|one| one == serial);
-                        lock(&out)[at.unwrap_or_default()] = done;
-                    }
-                });
-            }
-        });
-        out.into_inner()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+        together::each(serials, most, |serial| match self.get(serial) {
+            Some(phone) => what(&phone),
+            None => json!({"ok": false, "detail": "this phone is not connected"}),
+        })
     }
 
     /// End an agent's claim, also while its phone is away. False without such a
@@ -2538,7 +2683,24 @@ impl Phones {
     }
 
     fn look_android(&self) -> Vec<String> {
-        let (serials, waiting) = match self.adb.serials() {
+        let on: Vec<_> = self.instances().into_iter().filter(|one| one.on).collect();
+        let found = self.adb.serials().and_then(|(serials, waiting)| {
+            // Those that adb did not find by itself are connected to by address.
+            let mut connected = false;
+            for one in &on {
+                let known = |id: &String| serials.contains(id) || waiting.contains(id);
+                let [id, address] = &one.serials();
+                if !known(id) && !known(address) {
+                    let _ = self.adb.run(&["connect", address], PROBE);
+                    connected = true;
+                }
+            }
+            match connected {
+                true => self.adb.serials(),
+                false => Ok((serials, waiting)),
+            }
+        });
+        let (mut serials, waiting) = match found {
             Ok(found) => found,
             Err(err) => {
                 for phone in lock(&self.list).values().filter(|p| p.sim.is_none()) {
@@ -2547,6 +2709,13 @@ impl Phones {
                 return vec![err];
             }
         };
+        // One that adb has under both of its names is one phone.
+        for one in &on {
+            let [id, address] = one.serials();
+            if serials.contains(&id) {
+                serials.retain(|serial| *serial != address);
+            }
+        }
         let known: Vec<Arc<Phone>> = lock(&self.list).values().cloned().collect();
         for phone in known {
             if phone.sim.is_none() && !serials.contains(&phone.serial) && !phone.gone() {
@@ -2570,7 +2739,7 @@ impl Phones {
                 None => {}
             }
             let far = lock(&self.far).get(serial).cloned();
-            let phone =
+            let mut phone =
                 Phone::connect(&self.adb, serial, far, self.store.as_ref()).map_err(|err| {
                     self.check_start(serial, err == BOOTING);
                     format!("{serial}: {err}")
@@ -2578,6 +2747,12 @@ impl Phones {
 
             if phone.emulator.is_some() {
                 let _ = fingerprint::Fingerprint::new(true).apply(&phone.adb, &phone.serial);
+            }
+
+            if phone.emulator.is_none() {
+                if let Some(one) = on.iter().find(|one| one.serials().contains(serial)) {
+                    phone.info.name.clone_from(&one.title);
+                }
             }
 
             if !phone.is_dm2q() {
@@ -4649,10 +4824,7 @@ chmod +x platform-tools/adb emulator/emulator"#;
         set_free(&dir, sdk::ROOM_MB);
         phones.start(&json!({"name": "Two"})).unwrap();
         let third = phones.start(&json!({"name": "Three"})).unwrap();
-        assert_eq!(
-            third,
-            Start::Waiting("One waits for memory before it".into())
-        );
+        assert_eq!(third, Start::Waiting("One waits before it".into()));
 
         // Room for one: the first gets it, and it is kept for it while it starts.
         phones.start_waiting();
@@ -4672,6 +4844,175 @@ chmod +x platform-tools/adb emulator/emulator"#;
         assert_eq!(state_of(&phones, "Three"), "waiting");
         started_are(&dir, "One\nTwo\n");
         end(&phones, &dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn only_so_many_phones_start_at_the_same_moment() {
+        let dir = pretend_dir("at-once");
+        let mut phones = pretend_sdk(&dir);
+        phones.at_once = 1;
+        set_free(&dir, sdk::ROOM_MB * 5);
+        assert_eq!(phones.start(&json!({"name": "One"})), Ok(Start::Now));
+        let held = phones.start(&json!({"name": "Two"})).unwrap();
+        assert!(
+            matches!(&held, Start::Waiting(why) if why.contains("are starting")),
+            "{held:?}"
+        );
+        phones.start_waiting();
+        assert_eq!(state_of(&phones, "Two"), "waiting");
+        // One that failed makes room for the next.
+        if let Some(start) = lock(&phones.starting).get_mut("One") {
+            start.failed = Some("it ended".into());
+        }
+        phones.start_waiting();
+        assert_eq!(state_of(&phones, "Two"), "starting");
+        end(&phones, &dir);
+    }
+
+    /// An `ldconsole` that keeps its two instances in a file, and an `adb` that
+    /// knows the one that is on by its address only.
+    #[cfg(unix)]
+    fn pretend_ldplayer(dir: &std::path::Path) -> Phones {
+        let mut phones = pretend(dir);
+        let make = r#"cd "$0" && rm on && printf '0,Shop,0,0,0,-1,-1,1080,2400,420\n1,Spare,0,0,0,-1,-1,1080,2400,420\n' > ld
+cat > ldconsole.exe <<'END'
+#!/bin/sh
+cd "$(dirname "$0")"; echo "$*" >> asked-ld
+case "$*" in
+  list2) cat ld;;
+  "launch --index 0") sed 's/^0,Shop,0,0,0/0,Shop,7,7,1/' ld > ld2; mv ld2 ld;;
+  "quit --index 0") sed 's/^0,Shop,7,7,1/0,Shop,0,0,0/' ld > ld2; mv ld2 ld; rm -f on;;
+  "copy --name "*) echo "2,$3,0,0,0,-1,-1,1080,2400,420" >> ld;;
+esac
+END
+chmod +x ldconsole.exe"#;
+        let made = std::process::Command::new("sh")
+            .args(["-c", make])
+            .arg(dir)
+            .status();
+        assert!(made.unwrap().success());
+        change_adb(
+            dir,
+            &[
+                ("emulator-5554", "127.0.0.1:5555"),
+                (
+                    "  devices)",
+                    "  \"connect 127.0.0.1:5555\") touch on; exit 0;;\n  devices)",
+                ),
+                ("*\"emu avd path\") echo", "*\"emu avd path\") exit 1; echo"),
+                (
+                    "*\"emu avd name\") [ -e on ]; exit;;",
+                    "*\"emu avd name\") exit 1;;",
+                ),
+            ],
+        );
+        phones.ldplayer = Some(LdPlayer::at(&dir.join("ldconsole.exe")));
+        phones
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_ldplayer_instance_is_started_used_and_stopped_as_any_phone() {
+        let dir = pretend_dir("ldplayer");
+        let phones = pretend_ldplayer(&dir);
+        phones.look();
+        assert!(phones.named("Shop").is_none());
+        assert_eq!(state_of(&phones, "Shop"), "off");
+        let start = json!({"name": "Shop", "force": true});
+        assert_eq!(phones.start(&start), Ok(Start::Now));
+        phones.look();
+        assert_eq!(state_of(&phones, "Shop"), "on");
+        assert_eq!(state_of(&phones, "Spare"), "off");
+        let phone = phones.named("Shop").expect("connected under its title");
+        assert_eq!(phone.serial, "127.0.0.1:5555");
+        assert!(phones.start(&start).unwrap_err().contains("already on"));
+        assert!(phones.copy("Shop", "").unwrap_err().contains("off first"));
+
+        phones.stop("Shop").unwrap();
+        assert_eq!(state_of(&phones, "Shop"), "off");
+        assert_eq!(phones.copy("Shop", "").as_deref(), Ok("Shop_2"));
+        assert_eq!(state_of(&phones, "Shop_2"), "off");
+        assert!(phones.copy("Shop", "Spare").is_err(), "the name is taken");
+        assert!(phones.stop("Nobody").is_err());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_procedure_goes_on_where_it_stopped() {
+        let dir = pretend_dir("procedure");
+        let phones = pretend(&dir);
+        change_adb(
+            &dir,
+            &[(
+                "*monkey*) echo",
+                "*monkey*) case \"$*\" in *second*) [ -e nosecond ] && { echo '** No activities found to run'; exit 1; };; esac; echo",
+            )],
+        );
+        fs::write(dir.join("nosecond"), "").unwrap();
+        phones.look();
+        let opened = || {
+            let text = fs::read_to_string(dir.join("opened")).unwrap_or_default();
+            ["org.first", "org.second"]
+                .map(|app| text.lines().filter(|line| line.contains(app)).count())
+        };
+        let steps =
+            json!([{"type": "open", "app": "org.first"}, {"type": "open", "app": "org.second"}]);
+        let keep = json!({"name": "morning", "actions": steps});
+        phones.keep_procedure(&keep).unwrap();
+        let run = |more: Value| {
+            let mut value = json!({"phones": ["emulator-5554"], "agent": "test"});
+            if let Some(from) = more.get("from") {
+                value["from"] = from.clone();
+            }
+            phones.run_procedure("morning", &value).unwrap()
+        };
+        let out = run(json!({}));
+        assert_eq!(out["phones"][0]["done"], 1, "{out}");
+        assert!(
+            word(&out["phones"][0], "detail").starts_with("step 2"),
+            "{out}"
+        );
+
+        // Keeping the same steps again forgets nothing, and the first is not
+        // done a second time.
+        phones.keep_procedure(&keep).unwrap();
+        fs::remove_file(dir.join("nosecond")).unwrap();
+        assert_eq!(run(json!({}))["ok"], true);
+        assert_eq!(opened(), [1, 1]);
+        assert_eq!(run(json!({}))["ok"], true);
+        assert_eq!(opened(), [1, 1], "it was through already");
+
+        // Surface ended in the middle of step 2: it does not guess.
+        let file = dir.join("store/procedures/morning.json");
+        let text = fs::read_to_string(&file).unwrap();
+        let cut = text.replace(r#""doing":false,"done":2"#, r#""doing":true,"done":1"#);
+        assert_ne!(cut, text);
+        fs::write(&file, cut).unwrap();
+        let out = run(json!({}));
+        assert!(
+            word(&out["phones"][0], "detail").contains("may or may not"),
+            "{out}"
+        );
+        assert_eq!(opened(), [1, 1]);
+        assert_eq!(run(json!({"from": 2}))["ok"], true);
+        assert_eq!(opened(), [1, 2]);
+
+        // Other steps begin anew, and a name cannot leave the folder.
+        phones
+            .keep_procedure(&json!({"name": "morning", "actions": [steps[0]]}))
+            .unwrap();
+        assert_eq!(phones.procedure("morning").unwrap()["phones"], json!({}));
+        assert!(phones
+            .keep_procedure(&json!({"name": "../x", "actions": steps}))
+            .is_err());
+        assert!(phones
+            .run_procedure("morning", &json!({"phones": "all", "from": 9}))
+            .is_err());
+        phones.forget_procedure("morning").unwrap();
+        assert_eq!(phones.procedures(), json!({"procedures": []}));
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[cfg(unix)]

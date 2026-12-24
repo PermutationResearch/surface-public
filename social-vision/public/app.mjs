@@ -2,6 +2,7 @@ import { fingerprint, isNovel, chooseFrames } from "./frames.mjs";
 import { photo,photos } from "./art.mjs";
 import {initBoard,createAgent,make,button,tasks} from './board.mjs';
 import {observation,leader} from './performance.mjs';
+import {canPost,goalFor,handOver} from './post.mjs';
 let measuring;
 const $=id=>document.getElementById(id);
 const modes=[...document.querySelectorAll('[data-mode]')];
@@ -73,6 +74,7 @@ function update(){
  $('draft').disabled=!item;
  if($('draft').value!==(item?.draft||''))$('draft').value=item?.draft||'';
  $('copy').disabled=!item?.draft;
+ $('post').disabled=!canPost(item);
  $('chars').textContent=item?item.draft.length+' characters · '+item.task:'';
  $('evidencePanel').hidden=!item&&!a.failed;
 }
@@ -430,6 +432,24 @@ $("copy").onclick = async () => {
     $("draft").select();
     status(selected, "Use the copy shortcut to copy the selected text.");
   }
+};
+$('post').onclick=async()=>{
+ const a=selected,{draft,task}=current(a),goal=goalFor(a.platform,task);
+ try{
+  const result=await fetch('/phones/list');
+  const {phones=[],error}=await result.json();
+  if(!result.ok)throw Error(error||'The phones cannot be listed.');
+  const ready=phones.filter(p=>p.state==='device');
+  if(!ready.length)return status(a,'Connect an Android phone first. See Phones.',true);
+  const names=JSON.parse(localStorage.getItem('phone-names')||'{}');
+  dialog('Post from',[
+   make('p','',goal+' The agent asks you before it posts.'),
+   ...ready.map(p=>action(names[p.serial]||p.model+' · '+p.serial,()=>{
+    handOver({serial:p.serial,goal,draft});
+    window.open('/phones','_blank');
+   }))
+  ]);
+ }catch(e){status(a,e.message,true);}
 };
 $("export").onclick = () => {
   const rows = agents.flatMap((a) =>

@@ -144,6 +144,9 @@ impl Mcp {
             "release" => self.release(word(given, "phone")),
             "look" => self.look(given),
             "act" => self.act(given),
+            "act_together" => self.act_together(given),
+            "keep_procedure" => self.keep_procedure(given),
+            "run_procedure" => self.run_procedure(given),
             "screenshot" => self.screenshot(given),
             "apps" => self.json("/v1/android-apps", None).map(pretty),
             "install" => self.install(given),
@@ -191,16 +194,39 @@ impl Mcp {
         Ok(text(seen(&look)))
     }
 
-    fn act(&self, given: &Value) -> Said {
-        let actions = given["actions"].as_array().ok_or("act needs `actions`")?;
-        let odd = |action: &&Value| !ACTIONS.contains(&word(action, "type"));
-        if let Some(action) = actions.iter().find(odd) {
-            let name = word(action, "type");
-            return Err(format!(
-                "there is no action {name:?} here: use {}",
-                ACTIONS.join(", ")
-            ));
+    fn act_together(&self, given: &Value) -> Said {
+        let mut ask =
+            json!({"agent": self.agent, "phones": given["phones"], "actions": known(given)?});
+        if let Some(screen) = given.get("screen") {
+            ask["screen"] = screen.clone();
         }
+        each_said(&self.json("/v1/devices/actions", Some(ask))?)
+    }
+
+    fn keep_procedure(&self, given: &Value) -> Said {
+        let mut ask = json!({"name": given["name"], "actions": known(given)?});
+        if let Some(screen) = given.get("screen") {
+            ask["screen"] = screen.clone();
+        }
+        self.json("/v1/procedures", Some(ask))?;
+        Ok(text(format!("Kept as {}", word(given, "name"))))
+    }
+
+    fn run_procedure(&self, given: &Value) -> Said {
+        let name = word(given, "name");
+        // It becomes part of an address.
+        if !name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b))
+        {
+            return Err("there is no procedure with that name".into());
+        }
+        let ask = json!({"agent": self.agent, "phones": given["phones"], "from": given["from"]});
+        each_said(&self.json(&format!("/v1/procedures/{name}/run"), Some(ask))?)
+    }
+
+    fn act(&self, given: &Value) -> Said {
+        let actions = known(given)?;
         let ask = json!({"agent": self.agent, "actions": actions, "then": "look"});
         let out = self.json(&at(word(given, "phone"), "actions")?, Some(ask))?;
         let look = match &out["look"] {
@@ -296,6 +322,20 @@ impl Mcp {
             (_, Some(why)) => why.into(),
             (status, None) => format!("Surface answered {status}"),
         })
+    }
+}
+
+/// The actions asked for, when each is one that phones know.
+fn known(given: &Value) -> Result<&Vec<Value>, String> {
+    let actions = given["actions"].as_array().ok_or("this needs `actions`")?;
+    let odd = |action: &&Value| !ACTIONS.contains(&word(action, "type"));
+    match actions.iter().find(odd) {
+        Some(action) => Err(format!(
+            "there is no action {:?} here: use {}",
+            word(action, "type"),
+            ACTIONS.join(", ")
+        )),
+        None => Ok(actions),
     }
 }
 
@@ -399,6 +439,18 @@ fn tools() -> Value {
         tool("look", "Read a phone's screen as numbered lines, each something to read or tap.", true, &["phone"], json!({"phone": phone})),
         tool("act", "Do up to 50 things on a phone, one after another, then look. It stops at the first that fails. To wait for a screen to load, wait with a query instead of a time.", false, &["phone", "actions"],
             json!({"phone": phone, "actions": {"type": "array", "items": action, "minItems": 1, "maxItems": 50}})),
+        tool("act_together", "Do the same things on several phones at once. Find what to touch by a query, as phones differ. Each phone stops at its own first failure and says so.", false, &["phones", "actions"],
+            json!({"phones": {"anyOf": [{"const": "all"}, {"type": "array", "items": phone, "minItems": 1}], "description": "Ids from `phones`, or \"all\" for every phone that is on"},
+                "actions": {"type": "array", "items": action, "minItems": 1, "maxItems": 50},
+                "screen": {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2, "description": "Width and height of the screen that x and y were measured on, when any are given"}})),
+        tool("keep_procedure", "Keep steps under a name, to run them on many phones now or later. Find what to touch by a query. Other steps under the same name replace the old ones, and every phone then begins anew.", false, &["name", "actions"],
+            json!({"name": {"type": "string", "description": "Letters, digits, dots, dashes and underscores"},
+                "actions": {"type": "array", "items": action, "minItems": 1, "maxItems": 200},
+                "screen": {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2, "description": "Width and height of the screen that x and y were measured on, when any are given"}})),
+        tool("run_procedure", "Run a kept procedure on phones. A phone that stopped goes on at the step where it stopped, and one that is through does nothing.", false, &["name", "phones"],
+            json!({"name": {"type": "string"},
+                "phones": {"anyOf": [{"const": "all"}, {"type": "array", "items": phone, "minItems": 1}], "description": "Ids from `phones`, or \"all\" for every phone that is on"},
+                "from": {"type": "integer", "minimum": 1, "description": "Begin at this step instead, 1 to do it all again"}})),
         tool("screenshot", "A picture of a phone's screen. `look` is quicker and enough for text and buttons.", true, &["phone"], json!({"phone": phone})),
         tool("apps", "List the apps kept in Surface that `install` can put on a phone.", true, &[], json!({})),
         tool("install", "Install an app that Surface keeps on a phone, and open it.", false, &["phone", "app"],
@@ -411,6 +463,27 @@ fn tools() -> Value {
         tool("system_log", "What an iPhone VM's apps and system write down in the next seconds. It can hold personal data.", true, &["phone"],
             json!({"phone": phone, "seconds": {"type": "number", "minimum": 0.1, "maximum": 30}, "process": {"type": "string"}})),
     ])
+}
+
+/// What each phone answered, a line for each.
+fn each_said(out: &Value) -> Said {
+    let mut said: Vec<String> = Vec::new();
+    for phone in out["phones"].as_array().into_iter().flatten() {
+        let how = if phone["ok"] == true {
+            "done"
+        } else {
+            "stopped"
+        };
+        let (id, detail) = (word(phone, "id"), word(phone, "detail"));
+        said.push(format!(
+            "{id}: {how}, {} actions done: {detail}",
+            phone["done"]
+        ));
+    }
+    match out["ok"] == true {
+        true => Ok(text(said.join("\n"))),
+        false => Err(said.join("\n")),
+    }
 }
 
 #[cfg(test)]
