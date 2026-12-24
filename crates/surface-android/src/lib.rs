@@ -12,6 +12,7 @@ mod controls;
 pub mod emulator;
 mod failure;
 pub mod fingerprint;
+mod guest;
 pub mod host;
 pub mod hvf;
 pub mod hvf_binding;
@@ -29,7 +30,6 @@ mod slim;
 mod stats;
 mod still;
 pub mod throwaway;
-#[cfg(unix)]
 mod vphone;
 
 use std::collections::{BTreeMap, VecDeque};
@@ -1823,6 +1823,9 @@ pub struct Phones {
     memory: MemoryLeft,
     /// The iOS Simulators to use, from `SURFACE_IOS_SIMULATORS`: see `simulator`.
     simulators: String,
+    /// The iPhones that QEMU runs on this computer, from `SURFACE_IPHONES`: see
+    /// `guest`. Or what is wrong with that setting.
+    guests: Result<Vec<(String, guest::Guest)>, String>,
     ios_setup: Arc<Mutex<Value>>,
     #[cfg(unix)]
     vm_socket: Option<PathBuf>,
@@ -1888,6 +1891,7 @@ impl Phones {
             memory: Box::new(Sdk::memory),
             ios_setup: ios::setup_progress(),
             simulators: std::env::var("SURFACE_IOS_SIMULATORS").unwrap_or_default(),
+            guests: guest::named(&std::env::var("SURFACE_IPHONES").unwrap_or_default()),
             #[cfg(unix)]
             vm_socket: std::env::var_os("SURFACE_IOS_VM_SOCKET")
                 .filter(|s| !s.is_empty())
@@ -2482,6 +2486,7 @@ impl Phones {
                 Ok(()) => {}
             }
         }
+        problems.extend(self.look_guests());
         problems.extend(self.look_simulators());
         *lock(&self.problem) = problems.join(". ");
     }
@@ -2593,10 +2598,13 @@ impl Phones {
             phone.see_app();
             return Ok(());
         }
-        let vm = vphone::VPhone::connect(socket)?;
+        self.add_vm(id, name, vphone::VPhone::connect(socket)?)
+    }
+
+    fn add_vm(&self, id: String, name: &str, vm: vphone::VPhone) -> Result<(), String> {
         let phone = Phone::ios(
             &self.adb,
-            id.clone(),
+            id,
             name.into(),
             Box::new(vm),
             self.store.as_ref(),
@@ -2604,6 +2612,31 @@ impl Phones {
         phone.see_app();
         self.add(phone);
         Ok(())
+    }
+
+    /// Add the iPhones named in `SURFACE_IPHONES` that run, and drop those that
+    /// stopped.
+    fn look_guests(&self) -> Vec<String> {
+        let guests = match &self.guests {
+            Ok(guests) => guests,
+            Err(why) => return vec![why.clone()],
+        };
+        let look = |(name, guest): &(String, guest::Guest)| {
+            let id = format!("ios-vm-{name}");
+            if !guest.running() {
+                self.remove(&id);
+                return Err(format!("Waiting for the iPhone {name} at {guest}"));
+            }
+            let known = lock(&self.list).get(&id).cloned();
+            if let Some(phone) = known {
+                phone.see_app();
+                return Ok(());
+            }
+            let vm = vphone::VPhone::at(vphone::Road::Guest(guest.clone()))
+                .map_err(|why| format!("{name}: {why}"))?;
+            self.add_vm(id, name, vm)
+        };
+        guests.iter().filter_map(|one| look(one).err()).collect()
     }
 
     /// Add the simulators named in `SURFACE_IOS_SIMULATORS` that run, and drop
