@@ -6,6 +6,7 @@ license.workspace = true
 description = "Real Android phones and emulators, read and driven over adb"
 
 [dependencies]
+base64 = "0.22"
 flate2 = { workspace = true }
 libc = "0.2"
 plist = { version = "1", default-features = false }

@@ -9,3 +9,4 @@ description = "Retained view tree, flex subset, software frame, accessibility"
 flate2 = { workspace = true }
 ab_glyph = "0.2"
 taffy = "0.16"
+zune-jpeg = "0.5"

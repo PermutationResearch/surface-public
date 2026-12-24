@@ -112,6 +112,17 @@ With a running VM, run `scripts/ios-vm.sh check` for a read-only check of discov
 
 Run the isolated protocol test with Node 22.15+ using `node scripts/test-ios-vm.cjs /path/to/surface`. Add `--browser` with Playwright installed to test the canvas and PNG download. This test uses a socket fixture and requires no firmware.
 
+## iPhones on Windows or Linux
+
+Two other projects run the same kind of virtual iPhone on a PC, in QEMU: [vphone-windows](https://github.com/atomsprout/vphone-windows) and [vphone-linux](https://github.com/YahiaAngelo/vphone-linux). Surface does not contain, install or start them. Once such an iPhone runs, tell Surface its name and where it answers, and it is listed and driven like any other phone:
+
+```bash
+SURFACE_IPHONES="Shop=127.0.0.1:4456" surface serve                  # Windows
+SURFACE_IPHONES="Shop=/tmp/vphone-vsock/3.sock" surface serve        # Linux, started with VSOCK=uds
+```
+
+Name several with commas between them. A number alone is a port of this computer. Surface accepts no other computer's address, because whoever reaches that port controls the phone without a password. Its ID is `ios-vm-` and the name. Tested with a stand-in that speaks the protocol of vphone 3.1.1, the version both projects use, and not yet with a real one.
+
 ## Saved Samsung on Apple silicon
 
 For a configured SM-S916B, run `surface samsung --install` once with the `surface` you
