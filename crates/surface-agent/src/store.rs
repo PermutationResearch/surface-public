@@ -1,6 +1,10 @@
 //! Everything that must survive a restart, in one SQLite file. Every question a
 //! customer can ask takes the customer's id, so no answer holds another's data.
-use crate::{lock, screen::pattern, step::Usage};
+use crate::{
+    lock,
+    screen::{asks, pattern},
+    step::Usage,
+};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use regex::Regex;
 use rusqlite::{params, params_from_iter, Connection, OptionalExtension, Row, ToSql};
@@ -1190,7 +1194,8 @@ impl Store {
         hold: i64,
     ) -> Result<bool> {
         self.together(|db| {
-            let end = End { reason: proposal["name"].as_str(), hold, ..End::default() };
+            let asks = asks(proposal);
+            let end = End { reason: Some(&asks), hold, ..End::default() };
             if !db.go(id, &["running"], "waiting", end)? {
                 return Ok(false);
             }
@@ -1246,7 +1251,7 @@ impl Store {
                 params![if yes { "yes" } else { "no" }, note, db.now, id],
             )?;
             let proposal: Value = serde_json::from_str(&proposal)?;
-            let name = proposal["name"].as_str().unwrap_or_default();
+            let name = asks(&proposal);
             let said = if yes {
                 "they agreed"
             } else {

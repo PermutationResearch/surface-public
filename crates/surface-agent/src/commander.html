@@ -135,14 +135,16 @@ function show(order) {
   failures(now);
 }
 
-// Phones that ask the very same thing are answered together.
+// Phones that ask the very same thing, about the same person or post, are
+// answered together.
 function questions(tasks) {
   const ids = tasks.map((task) => task.approval.id).join();
   if (ids === asked) return;
   asked = ids;
-  const same = Map.groupBy(tasks, ({ approval: { step, app, typed } }) => JSON.stringify([step, app, typed]));
+  const same = Map.groupBy(tasks, ({ approval: { step, near, top, app, typed } }) => JSON.stringify([step, near, top, app, typed]));
   $("questions").replaceChildren(...[...same.values()].map((group) => {
-    const { step, app, typed } = group[0].approval;
+    const { step, near, top, app, typed } = group[0].approval;
+    const { phone, account } = group[0], quote = (text) => `“${text}”`;
     const answer = (approve) => attempt(async () => {
       if (!keys.approve) throw Error("Reload the page and give your approve key to answer.");
       try {
@@ -150,7 +152,9 @@ function questions(tasks) {
       } finally { await refresh(); }
     });
     return make("div", { className: "question" },
-      make("b", {}, `${group.length === 1 ? group[0].phone + " wants" : group.length + " phones want"} to: ${step}`),
+      make("b", {}, `${group.length === 1 ? phone + (account ? ` (${account})` : "") + " wants" : group.length + " phones want"} to: ${step}`),
+      near?.length ? make("div", {}, `Next to it: ${near.map(quote).join(", ")}`) : "",
+      top && !near?.includes(top) ? make("div", {}, `At the top of the screen: ${quote(top)}`) : "",
       make("div", { className: "soft" }, `In ${app}.` + (typed?.length ? ` Typed: ${[typed].flat().join(" / ")}` : "")),
       make("div", { className: "pictures" }, ...group.filter((task) => task.approval.picture).map((task) => make("figure", { style: "margin:8px 0" }, picture(task.phone, task.approval.picture), make("figcaption", { className: "soft" }, task.phone)))),
       make("div", { className: "row" },

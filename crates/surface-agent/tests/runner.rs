@@ -334,7 +334,7 @@ fn a_no_is_told_to_the_model_with_the_owners_words() {
     reach(&desk.store, &id, "done");
     assert_eq!(desk.phones.world().phones["P1"].screen, "chat");
     let prompt = &model.asked()[2].prompt;
-    let told = r#"tap "Send": they said no, do not do it, and said: I will call her"#;
+    let told = r#"tap "Send", next to "See you at four", with "Priya" at the top of the screen: they said no, do not do it, and said: I will call her"#;
     assert!(prompt.contains(told), "{prompt}");
 }
 
