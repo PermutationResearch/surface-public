@@ -1,5 +1,7 @@
 # Phones on a rented server
 
+For phones on E2B, which Surface starts and stops by itself, see **Cloud phones** in the [main README](../../README.md). `e2b-relay.js` here belongs to those.
+
 A plan to find out what a cloud phone costs before selling one: run Android phones in containers on one rented Linux server, drive them from Surface and the phone agent on this computer, and measure how many fit and what a phone-hour costs. None of it has been run yet. Nothing here rents anything: the server is yours to choose and pay for.
 
 ## Why containers

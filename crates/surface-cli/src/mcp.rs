@@ -250,7 +250,7 @@ impl Mcp {
         self.json(&path, Some(ask.into())).map(pretty)
     }
 
-    fn json(&self, path: &str, body: Option<Value>) -> Result<Value, String> {
+    pub fn json(&self, path: &str, body: Option<Value>) -> Result<Value, String> {
         serde_json::from_slice(&self.ask(path, body)?)
             .map_err(|_| "Surface gave an answer that is not JSON".into())
     }
@@ -279,7 +279,7 @@ impl Mcp {
             return Ok(reply.body);
         }
         let told: Value = serde_json::from_slice(&reply.body).unwrap_or_default();
-        Err(match (reply.status, told["error"].as_str()) {
+        Err(match (reply.status, told["detail"].as_str().or(told["error"].as_str())) {
             (401, _) => "Surface refused the key. Set SURFACE_OPTCHAT_DIR to the folder that `surface serve` keeps its files in.".into(),
             (404, _) => "Surface has no such phone, app or report".into(),
             (_, Some(why)) => why.into(),

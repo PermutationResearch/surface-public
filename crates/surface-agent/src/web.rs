@@ -107,7 +107,7 @@ impl Write for Timed {
 trait Both: Read + Write {}
 impl<T: Read + Write> Both for T {}
 
-fn tls() -> Arc<ClientConfig> {
+pub fn tls() -> Arc<ClientConfig> {
     static CONFIG: OnceLock<Arc<ClientConfig>> = OnceLock::new();
     CONFIG
         .get_or_init(|| {

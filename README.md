@@ -215,6 +215,37 @@ curl -fsS -H "$auth" -H 'Content-Type: application/json' -d '{"agent":"reply-che
 
 A number from an old look is refused when the screen may have changed since. What was typed is not logged. On Android, accents, emoji and other scripts are put into the text field directly, as the keyboard command knows only plain English characters. A field that an app drew by itself can refuse that, and the action then fails and says so.
 
+## Cloud phones
+
+Surface can also run Android phones on [E2B](https://e2b.dev), so that they take no memory here. They are off until you set these for `surface serve`:
+
+| Setting | What it is |
+| --- | --- |
+| `E2B_API_KEY` | Your E2B key. It stays on this computer. |
+| `SURFACE_CLOUD_IMAGE` | The E2B template or snapshot that each new phone is a copy of. |
+| `SURFACE_CLOUD_PHONES` | How many may run at once. 3 when not set. |
+| `SURFACE_CLOUD_IDLE_MINUTES` | How long one runs after its last use, up to 60. 30 when not set. |
+
+Then use **+ Phone → Add cloud phone** on the page, or:
+
+```bash
+surface cloud start Shop_1
+surface cloud list
+surface cloud stop Shop_1
+surface cloud remove Shop_1
+```
+
+A cloud phone is listed with the others and does what they do. It keeps the same address, such as `127.0.0.1:5701`, so `surface agent phone give` lasts through a stop. **Stop** pauses it with its apps and sign-ins. **Remove** deletes them for good. A phone that no agent claims and nobody acts on is paused by E2B when its time is over, also when Surface has crashed. Surface takes up the running ones when it starts again. It touches only machines that carry its own label, so others on the same E2B account are safe.
+
+E2B bills a phone while it runs. The machine is closed to everybody without its own token, which only the holder of the key can get.
+
+To make an image, prepare an E2B machine and take a snapshot of it while it runs:
+
+1. Android runs in an emulator, with `adb` listening on port 5555 of the machine itself. E2B has no `/dev/kvm`, so the emulator needs `-accel off`.
+2. `scripts/cloud-phones/e2b-relay.js` runs beside it under Node, with the `ws` package installed.
+
+The Android image comes under Google's licence, which you accept when you install it. Every phone starts as a copy of the snapshot, so sign in to nothing before you take it. These are emulators without a graphics card: slower than a real phone, and some apps do not run on them. `scripts/cloud-phones` also has an untried plan for phones on a server that you rent yourself.
+
 ## Text as an iPhone draws it
 
 Surface draws text in its own typeface, Inter, and the same on every computer. An app whose JSON has `"font": "apple"` is drawn in an iPhone's typeface instead: each line is measured and drawn by the Mac's own text engine, three pixels to a unit as an iPhone has them, and averaged down to Surface's one. Kerning, the letter spacing Apple gives each size, all nine weights, other scripts and emoji in colour come with it.
