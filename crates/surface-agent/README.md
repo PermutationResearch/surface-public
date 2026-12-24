@@ -269,3 +269,24 @@ The alias controls scheduling only. The service cannot verify who is signed into
 `cargo test -p surface-agent` runs the tests against a pretend phone service and a scripted model.
 
 By hand, on an Android 14 emulator with a person answering in the model's place: a text message was written, approved and sent, with the program killed half way, and a password screen stopped the task. VisionPsy2 as the eyes was tried on pictures, not on a phone. Ollama answered in the required format with `qwen2.5:1.5b`, a text model too small to decide well: its steps were refused by the rules. A request to Anthropic's own service has only been tried with a made-up key, which it refused as it should; the full exchange is tested against a pretend one.
+
+## Comparing decision models
+
+A decision model writes no text: it gives the chance that a statement about a picture is true, or a box around a thing in it. `scripts/compare-decisions.py` tests whether one could do part of the agent's looking. It paints 114 made-up screens whose answers are known, and asks a model over OpenRouter's Decisions API, or Claude in the words of the agent's own check. The agent does not use such a model yet.
+
+```bash
+python3 scripts/compare-decisions.py make ~/decision-screens --surface target/release/surface
+python3 scripts/compare-decisions.py claude ~/decision-screens
+OPENROUTER_API_KEY=... python3 scripts/compare-decisions.py ask ~/decision-screens --model liquid/d1.3
+python3 scripts/compare-decisions.py ask ~/decision-screens --model d1-2B --url http://127.0.0.1:8765
+python3 scripts/compare-decisions.py report ~/decision-screens
+```
+
+On 24 December 2026:
+
+| Model | Statements right | Wrong yes | Wrong no | Things found | Median time |
+|---|---|---|---|---|---|
+| Claude Opus 5.5, medium effort | 104 of 104 | 0 | 0 | not asked | 3.3 s |
+| LiquidAI d1-2B, on 8 CPU cores | 92 of 104 | 12 | 0 | 37 of 37 | 0.8 s |
+
+d1-2B missed the one-letter difference between two people's names in all four tries, three times with over 90% certainty. Its other eight mistakes were near 50%. The screens are simple and painted by Surface, so scores on real apps may be lower.
