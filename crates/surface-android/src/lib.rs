@@ -242,7 +242,14 @@ fn missing(app: &str) -> String {
 }
 
 impl Phone {
-    fn connect(adb: &Adb, serial: &str, store: Option<&PathBuf>) -> Result<Self, String> {
+    /// `far` is the name of one that runs elsewhere, where this computer cannot
+    /// start or close its emulator.
+    fn connect(
+        adb: &Adb,
+        serial: &str,
+        far: Option<String>,
+        store: Option<&PathBuf>,
+    ) -> Result<Self, String> {
         let ask = "getprop sys.boot_completed; getprop ro.boot.qemu.avd_name; getprop ro.product.model; getprop ro.build.version.release; wm size; wm density";
         let out = adb.shell(serial, ask, QUICK)?;
         let lines: Vec<&str> = out.lines().map(str::trim).collect();
@@ -260,13 +267,17 @@ impl Phone {
                 .unwrap_or("")
         };
         let (width, height) = last(" size:").split_once('x').unwrap_or(("1080", "2400"));
-        let name = if text(1).is_empty() {
+        let name = if let Some(far) = &far {
+            far.replace('_', " ")
+        } else if text(1).is_empty() {
             text(2)
         } else {
             text(1).replace('_', " ")
         };
         // An emulator's serial is only its port, so its own name tells it apart.
-        let key = if text(1).is_empty() {
+        let key = if let Some(far) = &far {
+            format!("cloud-{far}")
+        } else if text(1).is_empty() {
             serial.to_string()
         } else {
             format!("emulator-{}", text(1))
@@ -286,7 +297,7 @@ impl Phone {
         Ok(Self {
             serial: serial.into(),
             // A stock dm2q has an emulator serial but no SDK console or AVD.
-            emulator: if text(1).is_empty() && text(2) == samsung::MODEL {
+            emulator: if far.is_some() || text(1).is_empty() && text(2) == samsung::MODEL {
                 None
             } else {
                 Emulator::find(adb, serial, &text(1), output)
@@ -1792,6 +1803,9 @@ pub struct Phones {
     adb: Adb,
     store: Option<PathBuf>,
     list: Mutex<BTreeMap<String, Arc<Phone>>>,
+    /// The names of phones that run elsewhere, by serial. They are copies of one
+    /// phone, so what they say of themselves does not tell them apart.
+    far: Mutex<BTreeMap<String, String>>,
     /// The claims on phones that left the list, by `Phone::identity`, so that a
     /// lost connection does not hand a phone to another agent. Lock `list` first.
     away: Mutex<BTreeMap<String, Away>>,
@@ -1863,6 +1877,7 @@ impl Phones {
             adb,
             store,
             list: Mutex::new(BTreeMap::new()),
+            far: Mutex::default(),
             away: Mutex::default(),
             problem: Mutex::new(String::new()),
             asked: Mutex::new(None),
@@ -1900,6 +1915,11 @@ impl Phones {
     pub fn with_samsung(mut self) -> Self {
         self.samsung = samsung::enabled(self.adb.program());
         self
+    }
+
+    /// Give the phone at this address a name of its own, before it is connected.
+    pub fn call(&self, serial: &str, name: &str) {
+        lock(&self.far).insert(serial.into(), name.into());
     }
 
     pub fn is_samsung(&self, name: &str) -> bool {
@@ -2498,10 +2518,12 @@ impl Phones {
                 Some((_, Err(()))) => self.remove(serial),
                 None => {}
             }
-            let phone = Phone::connect(&self.adb, serial, self.store.as_ref()).map_err(|err| {
-                self.check_start(serial, err == BOOTING);
-                format!("{serial}: {err}")
-            })?;
+            let far = lock(&self.far).get(serial).cloned();
+            let phone =
+                Phone::connect(&self.adb, serial, far, self.store.as_ref()).map_err(|err| {
+                    self.check_start(serial, err == BOOTING);
+                    format!("{serial}: {err}")
+                })?;
 
             if phone.emulator.is_some() {
                 let _ = fingerprint::Fingerprint::new(true).apply(&phone.adb, &phone.serial);

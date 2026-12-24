@@ -423,6 +423,7 @@ fn capabilities() -> Value {
             "several": "POST /v1/devices/:id/actions {agent, actions: [...], then: look}",
             "claim": "POST /v1/devices/claim {agent, seconds}",
             "start": "POST /v1/phones {name, slim, small, lite, force}; the reply has `waiting` when the start is held until memory is free, and {name, cancel: true} takes it out",
+            "cloud": "GET /v1/cloud lists the phones on E2B; POST {name, action: start | stop | remove}, where remove deletes all that is on it",
             "slim": "POST /v1/devices/:id/slim {keep: [...]} or {on: false}",
             "numbers": "GET /v1/metrics"
         }
