@@ -37,6 +37,7 @@ pub struct Steps {
     pub reader: Option<Reader>,
     pub eyes: Option<Eyes>,
     pub settle: Duration,
+    pub ask_every: bool,
 }
 
 pub fn past(text: &str, outcome: &str) -> Event {
@@ -66,6 +67,7 @@ impl Steps {
             reader: None,
             eyes: None,
             settle: Duration::from_millis(1),
+            ask_every: true,
         }
     }
 
@@ -87,6 +89,7 @@ impl Steps {
             agent: "a",
             stop: &stop,
             settle: self.settle,
+            ask_every: self.ask_every,
             notes_for: &notes,
         };
         step(&context, self.state.clone(), &mut begin)

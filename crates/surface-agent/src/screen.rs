@@ -218,6 +218,44 @@ pub fn is_weighty(name: &str) -> bool {
         .is_some_and(says)
 }
 
+/// What an owner who gave the goal has agreed to with it. Others see it, but it
+/// costs nothing and takes nothing away.
+const ROUTINE: &str = " \
+    send post publish share tweet repost retweet reply comment follow unfollow like subscribe unsubscribe join \
+    envoyer publier partager commenter suivre aimer aime répondre abonner désabonner ";
+/// Of those, the ones that some apps also use for money.
+const PAYABLE: &str = " send subscribe join envoyer abonner ";
+
+/// Whether a button that counts can be pressed without asking. Every word of it
+/// that counts must be routine, and nothing may say that it moves money or gives
+/// away where somebody is.
+pub fn is_routine(name: &str, layers: &[Layer]) -> bool {
+    static MONEY: LazyLock<Regex> = LazyLock::new(|| {
+        pattern(
+            r"(?i)\p{Sc}|\b(?:usd|eur|cad|gbp|btc|eth|sol|usdc|usdt|money|cash|wallet|bank|pay|payment|balance|trial|argent|portefeuille|banque|paiement|virement|solde|essai)\b",
+        )
+    });
+    static PRIVATE: LazyLock<Regex> =
+        LazyLock::new(|| pattern(r"(?i)\b(?:location|position|code|password|contacts?)\b"));
+    let words = words(name);
+    let counts: Vec<&String> = words.iter().filter(|word| is_weighty(word)).collect();
+    let phrase = words.windows(2).any(|two| {
+        let says = |(first, then): &(&str, &[&str])| *first == two[0] && then.contains(&&*two[1]);
+        PHRASES.iter().any(says)
+    });
+    let payable = counts.iter().any(|word| lists(PAYABLE, word));
+    let money = |layer: &Layer| {
+        let label = layer.label.as_str().unwrap_or_default();
+        MONEY.is_match(label) || MONEY.is_match(&layer.name)
+    };
+    !counts.is_empty()
+        && counts.iter().all(|word| lists(ROUTINE, word))
+        && !phrase
+        && !MONEY.is_match(name)
+        && !PRIVATE.is_match(name)
+        && !(payable && layers.iter().any(money))
+}
+
 /// A button that says nothing of what it does, so that somebody has to read the
 /// screen around it first.
 pub fn is_vague(role: &str, name: &str) -> bool {

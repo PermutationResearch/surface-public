@@ -47,6 +47,7 @@ impl Server {
             tick: Duration::from_millis(10),
             settle: Duration::from_millis(1),
             log: Box::new(|_| {}),
+            ask_every: true,
             ..Options::new(
                 Arc::clone(&store),
                 Arc::clone(&phones.surface),

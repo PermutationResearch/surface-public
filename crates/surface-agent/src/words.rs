@@ -135,10 +135,13 @@ Actions:
 - done: the goal is reached. "text" is the answer or the result for the owner.
 - ask_person: you cannot go on without the owner. "text" says why. Always use it for a password, a payment detail, a code, or a check that you are human.
 
-Set "weighty" honestly. The owner is asked before such a step and nothing is lost by asking.
+Set "weighty" honestly. {asks}
 If a step changed nothing, try another way instead of repeating it.
 
 Be quick. When you are sure what the next screens will list, such as the items along a menu path, put the moves after this one in "then", each naming its line by the line's exact text in "target". They are made one after the other without asking you. A move whose line is not on its screen, or that needs the owner's agreement, comes back to you with the screen as it is then. Leave "then" empty when unsure. Reporting done always comes back to you."#;
+
+const ASKS_EVERY: &str = "The owner is asked before such a step and nothing is lost by asking.";
+const ASKS_SERIOUS: &str = "The owner is not asked again before you send, post, comment, follow, like or share, as giving the goal agreed to it. So do that only when the goal asks for it, only to the one or the post it names, and only once. Read the whole message or name on the screen first, and use ask_person when it is not clear who or what is meant. Before other such steps, as those that pay, delete or agree to something, the owner is asked and nothing is lost by asking.";
 
 const ANDROID_KEYS: &str = r#"- hold_drag: the same, but holds first until the thing is picked up. For moving an item of a list or an icon.
 - back, home: the phone's own buttons.
@@ -147,16 +150,22 @@ const IOS_KEYS: &str = r#"- back: touches the back button at the top left of the
 - home: goes to the home screen.
 - open: "text" is an app's bundle id, such as com.apple.Preferences for Settings, or an https address."#;
 
-pub fn system(platform: &str) -> &'static str {
-    static BOTH: LazyLock<[String; 2]> = LazyLock::new(|| {
-        let write =
-            |phone: &str, keys: &str| RULES.replace("{phone}", phone).replace("{keys}", keys);
+pub fn system(platform: &str, ask_every: bool) -> &'static str {
+    static BOTH: LazyLock<[String; 4]> = LazyLock::new(|| {
+        let write = |phone: &str, keys: &str, asks: &str| {
+            RULES
+                .replace("{phone}", phone)
+                .replace("{keys}", keys)
+                .replace("{asks}", asks)
+        };
         [
-            write("Android phone", ANDROID_KEYS),
-            write("iPhone (iOS)", IOS_KEYS),
+            write("Android phone", ANDROID_KEYS, ASKS_SERIOUS),
+            write("iPhone (iOS)", IOS_KEYS, ASKS_SERIOUS),
+            write("Android phone", ANDROID_KEYS, ASKS_EVERY),
+            write("iPhone (iOS)", IOS_KEYS, ASKS_EVERY),
         ]
     });
-    &BOTH[usize::from(platform == "ios")]
+    &BOTH[usize::from(platform == "ios") + 2 * usize::from(ask_every)]
 }
 
 /// All that is known when the model is asked.

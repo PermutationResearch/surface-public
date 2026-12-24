@@ -5,8 +5,8 @@ use crate::{
     model::{Model, Question},
     resolve::{instant, resolve, Move, On, Plan},
     screen::{
-        around, cut, for_person, hit_at, is_vague, pattern, quoted, read_lines, steady, text_at,
-        Around, Layer, Line, Spot, Target, CHECKED,
+        around, asks, cut, for_person, hit_at, is_routine, is_vague, pattern, quoted, read_lines,
+        steady, text_at, Around, Layer, Line, Spot, Target, CHECKED,
     },
     sight::{Eyes, Reader},
     stop::Stop,
@@ -19,6 +19,7 @@ use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
+    mem,
     ops::AddAssign,
     sync::LazyLock,
     thread::{self, Scope, ScopedJoinHandle},
@@ -148,6 +149,9 @@ pub struct Context<'a> {
     pub stop: &'a Stop,
     /// How long a screen that is still changing is given before the next look.
     pub settle: Duration,
+    /// Ask the owner before every step that counts, also before those that the
+    /// goal itself agrees to, such as to send or to follow.
+    pub ask_every: bool,
     pub notes_for: &'a (dyn Fn(&str) -> Result<Vec<Note>, Fail> + Sync),
 }
 
@@ -379,6 +383,9 @@ struct Hand<'a> {
     begin: &'a mut Begin<'a>,
     state: State,
     usage: Usage,
+    /// Whom or what the next touch is about, for the history only: a way that is
+    /// kept for other tasks must not name anybody.
+    about: String,
 }
 
 impl Hand<'_> {
@@ -389,7 +396,8 @@ impl Hand<'_> {
             queue: Vec::new(),
             ..self.state.clone()
         };
-        if !(self.begin)(&text, &bare)? {
+        let told = format!("{text}{}", mem::take(&mut self.about));
+        if !(self.begin)(&told, &bare)? {
             return Ok(Out::Left);
         }
         let (ok, detail) = self.on.surface.act(self.on.serial, self.on.agent, act)?;
@@ -419,7 +427,7 @@ impl Hand<'_> {
             );
         }
         Ok(step_out(
-            text,
+            told,
             if ok {
                 "done".into()
             } else {
@@ -451,6 +459,7 @@ pub fn step<'a>(
         begin,
         state,
         usage: Usage::default(),
+        about: String::new(),
     };
     let out = take(on, &mut hand)?;
     Ok((out, hand.state, hand.usage))
@@ -500,6 +509,9 @@ fn no_place(_: i64, _: i64) -> Result<(i64, i64), String> {
     Err("a planned move needs a line".into())
 }
 
+/// Why a step that counts is not made as a planned one.
+const NOT_AHEAD: &str = "the owner must agree to it first";
+
 /// Whether a move planned ahead can be made on the screen as it is now.
 fn follow(next: &Next, seen: &Seen) -> Result<Move, String> {
     let named = |line: &&Line| line.name == next.target;
@@ -537,7 +549,7 @@ fn follow(next: &Next, seen: &Seen) -> Result<Move, String> {
         || (plan.weighty && plan.commits())
         || made.act["type"].as_str() == Some("erase_app");
     if weighty {
-        return Err("the owner must agree to it first".into());
+        return Err(NOT_AHEAD.into());
     }
     let taps = matches!(plan.action.as_str(), "tap" | "long_press");
     if taps && line.is_some_and(|line| is_vague(&line.role, &line.name)) {
@@ -576,6 +588,12 @@ fn planned(on: &Context, hand: &mut Hand, seen: &mut Seen) -> Result<Option<Out>
         }
         Err(why) => {
             hand.state.queue.clear();
+            // Many of these need no agreement now, only a look at the screen.
+            let why = if why == NOT_AHEAD && !on.ask_every {
+                "a step that counts cannot be planned ahead, choose it on its own screen".into()
+            } else {
+                why
+            };
             let target = if next.target.is_empty() {
                 String::new()
             } else {
@@ -910,7 +928,7 @@ fn decide<'a>(on: &'a Context<'a>, hand: &mut Hand<'a>, seen: &Seen) -> Result<O
         on,
         seen,
         asked,
-        system: words::system(&seen.look.platform),
+        system: words::system(&seen.look.platform, on.ask_every),
     };
     thread::scope(|scope| {
         let mut turn = Turn {
@@ -1019,10 +1037,18 @@ fn judge(turn: &mut Turn) -> Result<Out, Fail> {
             state.strong = true;
             return Ok(step_out(
                 made.name,
-                "not done yet, the step needs the owner, so the strong model decides it",
+                "not done yet, the step counts, so the strong model decides it",
             ));
         }
         let Around { near, top } = around(&seen.layers, place_of(&made.act, seen));
+        // By its line, as Surface then refuses the tap when the screen has changed.
+        let by_line = made.act["type"] == "tap" && made.act.get("n").is_some();
+        let pressed = made.target.as_ref().map_or("", |target| &target.name);
+        if !on.ask_every && by_line && is_routine(pressed, &seen.layers) {
+            state.queue = ahead(&answer["then"]);
+            turn.hand.about = asks(&json!({"near": near, "top": top}));
+            return turn.hand.make(made, &seen.look);
+        }
         let proposal = json!({
             "near": near, "top": top, "act": made.act, "name": made.name, "app": seen.look.app, "screen": seen.look.screen,
             "read": seen.texts(), "labels": seen.labels(), "typed": state.typed,
