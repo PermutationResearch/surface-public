@@ -3,7 +3,7 @@
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::sync::LazyLock;
+use std::{cmp::Ordering, iter, sync::LazyLock};
 use unicode_normalization::UnicodeNormalization;
 
 /// A pattern that is written here, so it is known to be right.
@@ -39,6 +39,8 @@ impl Frame {
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default)]
 pub struct Layer {
+    /// The place in the list of the box around it.
+    pub parent: Option<usize>,
     pub role: String,
     pub name: String,
     pub label: Value,
@@ -311,6 +313,144 @@ pub fn weighty_at(layers: &[Layer], x: i64, y: i64, look: (f64, f64)) -> Option<
         .filter_map(|text| text.label.as_str())
         .find(|label| words(label).len() <= most && is_weighty(label))
         .map(str::to_owned)
+}
+
+/// What the screen says around a button: whose it is, or which post.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Around {
+    /// The texts that go with it, in reading order.
+    pub near: Vec<String>,
+    /// The text at the top of the screen, mostly the name of the page or chat.
+    pub top: String,
+}
+
+/// Read from the screen and not told by a model, which can be wrong about whom
+/// it is about to follow.
+pub fn around(layers: &[Layer], at: Option<(i64, i64)>) -> Around {
+    const WAYS: &str = " back up close menu more options search home cancel ";
+    /// What a button says once it was pressed.
+    const PRESSED: &str = " following followed liked unlike requested subscribed joined ";
+    let label = |layer: &Layer| layer.label.as_str().unwrap_or_default().trim().to_owned();
+    let is_text = |layer: &Layer| {
+        let label = label(layer);
+        let words = words(&label);
+        let way = layer.clickable
+            && words.len() <= 3
+            && words
+                .iter()
+                .all(|word| lists(WAYS, word) || word == "navigate");
+        layer.role != "textbox"
+            && label.chars().any(char::is_alphanumeric)
+            && !(way || layer.clickable && is_weighty(&label))
+    };
+    let says = |layer: &Layer| cut(&label(layer), 200).to_owned();
+    let mut around = Around::default();
+    let top = layers
+        .iter()
+        .filter(|layer| is_text(layer) && !words(&label(layer)).is_empty())
+        .min_by(|a, b| {
+            (a.frame.y, a.frame.x)
+                .partial_cmp(&(b.frame.y, b.frame.x))
+                .unwrap_or(Ordering::Equal)
+        });
+    around.top = top.map(says).unwrap_or_default();
+    let Some((x, y)) = at.map(|(x, y)| (x as f64, y as f64)) else {
+        return around;
+    };
+    let size = |i: &usize| layers[*i].frame.w * layers[*i].frame.h;
+    let under = (0..layers.len()).filter(|i| layers[*i].frame.holds(x, y));
+    let pressed = |i: &usize| layers[*i].clickable || layers[*i].role == "textbox";
+    let Some(button) = under
+        .clone()
+        .filter(pressed)
+        .min_by(|a, b| size(a).total_cmp(&size(b)))
+        .or_else(|| under.min_by(|a, b| size(a).total_cmp(&size(b))))
+    else {
+        return around;
+    };
+    let up = |i: usize| layers[i].parent.filter(|parent| *parent < i);
+    let holds = |outer: usize, i: usize| iter::successors(Some(i), |i| up(*i)).any(|i| i == outer);
+    let name = layers[button].name.to_lowercase();
+    // Where the texts of the next row or post begin.
+    let (w, h) = (layers[button].frame.w, layers[button].frame.h);
+    let ends = |layer: &Layer| {
+        let other = words(&layer.name);
+        let same = |word: &String| cut(word, 4) == cut(&name, 4) || lists(PRESSED, word);
+        // Another of its kind, as the chats in a list are.
+        let twin = (layer.frame.w - w).abs() <= 1.0 && (layer.frame.h - h).abs() <= 1.0;
+        layer.clickable
+            && (twin
+                || other.len() <= 5 && (is_weighty(&layer.name) || other.first().is_some_and(same)))
+    };
+    let gather = |inside: &mut dyn Iterator<Item = usize>| {
+        let mut found: Vec<usize> = Vec::new();
+        for i in inside {
+            if ends(&layers[i]) {
+                if !found.is_empty() {
+                    break;
+                }
+            } else if is_text(&layers[i]) {
+                found.push(i);
+            }
+        }
+        found
+    };
+    // The boxes around it, from the smallest, and then the whole screen.
+    let boxes = iter::successors(up(button), |i| up(*i))
+        .map(Some)
+        .chain([None]);
+    let mut found = Vec::new();
+    for outer in boxes {
+        let inside = |i: &usize| outer.is_none_or(|outer| holds(outer, *i)) && !holds(button, *i);
+        found = gather(&mut (0..button).rev().filter(inside));
+        found.reverse();
+        if found.is_empty() {
+            found = gather(&mut (button + 1..layers.len()).filter(inside));
+        }
+        // A row of buttons only says what else can be done.
+        let plain = |i: &usize| !layers[*i].clickable && !words(&label(&layers[*i])).is_empty();
+        if found.iter().any(plain) {
+            break;
+        }
+    }
+    // A price or a second name in the button itself.
+    let own = |i: &usize| {
+        holds(button, *i) && is_text(&layers[*i]) && label(&layers[*i]) != layers[button].name
+    };
+    found.extend((button + 1..layers.len()).filter(own));
+    // Who wrote it comes first, and what it is about last.
+    if found.len() > 4 {
+        found.drain(2..found.len() - 2);
+    }
+    for text in found.into_iter().map(|i| says(&layers[i])) {
+        if !around.near.contains(&text) {
+            around.near.push(text);
+        }
+    }
+    // Told apart already, unless it is all there is.
+    if around.near.len() > 1 {
+        let top = &around.top;
+        around.near.retain(|text| text != top);
+    }
+    around
+}
+
+/// What the owner is asked, with whom or what it is about.
+pub fn asks(proposal: &Value) -> String {
+    let name = proposal["name"].as_str().unwrap_or_default();
+    let near = proposal["near"].as_array().into_iter().flatten();
+    let near: Vec<String> = near.filter_map(Value::as_str).map(called).collect();
+    let beside = match near.as_slice() {
+        [] => String::new(),
+        near => format!(", next to {}", near.join(" and ")),
+    };
+    let above = match proposal["top"].as_str() {
+        Some(top) if !top.is_empty() && !near.contains(&called(top)) => {
+            format!(", with {} at the top of the screen", called(top))
+        }
+        _ => String::new(),
+    };
+    format!("{name}{beside}{above}")
 }
 
 /// The names of all that a finger passes over on its way.

@@ -5,8 +5,8 @@ use crate::{
     model::{Model, Question},
     resolve::{instant, resolve, Move, On, Plan},
     screen::{
-        cut, for_person, hit_at, is_vague, pattern, quoted, read_lines, steady, text_at, Layer,
-        Line, Spot, Target, CHECKED,
+        around, cut, for_person, hit_at, is_vague, pattern, quoted, read_lines, steady, text_at,
+        Around, Layer, Line, Spot, Target, CHECKED,
     },
     sight::{Eyes, Reader},
     stop::Stop,
@@ -1022,8 +1022,9 @@ fn judge(turn: &mut Turn) -> Result<Out, Fail> {
                 "not done yet, the step needs the owner, so the strong model decides it",
             ));
         }
+        let Around { near, top } = around(&seen.layers, place_of(&made.act, seen));
         let proposal = json!({
-            "act": made.act, "name": made.name, "app": seen.look.app, "screen": seen.look.screen,
+            "near": near, "top": top, "act": made.act, "name": made.name, "app": seen.look.app, "screen": seen.look.screen,
             "read": seen.texts(), "labels": seen.labels(), "typed": state.typed,
             "target": made.target.unwrap_or_default(), "seen": cut(seen_words, 500),
         });
@@ -1038,6 +1039,21 @@ fn judge(turn: &mut Turn) -> Result<Out, Fail> {
     }
     state.queue = ahead(&answer["then"]);
     turn.hand.make(made, &seen.look)
+}
+
+/// Where on the screen an action is made.
+fn place_of(act: &Value, seen: &Seen) -> Option<(i64, i64)> {
+    let point = |x: &Value, y: &Value| Some((x.as_i64()?, y.as_i64()?));
+    let line =
+        |is: &dyn Fn(&&Line) -> bool| seen.lines.iter().find(is).map(|line| (line.x, line.y));
+    if act["type"] == "key" {
+        return line(&|line| line.focused);
+    }
+    act["n"]
+        .as_i64()
+        .and_then(|n| line(&|line| line.n == n))
+        .or_else(|| point(&act["x"], &act["y"]))
+        .or_else(|| point(&act["from"][0], &act["from"][1]))
 }
 
 fn look_closer(on: &Context, seen: &Seen, question: &str) -> Result<Out, Fail> {

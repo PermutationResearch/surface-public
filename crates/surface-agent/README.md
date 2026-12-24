@@ -186,6 +186,8 @@ These hold whatever the model answers:
 
 The rules know English and French button names. A button with no name, or in another language, or a long one that names its action later on, is left to the model's own judgement, which can be wrong.
 
+Each question says what the button is next to on the screen (`near`), such as the name of the account or the start of the post, and the text at the top of the screen (`top`), such as the name of a chat. They are read from the screen and not told by the model. The page asks once for several phones only when all of that is the same.
+
 ## Tasks
 
 | Request | What it does |
