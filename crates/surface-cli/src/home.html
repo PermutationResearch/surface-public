@@ -27,6 +27,7 @@
 
   header { grid-column: 1 / -1; display: flex; align-items: center; gap: 10px; padding: 0 12px; border-bottom: 1px solid var(--line); }
   header svg.mark { width: 20px; height: 20px; }
+  header .button { white-space: nowrap; }
   header h1 { font-weight: 600; font-size: 14px; margin-right: 10px; }
   header nav { display: flex; align-self: stretch; gap: 2px; }
   header nav button { display: flex; align-items: center; gap: 7px; padding: 2px 11px 0; color: var(--soft); font-weight: 500; border-bottom: 2px solid transparent; }
@@ -165,8 +166,8 @@
   button.said:hover { background: var(--hover); }
   .step { display: flex; gap: 9px; padding: 8px 16px; align-items: baseline; }
   .step .dot { transform: translateY(-1px); }
-  #install-failed { margin: 0; padding: 0; list-style: none; max-height: 30vh; overflow: auto; display: grid; gap: 8px; }
-  #install-failed b { display: block; font-weight: 500; }
+  #install-failed, .failed { margin: 0; padding: 0; list-style: none; max-height: 30vh; overflow: auto; display: grid; gap: 8px; }
+  #install-failed b, .failed b { display: block; font-weight: 500; }
   .strip { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
   .strip button { border: 1px solid var(--line); border-radius: 6px; overflow: hidden; background: #fff; aspect-ratio: 1 / 2; }
   .strip button:hover { border-color: var(--accent); }
@@ -176,6 +177,7 @@
   @media (max-width: 1100px) {
     #left { width: 200px; }
     #right { width: 232px; }
+    header nav span { display: none; }
     #right [role=tab] { padding-left: 4px; padding-right: 4px; white-space: nowrap; }
   }
   #stage { container-type: size; }
@@ -188,9 +190,9 @@
     #right { right: 0; }
     #stage { grid-column: 1 / -1; }
   }
-  @media (max-width: 620px) {
-    header h1, header nav span, #new span, #add-phone span { display: none; }
-    #install-open { padding: 7px; }
+  @media (max-width: 700px) {
+    header h1, header .button span { display: none; }
+    #install-open, #media-open { padding: 7px; }
     header { gap: 4px; }
   }
 </style>
@@ -206,7 +208,8 @@
   </nav>
   <span class="grow"></span>
   <button class="button" id="add-phone" type="button" aria-label="Start a phone">+<span> Phone</span></button>
-  <button class="button" id="install-open" type="button" aria-label="Install an app" hidden><span>Install app</span></button>
+  <button class="button" id="install-open" type="button" aria-label="Install an app" hidden><span>Install </span>app</button>
+  <button class="button" id="media-open" type="button" aria-label="Add a photo or video" hidden><span>Add </span>photo</button>
   <button class="button" id="new" type="button" aria-label="New simulator">+<span> New simulator</span></button>
   <button class="icon" id="show-left" type="button" aria-label="Phones and layers" aria-pressed="true"><svg viewBox="0 0 18 18"><rect x="2" y="3" width="14" height="12" rx="2"/><path d="M7 3v12"/></svg></button>
   <button class="icon" id="show-right" type="button" aria-label="Details" aria-pressed="true"><svg viewBox="0 0 18 18"><rect x="2" y="3" width="14" height="12" rx="2"/><path d="M11 3v12"/></svg></button>
@@ -286,6 +289,15 @@
   <div class="pair"><button class="button" value="cancel" formnovalidate>Close</button><button class="button main" id="computer-make" type="button">Make and start</button></div>
 </form></dialog>
 
+<dialog id="media" aria-labelledby="media-title"><form method="dialog">
+  <h2 id="media-title">Add a photo or video</h2>
+  <label>A picture or video file<input id="media-file" type="file" accept="image/*,video/*"></label>
+  <label id="media-kept">Or one that is kept here<select id="media-one"></select></label>
+  <label>On<select id="media-on"></select></label>
+  <p class="soft" id="media-text" role="status"></p>
+  <ul class="failed" id="media-failed"></ul>
+  <div class="pair"><button class="button" value="cancel" formnovalidate>Close</button><button class="button" id="media-forget" type="button">Forget file</button><button class="button main" id="media-start" type="button">Add</button></div>
+</form></dialog>
 <dialog id="install" aria-labelledby="install-title"><form method="dialog">
   <h2 id="install-title">Install an app</h2>
   <label>An APK or IPA file<input id="install-file" type="file" accept=".apk,.ipa"></label>
@@ -749,6 +761,77 @@ $("install-start").onclick = startInstall;
 $("install-app").onchange = () => { $("install-file").value = ""; drawInstall(); };
 $("install-file").onchange = () => { $("install-app").value = ""; drawInstall(); };
 $("install-forget").onclick = () => api("/android-apps/" + $("install-app").value, undefined, "DELETE").then(() => loadKept(), (error) => ($("install-text").textContent = error.message));
+
+// ---- pictures and videos for phones -----------------------------------------------
+
+// An iPhone VM has no way to take them in.
+const takesMedia = (d) => !isSim(d) && !d.id.startsWith("ios-vm-");
+const galleries = () => [...phones.values()].map((p) => p.data).filter((d) => takesMedia(d) && isOn(d));
+let adding = false;
+async function loadMedia(select) {
+  const { media } = await api("/media");
+  $("media-one").replaceChildren(h("option", { value: "", textContent: "Choose" }), ...media.map(({ id }) => h("option", { value: id, textContent: id })));
+  $("media-one").value = select ?? "";
+  $("media-kept").hidden = !media.length;
+  drawMedia();
+}
+function drawMedia() {
+  $("media-forget").hidden = !$("media-one").value;
+  $("media-start").disabled = $("media-forget").disabled = adding;
+  $("media-start").textContent = adding ? "Adding" : "Add";
+}
+async function openMedia() {
+  const all = galleries(), one = all.find((d) => d.id === chosen);
+  const choices = all.map((d) => h("option", { value: d.id, textContent: d.name }));
+  if (all.length > 1) choices.unshift(h("option", { value: "", textContent: `All ${all.length} phones` }));
+  $("media-on").replaceChildren(...choices);
+  $("media-on").value = one?.id ?? choices[0]?.value ?? "";
+  if (!adding) {
+    $("media-file").value = $("media-text").textContent = "";
+    $("media-failed").replaceChildren();
+  }
+  $("media").showModal();
+  await loadMedia().catch((error) => ($("media-text").textContent = error.message));
+}
+// The name it has on this computer, as far as Surface takes it.
+const mediaName = (name) => name.replace(/\.[^.]*$/, "").replace(/[^A-Za-z0-9_-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 60) || "file";
+async function addMedia() {
+  const file = $("media-file").files[0], on = $("media-on").value;
+  const devices = on ? [on] : galleries().map((d) => d.id);
+  const say = (text) => ($("media-text").textContent = text);
+  let id = $("media-one").value;
+  $("media-failed").replaceChildren();
+  if (!file && !id) return say("Choose a picture or a video first.");
+  if (!devices.length) return say("No phone that takes one is on.");
+  adding = true;
+  drawMedia();
+  try {
+    if (file) {
+      say(`Reading ${file.name}`);
+      const reply = await ask(`/media/${mediaName(file.name)}`, { method: "POST", headers: { "Content-Type": "application/octet-stream" }, body: file });
+      const saved = await reply.json();
+      if (!reply.ok) throw new Error(saved.detail);
+      id = saved.id;
+      $("media-file").value = "";
+      await loadMedia(id);
+    }
+    const many = devices.length > 1;
+    say(many ? `Adding ${id} to ${devices.length} phones, a few at a time. You can close this window.` : `Adding ${id}`);
+    const out = await api(`/media/${id}/add`, { devices, by: "You" });
+    say(many ? `Added to ${out.added} of ${devices.length} phones` : out.phones[0].ok ? `Done: ${out.phones[0].detail}` : "It was not added");
+    $("media-failed").replaceChildren(...out.phones.filter((one) => !one.ok).map((one) => h("li", {}, h("b", { textContent: phones.get(one.id)?.data.name ?? one.id }), h("span", { className: "soft", textContent: one.detail }))));
+  } catch (error) {
+    say(error.message);
+  }
+  if (!$("media").open) toast($("media-text").textContent);
+  adding = false;
+  drawMedia();
+}
+$("media-open").onclick = openMedia;
+$("media-start").onclick = addMedia;
+$("media-one").onchange = () => { $("media-file").value = ""; drawMedia(); };
+$("media-file").onchange = () => { $("media-one").value = ""; drawMedia(); };
+$("media-forget").onclick = () => api("/media/" + $("media-one").value, undefined, "DELETE").then(() => loadMedia(), (error) => ($("media-text").textContent = error.message));
 
 async function openSimulators(app, device, count, example) {
   let left = count;
@@ -1509,6 +1592,7 @@ async function refresh() {
   }
   $("add-phone").hidden = real.can_start === false;
   $("install-open").hidden = !real.devices.some(takesApps);
+  $("media-open").hidden = !real.devices.some(takesMedia);
   problem = real.problem;
   setup = real.ios_setup;
   const list = [...real.devices, ...sims.sessions.map(simulated).sort((a, b) => a.number - b.number)];

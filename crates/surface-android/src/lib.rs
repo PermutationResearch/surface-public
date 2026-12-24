@@ -23,6 +23,7 @@ pub mod ipa;
 pub mod iphone;
 pub mod layers;
 pub mod ldplayer;
+pub mod media;
 mod procedure;
 pub mod record;
 pub mod samsung;
@@ -1111,6 +1112,35 @@ impl Phone {
                 true => Ok(format!("installed {app}, which has no screen to open")),
                 false => Err(format!("installed {app}, but it was not opened: {why}")),
             })
+        })
+    }
+
+    /// Put a picture or a video in the phone's gallery. Like `install`, this is
+    /// not an action. The name is one that `media` keeps files under.
+    pub fn add_media(&self, name: &str, file: &Path, value: &Value) -> Value {
+        let _turn = lock(&self.turn);
+        self.run(value, || {
+            self.say(format!("Adding {name}"));
+            if let Some(phone) = &self.sim {
+                return phone
+                    .add_media(file)
+                    .map(|()| format!("{name} is in Photos"));
+            }
+            let there = media::place(name);
+            self.adb
+                .push(&self.serial, file, &there, INSTALL_LIMIT)
+                .map_err(|why| match why.contains("No space left") {
+                    true => "the phone has too little space left".into(),
+                    false => why,
+                })?;
+            let limit = Duration::from_secs(60);
+            let said = self.adb.shell(&self.serial, &media::list(&there), limit)?;
+            match said.contains("listed") {
+                true => Ok(format!("{name} is in the gallery, in the album Surface")),
+                false => Err(format!(
+                    "{name} is on the phone at {there}, but Android did not add it to the gallery"
+                )),
+            }
         })
     }
 
@@ -2536,13 +2566,29 @@ impl Phones {
         Err("every phone is taken or off".into())
     }
 
-    /// Put an app on several phones, a few at a time. Each has an answer of its
-    /// own, in the order they were named.
+    /// Put an app on several phones, as `each` does it.
     pub fn install(&self, app: &str, file: &Path, serials: &[&str], value: &Value) -> Vec<Value> {
+        self.each(serials, |phone| phone.install(app, file, value))
+    }
+
+    /// Put a picture or a video on several phones, as `each` does it.
+    pub fn add_media(
+        &self,
+        name: &str,
+        file: &Path,
+        serials: &[&str],
+        value: &Value,
+    ) -> Vec<Value> {
+        self.each(serials, |phone| phone.add_media(name, file, value))
+    }
+
+    /// Do this on several phones, a few at a time. Each has an answer of its own,
+    /// in the order they were named.
+    fn each(&self, serials: &[&str], what: impl Fn(&Phone) -> Value + Sync) -> Vec<Value> {
         let here = serials.iter().any(|serial| serial.starts_with("emulator-"));
         let most = if here { INSTALLS_HERE } else { INSTALLS };
         together::each(serials, most, |serial| match self.get(serial) {
-            Some(phone) => phone.install(app, file, value),
+            Some(phone) => what(&phone),
             None => json!({"ok": false, "detail": "this phone is not connected"}),
         })
     }
@@ -3531,6 +3577,51 @@ printf '%s\n' "$0" /bin/sh 4 sh "$0/emulator" "$0" -no-window > avd/emu-launch-p
         assert!(
             !dir.join("opened").exists(),
             "what is not there is not opened"
+        );
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_picture_is_in_the_gallery_before_it_counts_as_added() {
+        let dir = pretend_dir("media");
+        let phones = pretend(&dir);
+        change_adb(
+            &dir,
+            &[(
+                "  *monkey*)",
+                "  *\" push \"*) [ -e full ] && { echo 'adb: error: failed to copy: remote No space left on device' >&2; exit 1; }; echo \"$*\" >> pushed;;\n  *MEDIA_SCANNER*) echo \"$line\" >> listed; [ -e deaf ] || echo listed;;\n  *monkey*)",
+            )],
+        );
+        phones.look();
+        let phone = phones.get("emulator-5554").unwrap();
+        let file = dir.join("kept.png");
+        let add = |who: &str| phone.add_media("cat.png", &file, &json!({"agent": who}));
+        phones.claim(&json!({"agent": "first"})).unwrap();
+        assert_eq!(add("second")["ok"], false);
+        assert!(!dir.join("pushed").exists(), "another agent has the phone");
+
+        let out = add("first");
+        assert_eq!(out["ok"], true, "{out}");
+        let there = "/storage/emulated/0/DCIM/Surface/cat.png";
+        assert_eq!(
+            fs::read_to_string(dir.join("pushed")).unwrap().trim(),
+            format!("-s emulator-5554 push {} {there}", file.display())
+        );
+        let asked = fs::read_to_string(dir.join("listed")).unwrap();
+        assert!(
+            asked.contains(there) && asked.contains("is_pending=0"),
+            "{asked}"
+        );
+
+        fs::write(dir.join("deaf"), "").unwrap();
+        let out = add("first");
+        assert_eq!(out["ok"], false, "no app is shown it yet: {out}");
+        assert!(out["detail"].as_str().unwrap().contains(there), "{out}");
+        fs::write(dir.join("full"), "").unwrap();
+        assert_eq!(
+            add("first")["detail"],
+            "the phone has too little space left"
         );
         let _ = fs::remove_dir_all(dir);
     }

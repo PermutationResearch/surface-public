@@ -39,8 +39,8 @@ pub struct Apps {
     published: PathBuf,
 }
 
-/// Removes an upload that did not become an app.
-struct Upload(PathBuf);
+/// Removes an upload that was not kept.
+pub struct Upload(pub PathBuf);
 impl Drop for Upload {
     fn drop(&mut self) {
         let _ = fs::remove_file(&self.0);

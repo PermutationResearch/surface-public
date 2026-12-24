@@ -4,6 +4,7 @@ mod builds;
 mod cloud;
 mod http;
 mod mcp;
+mod media;
 mod phone_command;
 mod phones;
 mod server;
@@ -176,6 +177,7 @@ fn cmd_serve(args: &[String]) -> Result<(), String> {
         load_apps(&mut world, &dir)?;
     }
     world.android_apps.tidy();
+    world.media.tidy();
     let token = access_token(&world.root)?;
     eprintln!(
         "surface http://{}/canvas",
