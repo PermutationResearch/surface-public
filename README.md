@@ -16,6 +16,8 @@ Open **Builds** to run [native development APKs and IPAs](STANDALONE.md#native-d
 
 Surface runs mobile UI simulations in one local Rust process. Supply a JSON element tree or a supported JSX or SwiftUI fragment, drive the session with actions, then check its accessibility tree, assertions or pixels. OptChat adds a persistent chat and a scripted ticket demo.
 
+Surface can also extract JSON records from websites with [Magic Scraper](https://github.com/Abomination81/magic-scraper). Install the pinned copy with `python3 scripts/install-magic-scraper.py`, then `./surface scrape https://example.com`. See [third_party/MAGIC_SCRAPER.md](third_party/MAGIC_SCRAPER.md).
+
 Three more programs are in this repository, each with its own README:
 
 - [`rn-host`](rn-host/README.md) runs a real React Native screen, with React itself, and turns it into an app that Surface can open. It has a simulated Bluetooth radio with fake devices, and a tool that grades Surface's drawing against the same screen on a real phone. It needs Node.js 22.15 or later.
@@ -306,7 +308,7 @@ Check the action report's `ok`, `code`, `detail` and `claims`, even for HTTP 200
 
 ### As MCP tools
 
-`surface mcp` gives an agent program such as Claude Code the phones of a running `surface serve` as tools: `phones`, `claim`, `release`, `look`, `act`, `screenshot`, `apps`, `install`, `crashes` and `system_log`. Most programs take it in this form:
+`surface mcp` gives an agent program such as Claude Code the phones of a running `surface serve` as tools: `phones`, `claim`, `release`, `look`, `act`, `screenshot`, `apps`, `install`, `crashes`, `system_log`, `scrape_status`, `scrape` and `read_scrape`. Most programs take it in this form:
 
 ```json
 {"mcpServers": {"surface": {

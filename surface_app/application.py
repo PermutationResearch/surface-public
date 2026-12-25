@@ -345,6 +345,22 @@ class Application:
                         runtime_tools=True)
         if group == 'capabilities' and method == 'GET':
             return dict(devices=PROFILES, components=COMPONENTS, platforms=['android', 'ios', 'simulator'])
+        if group == 'scrape':
+            from .scrape import ScrapeError, read, scrape, status
+            try:
+                if method == 'GET' and not rest:
+                    return status(self.folder)
+                if method == 'POST' and not rest:
+                    return scrape(self.folder, data)
+                if method == 'GET' and len(rest) == 1:
+                    query = data if isinstance(data, dict) else {}
+                    return read(self.folder, rest[0], query.get('section', 'records'),
+                                int(query.get('limit', 25)), int(query.get('offset', 0)))
+                raise Failure(404, 'Unknown endpoint')
+            except ScrapeError as error:
+                raise Failure(error.code, str(error)) from error
+            except (TypeError, ValueError) as error:
+                raise Failure(400, str(error)) from error
         if group not in ('sessions', 'chats'):
             raise Failure(404, 'Unknown endpoint')
         if not rest:

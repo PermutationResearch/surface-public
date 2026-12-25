@@ -44,6 +44,8 @@ def parser():
     run.add_argument('--png', type=Path)
     sub.add_parser('chat')
     sub.add_parser('bench').add_argument('--sessions', type=int, default=100)
+    scrape = sub.add_parser('scrape')
+    scrape.add_argument('args', nargs=argparse.REMAINDER)
     return p
 
 
@@ -119,6 +121,14 @@ def execute(a):
         if a.png:
             a.png.write_bytes(png(sim.width, sim.height, draw(sim.width, sim.height, sim.nodes)))
         return int(not result.get('ok', True))
+    elif a.command == 'scrape':
+        from .scrape import ScrapeError, cli
+        folder = os.getenv('SURFACE_OPTCHAT_DIR', 'var/surface-stdlib')
+        try:
+            return cli(a.args, folder)
+        except ScrapeError as error:
+            print(error, file=sys.stderr)
+            return 1
     elif a.command == 'bench':
         start = time.monotonic()
         sessions = [Simulator({}) for _ in range(a.sessions)]

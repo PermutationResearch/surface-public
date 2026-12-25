@@ -3,7 +3,7 @@
 use crate::{
     apps,
     cloud::{self, Cloud},
-    phones,
+    phones, scrape,
     server::{self, ApiError, Response, Result},
     world::World,
 };
@@ -245,6 +245,11 @@ fn serve_request(
         return world
             .android_apps
             .route(phones, method, rest, &body)
+            .map(Some);
+    }
+    if path == "/v1/scrape" || path.starts_with("/v1/scrape/") || path.starts_with("/v1/scrape?") {
+        return scrape::http(&world.root, req.method().as_str(), path, &body)
+            .map(server::ok)
             .map(Some);
     }
     if path == "/v1/phones" {

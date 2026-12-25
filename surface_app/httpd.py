@@ -14,7 +14,7 @@ import threading
 from socketserver import TCPServer
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import urlsplit, unquote
+from urllib.parse import parse_qs, urlsplit, unquote
 
 WEB = Path(__file__).parent / 'web'
 MIB = 1 << 20
@@ -182,7 +182,10 @@ class Handler(BaseHTTPRequestHandler):
             if not path.startswith('/v1/'):
                 raise Failure(404, 'Unknown endpoint')
             parts = path[4:].strip('/').split('/')
-            output = self.server.app.route(self.command, parts, self.body(path))
+            data = self.body(path)
+            if self.command == 'GET' and path.startswith('/v1/scrape'):
+                data = {key: values[-1] for key, values in parse_qs(urlsplit(self.path).query).items()}
+            output = self.server.app.route(self.command, parts, data)
             if isinstance(output, tuple):
                 content, data = output
                 if content == 'video/h264':

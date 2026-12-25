@@ -6,6 +6,7 @@ mod http;
 mod mcp;
 mod phone_command;
 mod phones;
+mod scrape;
 mod server;
 mod tunnel;
 mod world;
@@ -50,6 +51,10 @@ fn main() {
             surface_agent::command::run(&args, &data_folder()).unwrap_or_else(fatal)
         ),
         "mcp" => cmd_mcp(&args).unwrap_or_else(fatal),
+        "scrape" => match scrape::cli(&args, &data_folder()) {
+            Ok(code) => exit(code),
+            Err(why) => fatal(why),
+        },
         "phone" => {
             // What follows -- is for another program.
             let rest = args.iter().position(|arg| arg == "--");
@@ -91,6 +96,7 @@ fn main() {
             eprintln!("       surface samsung [--install]");
             eprintln!("       surface agent serve | customer | phone | key …");
             eprintln!("       surface mcp [--url http://127.0.0.1:8787] [--agent name]");
+            eprintln!("       surface scrape status | URL | read RUN_ID");
             eprintln!("       surface run [--spec app.apk|app.ipa|app.json] [--script steps.json] [--device phone] [--png screen.png]");
             eprintln!("       surface render --spec app.json [--device phone] [--png screen.png]");
             eprintln!("       surface chat [--task \"check the lobby ticket\"]");

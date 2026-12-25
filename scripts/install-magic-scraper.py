@@ -1,0 +1,50 @@
+#!/usr/bin/env python3
+"""Install the pinned Magic Scraper commit into var/magic-scraper."""
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+
+ROOT = Path(__file__).resolve().parents[1]
+PIN = json.loads((ROOT / 'third_party' / 'magic-scraper.json').read_text())
+HOME = ROOT / 'var' / 'magic-scraper'
+SRC = HOME / 'src'
+VENV = HOME / 'venv'
+
+
+def run(args, cwd=None):
+    subprocess.run(args, cwd=cwd, check=True)
+
+
+def main():
+    if sys.version_info < (3, 11):
+        raise SystemExit('Magic Scraper needs Python 3.11 or later')
+    HOME.mkdir(parents=True, exist_ok=True)
+    os.chmod(HOME, 0o700)
+    if not (SRC / '.git').is_dir():
+        if SRC.exists():
+            shutil.rmtree(SRC)
+        run(['git', 'clone', '--filter=blob:none', PIN['repository'], str(SRC)])
+    run(['git', 'fetch', '--depth', '1', 'origin', PIN['commit']], cwd=SRC)
+    run(['git', 'checkout', '--force', PIN['commit']], cwd=SRC)
+    head = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=SRC, text=True).strip()
+    if head != PIN['commit']:
+        raise SystemExit('checked out %s, expected %s' % (head, PIN['commit']))
+    bindir = VENV / ('Scripts' if os.name == 'nt' else 'bin')
+    pip = VENV / ('Scripts/pip.exe' if os.name == 'nt' else 'bin/pip')
+    if not pip.is_file():
+        if VENV.exists():
+            shutil.rmtree(VENV)
+        run([sys.executable, '-m', 'venv', str(VENV)])
+    run([str(pip), 'install', '--upgrade', 'pip'])
+    run([str(pip), 'install', str(SRC)])
+    binary = VENV / ('Scripts/magic-scraper.exe' if os.name == 'nt' else 'bin/magic-scraper')
+    if not binary.is_file():
+        raise SystemExit('magic-scraper was not installed at %s' % binary)
+    print(binary)
+
+
+if __name__ == '__main__':
+    main()

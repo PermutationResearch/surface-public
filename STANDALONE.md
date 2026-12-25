@@ -16,6 +16,19 @@ The [workspace](http://127.0.0.1:8790/canvas) opens on Home. Choose **Builds →
 
 Recordings shows previous simulator layouts captured after visible changes, including changes within an action batch. Each active session retains up to 32 layouts or 4,096 nodes total in memory. Closing, expiration or restart clears this history. Restoring a saved chat starts a new frame history from its checkpoint. Device previews show live screenshots only. Settings controls phone refresh and frame labels. Comments belong to the session.
 
+## Extract web records
+
+Magic Scraper is optional and is not required to start Surface. Install the pinned commit once:
+
+```sh
+python3 scripts/install-magic-scraper.py
+./surface scrape status
+./surface scrape https://example.com --render off --field title=h1
+./surface scrape read RUN_ID --section records --limit 5
+```
+
+The same work is `GET /v1/scrape`, `POST /v1/scrape` and `GET /v1/scrape/RUN_ID`. Saved runs stay in the Surface data folder under `magic-scraper/`. Surface refuses private and local addresses unless `SURFACE_SCRAPE_ALLOW_PRIVATE=1`. Use sources you have permission to read. CAPTCHA solving, stealth browsers and stored logins stay off.
+
 ## Run a packaged app
 
 In **Builds**, choose an APK or IPA from a trusted source. An Android package needs an Android manifest and classes.dex, and an iOS package needs an app bundle with Info.plist and its executable. Surface looks for index.html under assets/public or assets/www on Android and public or www in the iOS app bundle. It serves those files from the archive in memory. No app is installed. Each session runs the bundled application JavaScript in its own headless Chrome or Chromium profile on macOS or Linux. Set `SURFACE_CHROME` to select an executable. This is an optional requirement for packaged apps.
