@@ -308,7 +308,7 @@ Check the action report's `ok`, `code`, `detail` and `claims`, even for HTTP 200
 
 ### As MCP tools
 
-`surface mcp` gives an agent program such as Claude Code the phones of a running `surface serve` as tools: `phones`, `claim`, `release`, `look`, `act`, `screenshot`, `apps`, `install`, `crashes`, `system_log`, `scrape_status`, `scrape` and `read_scrape`. Most programs take it in this form:
+`surface mcp` gives an agent program such as Claude Code the phones of a running `surface serve` as tools: `phones`, `claim`, `release`, `look`, `act`, `screenshot`, `apps`, `install`, `crashes`, `system_log`, `scrape_status`, `scrape`, `prepare_scrape_session`, `inspect_scrape_session` and `read_scrape`. Most programs take it in this form:
 
 ```json
 {"mcpServers": {"surface": {

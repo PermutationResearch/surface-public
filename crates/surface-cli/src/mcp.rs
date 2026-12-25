@@ -154,6 +154,10 @@ impl Mcp {
             "system_log" => self.system_log(given),
             "scrape_status" => self.json("/v1/scrape", None).map(pretty),
             "scrape" => self.json("/v1/scrape", Some(given.clone())).map(pretty),
+            "prepare_scrape_session" => self
+                .json("/v1/scrape/session", Some(given.clone()))
+                .map(pretty),
+            "inspect_scrape_session" => self.inspect_scrape_session(given),
             "read_scrape" => self.read_scrape(given),
             _ => return None,
         })
@@ -265,6 +269,12 @@ impl Mcp {
         let path = at(word(given, "phone"), "crashes")?;
         let name = given.get("name").filter(|name| !name.is_null());
         self.json(&path, name.map(|name| json!({"name": name})))
+            .map(pretty)
+    }
+
+    fn inspect_scrape_session(&self, given: &Value) -> Said {
+        let profile = plain(word(given, "profile"), "profile")?;
+        self.json(&format!("/v1/scrape/session/{profile}"), None)
             .map(pretty)
     }
 
@@ -482,7 +492,16 @@ fn tools() -> Value {
                 "row": {"type": "string"},
                 "fields": {"type": "object", "additionalProperties": {"type": "string"}},
                 "next_selector": {"type": "string"},
-                "required": {"type": "array", "items": {"type": "string"}}})),
+                "required": {"type": "array", "items": {"type": "string"}},
+                "profile": {"type": "string", "description": "A saved login profile from prepare_scrape_session"}})),
+        tool("prepare_scrape_session", "Open a browser so the operator can sign in, then save that login as a named profile. Credentials are not passed in this call.", false, &["profile", "url", "ready_selector"],
+            json!({"profile": {"type": "string"},
+                "url": {"type": "string"},
+                "ready_selector": {"type": "string"},
+                "headed": {"type": "boolean"},
+                "max_seconds": {"type": "number", "minimum": 1, "maximum": 600}})),
+        tool("inspect_scrape_session", "Read a saved login profile's status without returning cookies or tokens.", true, &["profile"],
+            json!({"profile": {"type": "string"}})),
         tool("read_scrape", "Read a saved scrape run without another network request.", true, &["run_id"],
             json!({"run_id": {"type": "string"},
                 "section": {"enum": ["records", "pages", "tables", "warnings"]},

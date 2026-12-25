@@ -20,8 +20,15 @@ if args[:1] == ["--version"]:
     print("magic-scraper 3.0.0a69")
     raise SystemExit(0)
 if args[:1] == ["scrape"]:
+    profile = args[args.index("--profile")+1] if "--profile" in args else None
     print(json.dumps({"status": "ok", "run_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-                      "url": args[1], "stop": "done", "pages": 1}))
+                      "url": args[1], "stop": "done", "pages": 1, "profile": profile}))
+    raise SystemExit(0)
+if args[:1] == ["prepare-session"]:
+    print(json.dumps({"status": "prepared", "profile": args[1], "url": args[2], "ok": True}))
+    raise SystemExit(0)
+if args[:1] == ["inspect-session"]:
+    print(json.dumps({"status": "stored", "profile": args[1], "ok": True}))
     raise SystemExit(0)
 if args[:1] == ["read"]:
     print(json.dumps({"status": "ok", "run_id": args[1], "section": "records",
@@ -68,10 +75,18 @@ class ScrapeBridge(unittest.TestCase):
             self.assertTrue(out.stderr)
 
     def test_scrape_and_read_round_trip(self):
-        scraped = self.cli('https://1.1.1.1/list', '--row', '.item', '--field', 'name=.title')
+        scraped = self.cli('https://1.1.1.1/list', '--row', '.item', '--field', 'name=.title',
+                           '--profile', 'shop')
         self.assertEqual(scraped.returncode, 0, scraped.stderr)
         result = json.loads(scraped.stdout)
         self.assertEqual(result['run_id'], RUN)
+        self.assertEqual(result['profile'], 'shop')
+        prepared = self.cli('prepare', 'shop', 'https://1.1.1.1/login', '--ready-selector', '#ok', '--headed')
+        self.assertEqual(prepared.returncode, 0, prepared.stderr)
+        self.assertEqual(json.loads(prepared.stdout)['status'], 'prepared')
+        inspected = self.cli('inspect', 'shop')
+        self.assertEqual(inspected.returncode, 0, inspected.stderr)
+        self.assertEqual(json.loads(inspected.stdout)['profile'], 'shop')
         read = self.cli('read', RUN, '--limit', '5')
         self.assertEqual(read.returncode, 0, read.stderr)
         self.assertEqual(json.loads(read.stdout)['rows'][0]['author'], 'Ada')
@@ -101,9 +116,17 @@ class ScrapeBridge(unittest.TestCase):
         status, refused = call('scrape', {'url': 'http://127.0.0.1/'})
         self.assertEqual(status, 400)
         self.assertIn('Private', refused['error'])
-        status, scraped = call('scrape', {'url': 'https://1.1.1.1/'})
+        status, scraped = call('scrape', {'url': 'https://1.1.1.1/', 'profile': 'shop'})
         self.assertEqual(status, 200, scraped)
         self.assertEqual(scraped['run_id'], RUN)
+        self.assertEqual(scraped['profile'], 'shop')
+        status, prepared = call('scrape/session', {'profile': 'shop', 'url': 'https://1.1.1.1/login',
+                                                   'ready_selector': '#ok', 'headed': True})
+        self.assertEqual(status, 200, prepared)
+        self.assertEqual(prepared['status'], 'prepared')
+        status, inspected = call('scrape/session/shop')
+        self.assertEqual(status, 200, inspected)
+        self.assertEqual(inspected['profile'], 'shop')
         status, rows = call('scrape/' + RUN + '?limit=5')
         self.assertEqual(status, 200, rows)
         self.assertEqual(rows['rows'][0]['author'], 'Ada')

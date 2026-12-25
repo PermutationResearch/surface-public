@@ -39,7 +39,12 @@ def main():
             shutil.rmtree(VENV)
         run([sys.executable, '-m', 'venv', str(VENV)])
     run([str(pip), 'install', '--upgrade', 'pip'])
-    run([str(pip), 'install', str(SRC)])
+    run([str(pip), 'install', str(SRC) + '[browser-capture,browsers,captcha]'])
+    python = VENV / ('Scripts/python.exe' if os.name == 'nt' else 'bin/python')
+    run([str(python), '-m', 'playwright', 'install', 'chromium'])
+    scrapling = VENV / ('Scripts/scrapling.exe' if os.name == 'nt' else 'bin/scrapling')
+    if scrapling.is_file():
+        run([str(scrapling), 'install'])
     binary = VENV / ('Scripts/magic-scraper.exe' if os.name == 'nt' else 'bin/magic-scraper')
     if not binary.is_file():
         raise SystemExit('magic-scraper was not installed at %s' % binary)

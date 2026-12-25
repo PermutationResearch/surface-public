@@ -25,6 +25,10 @@ pub fn http(folder: &Path, method: &str, path: &str, body: &[u8]) -> Result<Valu
     match (method, rest) {
         ("GET", "") => Ok(status(folder)),
         ("POST", "") => scrape(folder, body),
+        ("POST", "session") => prepare(folder, body),
+        ("GET", rest) if rest.starts_with("session/") && rest.matches('/').count() == 1 => {
+            inspect_profile(folder, rest.trim_start_matches("session/"))
+        }
         ("GET", run) if !run.is_empty() && !run.contains('/') => {
             let section = query_value(query, "section").unwrap_or("records");
             let limit = query_value(query, "limit")
@@ -51,8 +55,12 @@ fn query_value<'a>(query: &'a str, name: &str) -> Option<&'a str> {
 pub fn cli(args: &[String], folder: &Path) -> std::result::Result<i32, String> {
     if args.is_empty() || args[0] == "-h" || args[0] == "--help" {
         eprintln!("surface scrape status");
-        eprintln!("surface scrape URL [--max-pages N] [--render off|auto|always]");
+        eprintln!("surface scrape URL [--max-pages N] [--render off|auto|always] [--profile NAME]");
         eprintln!("                 [--row CSS] [--field NAME=CSS] [--next-selector CSS] [--required FIELD]");
+        eprintln!(
+            "surface scrape prepare PROFILE URL --ready-selector CSS [--headed] [--max-seconds N]"
+        );
+        eprintln!("surface scrape inspect PROFILE");
         eprintln!("surface scrape read RUN_ID [--section records] [--limit N] [--offset N]");
         return Ok(0);
     }
@@ -63,6 +71,46 @@ pub fn cli(args: &[String], folder: &Path) -> std::result::Result<i32, String> {
             serde_json::to_string_pretty(&info).unwrap_or_default()
         );
         return Ok(if info["installed"] == true { 0 } else { 1 });
+    }
+    if args[0] == "inspect" {
+        let profile = args.get(1).ok_or("Name the profile to inspect")?;
+        let out = inspect_profile(folder, profile).map_err(|e| e.1)?;
+        println!("{}", serde_json::to_string_pretty(&out).unwrap_or_default());
+        return Ok(0);
+    }
+    if args[0] == "prepare" {
+        let profile = args
+            .get(1)
+            .ok_or("Name the profile and the page to prepare")?;
+        let url = args
+            .get(2)
+            .ok_or("Name the profile and the page to prepare")?;
+        let mut body = json!({"profile": profile, "url": url, "headed": false});
+        let mut rest = args.get(3..).unwrap_or(&[]);
+        while !rest.is_empty() {
+            let flag = rest[0].as_str();
+            if flag == "--headed" {
+                body["headed"] = json!(true);
+                rest = &rest[1..];
+                continue;
+            }
+            let value = rest
+                .get(1)
+                .ok_or_else(|| format!("Missing value for {flag}"))?;
+            match flag {
+                "--ready-selector" => body["ready_selector"] = json!(value),
+                "--max-seconds" => {
+                    body["max_seconds"] = json!(value
+                        .parse::<f64>()
+                        .map_err(|_| "max_seconds must be 1 to 600")?)
+                }
+                _ => return Err("Unknown scrape option".into()),
+            }
+            rest = &rest[2..];
+        }
+        let out = prepare(folder, body.to_string().as_bytes()).map_err(|e| e.1)?;
+        println!("{}", serde_json::to_string_pretty(&out).unwrap_or_default());
+        return Ok(if out["ok"] == false { 2 } else { 0 });
     }
     if args[0] == "read" {
         let run = args.get(1).ok_or("Name the run to read")?;
@@ -108,6 +156,7 @@ pub fn cli(args: &[String], folder: &Path) -> std::result::Result<i32, String> {
                 let (name, css) = value.split_once('=').ok_or("Use --field NAME=CSS")?;
                 body["fields"][name] = json!(css);
             }
+            "--profile" => body["profile"] = json!(value),
             _ => return Err("Unknown scrape option".into()),
         }
         rest = &rest[2..];
@@ -160,6 +209,7 @@ fn scrape(folder: &Path, body: &[u8]) -> Result<Value> {
             "fields",
             "next_selector",
             "required",
+            "profile",
         ]
         .contains(&key.as_str())
         {
@@ -223,7 +273,78 @@ fn scrape(folder: &Path, body: &[u8]) -> Result<Value> {
             args.extend(["--required".into(), name.into()]);
         }
     }
+    if let Some(profile) = object.get("profile").and_then(Value::as_str) {
+        profile_name(profile)?;
+        args.extend(["--profile".into(), profile.into()]);
+    }
     invoke(folder, &args)
+}
+
+fn prepare(folder: &Path, body: &[u8]) -> Result<Value> {
+    let value: Value = serde_json::from_slice(body).map_err(ApiError::bad)?;
+    let object = value
+        .as_object()
+        .ok_or_else(|| ApiError::bad("expected JSON object"))?;
+    for key in object.keys() {
+        if !["profile", "url", "ready_selector", "headed", "max_seconds"].contains(&key.as_str()) {
+            return Err(ApiError::bad("Unknown scrape option"));
+        }
+    }
+    let profile = object
+        .get("profile")
+        .and_then(Value::as_str)
+        .ok_or_else(|| ApiError::bad("Name the profile to prepare"))?;
+    profile_name(profile)?;
+    let url = public_url(object.get("url").and_then(Value::as_str).unwrap_or(""))?;
+    let ready = optional_selector(object.get("ready_selector"), "ready selector")?
+        .ok_or_else(|| ApiError::bad("Give ready_selector for the signed-in page"))?;
+    let headed = object
+        .get("headed")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let seconds = object
+        .get("max_seconds")
+        .and_then(Value::as_f64)
+        .unwrap_or(if headed { 300.0 } else { 60.0 });
+    if !(1.0..=600.0).contains(&seconds) {
+        return Err(ApiError::bad("max_seconds must be 1 to 600"));
+    }
+    let mut args = vec![
+        "prepare-session".into(),
+        profile.into(),
+        url,
+        "--ready-selector".into(),
+        ready,
+        "--max-seconds".into(),
+        seconds.to_string(),
+    ];
+    if headed {
+        args.push("--headed".into());
+    }
+    invoke(folder, &args)
+}
+
+fn inspect_profile(folder: &Path, profile: &str) -> Result<Value> {
+    profile_name(profile)?;
+    invoke(folder, &["inspect-session".into(), profile.into()])
+}
+
+fn profile_name(value: &str) -> Result<()> {
+    let mut chars = value.chars();
+    let Some(first) = chars.next() else {
+        return Err(ApiError::bad(
+            "profile must be a short name of letters, digits, dots, dashes or underscores",
+        ));
+    };
+    if value.len() > 48
+        || !(first.is_ascii_alphanumeric())
+        || !chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+    {
+        return Err(ApiError::bad(
+            "profile must be a short name of letters, digits, dots, dashes or underscores",
+        ));
+    }
+    Ok(())
 }
 
 pub fn read(folder: &Path, run: &str, section: &str, limit: usize, offset: usize) -> Result<Value> {
@@ -282,7 +403,11 @@ fn invoke(folder: &Path, args: &[String]) -> Result<Value> {
         return Err(ApiError(502, "Magic Scraper returned no object".into()));
     }
     if payload.get("ok").is_none() {
-        let ok = code == 0 && matches!(payload["status"].as_str(), None | Some("ok"));
+        let ok = code == 0
+            && matches!(
+                payload["status"].as_str(),
+                None | Some("ok" | "prepared" | "stored" | "expired" | "not_saved")
+            );
         payload["ok"] = json!(ok);
     }
     if code != 0 && code != 2 && payload.get("status").is_none() {

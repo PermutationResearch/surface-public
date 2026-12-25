@@ -346,12 +346,18 @@ class Application:
         if group == 'capabilities' and method == 'GET':
             return dict(devices=PROFILES, components=COMPONENTS, platforms=['android', 'ios', 'simulator'])
         if group == 'scrape':
-            from .scrape import ScrapeError, read, scrape, status
+            from .scrape import ScrapeError, inspect_profile, prepare, read, scrape, status
             try:
                 if method == 'GET' and not rest:
                     return status(self.folder)
                 if method == 'POST' and not rest:
                     return scrape(self.folder, data)
+                if rest[:1] == ['session']:
+                    if method == 'POST' and rest == ['session']:
+                        return prepare(self.folder, data)
+                    if method == 'GET' and len(rest) == 2:
+                        return inspect_profile(self.folder, rest[1])
+                    raise Failure(404, 'Unknown endpoint')
                 if method == 'GET' and len(rest) == 1:
                     query = data if isinstance(data, dict) else {}
                     return read(self.folder, rest[0], query.get('section', 'records'),

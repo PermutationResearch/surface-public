@@ -23,11 +23,13 @@ Magic Scraper is optional and is not required to start Surface. Install the pinn
 ```sh
 python3 scripts/install-magic-scraper.py
 ./surface scrape status
-./surface scrape https://example.com --render off --field title=h1
+./surface scrape https://example.com --render auto --field title=h1
 ./surface scrape read RUN_ID --section records --limit 5
+./surface scrape prepare shop https://example.com/login --ready-selector '#account' --headed
+./surface scrape https://example.com/orders --profile shop --render always
 ```
 
-The same work is `GET /v1/scrape`, `POST /v1/scrape` and `GET /v1/scrape/RUN_ID`. Saved runs stay in the Surface data folder under `magic-scraper/`. Surface refuses private and local addresses unless `SURFACE_SCRAPE_ALLOW_PRIVATE=1`. Use sources you have permission to read. CAPTCHA solving, stealth browsers and stored logins stay off.
+The same work is `GET /v1/scrape`, `POST /v1/scrape`, `GET /v1/scrape/RUN_ID`, `POST /v1/scrape/session` and `GET /v1/scrape/session/NAME`. Saved runs and login profiles stay in the Surface data folder under `magic-scraper/`. Surface refuses private and local addresses unless `SURFACE_SCRAPE_ALLOW_PRIVATE=1`. Use sources you have permission to read. The installer adds Chromium, the stealth browser extras and CAPTCHA handling. A saved profile keeps the cookies from a sign-in the operator completes in the visible browser.
 
 ## Run a packaged app
 

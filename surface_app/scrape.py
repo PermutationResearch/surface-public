@@ -14,6 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 PIN = json.loads((ROOT / 'third_party' / 'magic-scraper.json').read_text())
 RUN_ID = re.compile(r'^[0-9a-f]{32}$')
 FIELD = re.compile(r'^[A-Za-z_][A-Za-z0-9_]{0,63}$')
+PROFILE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._-]{0,47}$')
 MAX_PAGES = 20
 MAX_FIELDS = 40
 MAX_SELECTOR = 200
@@ -71,7 +72,10 @@ def status(folder=None):
         if out.returncode:
             info['installed'] = False
             info['detail'] = 'magic-scraper did not report a version'
-    except (OSError, subprocess.TimeoutExpired) as error:
+        extras = subprocess.run(command(binary) + ['status-extras'], capture_output=True, text=True, timeout=15)
+        if extras.returncode == 0 and extras.stdout.strip().startswith('{'):
+            info['extras'] = json.loads(extras.stdout)
+    except (OSError, subprocess.TimeoutExpired, json.JSONDecodeError) as error:
         info['installed'] = False
         info['detail'] = str(error)
     return info
@@ -168,7 +172,8 @@ def invoke(folder, args):
         raise ScrapeError(502, detail[-1] if detail else 'Magic Scraper failed') from error
     if not isinstance(payload, dict):
         raise ScrapeError(502, 'Magic Scraper returned no object')
-    payload.setdefault('ok', done.returncode == 0 and payload.get('status') in (None, 'ok'))
+    payload.setdefault('ok', done.returncode == 0 and payload.get('status') in (
+        None, 'ok', 'prepared', 'stored', 'expired', 'not_saved'))
     if done.returncode not in (0, 2) and not payload.get('status'):
         detail = (done.stderr or 'Magic Scraper failed').strip().splitlines()
         raise ScrapeError(502, detail[-1] if detail else 'Magic Scraper failed')
@@ -178,7 +183,7 @@ def invoke(folder, args):
 def scrape(folder, body):
     if not isinstance(body, dict):
         raise ScrapeError(400, 'Expected a JSON object')
-    unknown = set(body) - {'url', 'max_pages', 'render', 'row', 'fields', 'next_selector', 'required'}
+    unknown = set(body) - {'url', 'max_pages', 'render', 'row', 'fields', 'next_selector', 'required', 'profile'}
     if unknown:
         raise ScrapeError(400, 'Unknown scrape option')
     url = public_url(body.get('url'))
@@ -204,7 +209,41 @@ def scrape(folder, body):
         if not isinstance(name, str) or not FIELD.fullmatch(name):
             raise ScrapeError(400, 'Invalid required field')
         args += ['--required', name]
+    profile = body.get('profile')
+    if profile:
+        args += ['--profile', profile_of(profile)]
     return invoke(folder, args)
+
+
+def profile_of(value):
+    if not isinstance(value, str) or not PROFILE.fullmatch(value):
+        raise ScrapeError(400, 'profile must be a short name of letters, digits, dots, dashes or underscores')
+    return value
+
+
+def prepare(folder, body):
+    if not isinstance(body, dict):
+        raise ScrapeError(400, 'Expected a JSON object')
+    unknown = set(body) - {'profile', 'url', 'ready_selector', 'headed', 'max_seconds'}
+    if unknown:
+        raise ScrapeError(400, 'Unknown scrape option')
+    profile = profile_of(body.get('profile'))
+    url = public_url(body.get('url'))
+    ready = selector(body.get('ready_selector'), 'ready selector')
+    if not ready:
+        raise ScrapeError(400, 'Give ready_selector for the signed-in page')
+    args = ['prepare-session', profile, url, '--ready-selector', ready]
+    if body.get('headed'):
+        args.append('--headed')
+    seconds = body.get('max_seconds', 300 if body.get('headed') else 60)
+    if not isinstance(seconds, (int, float)) or isinstance(seconds, bool) or not 1 <= float(seconds) <= 600:
+        raise ScrapeError(400, 'max_seconds must be 1 to 600')
+    args += ['--max-seconds', str(seconds)]
+    return invoke(folder, args)
+
+
+def inspect_profile(folder, profile):
+    return invoke(folder, ['inspect-session', profile_of(profile)])
 
 
 def read(folder, run_id, section='records', limit=25, offset=0):
@@ -222,13 +261,42 @@ def read(folder, run_id, section='records', limit=25, offset=0):
 def cli(args, folder):
     if not args or args[0] in ('-h', '--help'):
         print('surface scrape status')
-        print('surface scrape URL [--max-pages N] [--render off|auto|always]')
+        print('surface scrape URL [--max-pages N] [--render off|auto|always] [--profile NAME]')
         print('                 [--row CSS] [--field NAME=CSS] [--next-selector CSS] [--required FIELD]')
+        print('surface scrape prepare PROFILE URL --ready-selector CSS [--headed] [--max-seconds N]')
+        print('surface scrape inspect PROFILE')
         print('surface scrape read RUN_ID [--section records] [--limit N] [--offset N]')
         return 0
     if args[0] == 'status':
         print(json.dumps(status(folder), indent=2))
         return 0 if status(folder).get('installed') else 1
+    if args[0] == 'inspect':
+        if len(args) < 2:
+            raise ScrapeError(400, 'Name the profile to inspect')
+        print(json.dumps(inspect_profile(folder, args[1]), indent=2))
+        return 0
+    if args[0] == 'prepare':
+        if len(args) < 3:
+            raise ScrapeError(400, 'Name the profile and the page to prepare')
+        body = {'profile': args[1], 'url': args[2], 'headed': False}
+        rest = args[3:]
+        while rest:
+            flag = rest.pop(0)
+            if flag == '--headed':
+                body['headed'] = True
+                continue
+            if not rest:
+                raise ScrapeError(400, 'Missing value for %s' % flag)
+            value = rest.pop(0)
+            if flag == '--ready-selector':
+                body['ready_selector'] = value
+            elif flag == '--max-seconds':
+                body['max_seconds'] = float(value)
+            else:
+                raise ScrapeError(400, 'Unknown scrape option')
+        result = prepare(folder, body)
+        print(json.dumps(result, indent=2))
+        return 0 if result.get('ok', True) else 2
     if args[0] == 'read':
         if len(args) < 2:
             raise ScrapeError(400, 'Name the run to read')
@@ -272,6 +340,8 @@ def cli(args, folder):
             if not sep:
                 raise ScrapeError(400, 'Use --field NAME=CSS')
             body['fields'][name] = css
+        elif flag == '--profile':
+            body['profile'] = value
         else:
             raise ScrapeError(400, 'Unknown scrape option')
     result = scrape(folder, body)
