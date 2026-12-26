@@ -1,5 +1,6 @@
 """Call the installed Magic Scraper package with Surface's address policy."""
 import asyncio
+from importlib.util import find_spec
 import json
 import os
 import shutil
@@ -18,12 +19,7 @@ def use_blood(executable):
     This helper is a one-command child process. The package accepts a factory for
     page scraping but imports BrowserRuntime directly for sessions and other tools.
     """
-    from magic_scraper import browser_runtime, captcha, stream_cdp
-
-    # The upstream solvers launch an independent, unrestricted Chromium
-    # window. Keep detection available and leave challenges unresolved.
-    captcha._SOLVERS = ()
-    captcha.can_solve = lambda: False
+    from magic_scraper import browser_runtime, stream_cdp
 
     if __package__:
         from .blood_streams import BloodStreams
@@ -99,6 +95,17 @@ def use_blood(executable):
     page_scrape.PageReader = BloodPageReader
 
 
+def runtime_for(args):
+    # Explicit native browser selections belong to the original CLI.
+    engine = os.getenv('SURFACE_SCRAPE_ENGINE', 'blood')
+    if engine not in ('blood', 'upstream'):
+        raise ValueError('SURFACE_SCRAPE_ENGINE must be blood or upstream')
+    if args[:1] == ['native'] and any(
+            arg == '--browser' or arg.startswith('--browser=') for arg in args[2:]):
+        return 'upstream'
+    return engine
+
+
 def main():
     args = sys.argv[1:]
     if args[:1] == ['--version']:
@@ -108,14 +115,21 @@ def main():
     if args[:1] == ['status-extras']:
         print(json.dumps(extras()))
         return 0
-    if args[:1] in (['scrape'], ['prepare-session'], ['native']):
+    cache = Path(__file__).resolve().parents[1] / 'var/magic-scraper/ms-playwright'
+    if cache.is_dir():
+        os.environ.setdefault('PLAYWRIGHT_BROWSERS_PATH', str(cache))
+    if args[:2] == ['native', 'abom81-scraper']:
+        from mcp_server import main as legacy_mcp
+        sys.argv[:] = args[1:]
+        return legacy_mcp()
+    if args[:1] in (['scrape'], ['prepare-session'], ['native']) and runtime_for(args) == 'blood':
         use_blood(blood_executable())
     if args[:1] == ['native']:
         if args[1:2] == ['mcp']:
             from magic_scraper.mcp import main as mcp
             return mcp(args[2:])
         from magic_scraper.cli import main as upstream
-        sys.argv[1:] = args[1:]
+        sys.argv[:] = ['magic-scraper', *args[1:]]
         return upstream()
     allow_private = os.getenv('SURFACE_SCRAPE_ALLOW_PRIVATE') == '1'
     if args[:1] == ['scrape']:
@@ -206,13 +220,11 @@ def parse_prepare(args):
 
 def extras():
     blood = blood_executable()
-    found = {'blood_browser': bool(blood and shutil.which(blood))}
-    for name in ('playwright', 'scrapling', 'patchright', 'camoufox', 'twocaptcha', 'capsolver'):
-        try:
-            __import__(name)
-            found[name] = True
-        except Exception:
-            found[name] = False
+    found = {'blood_browser': bool(blood and shutil.which(blood)), 'engine': runtime_for([])}
+    # Inspect installation without executing optional packages on every status request.
+    for name in ('playwright', 'scrapling', 'patchright', 'camoufox', 'twocaptcha', 'capsolver',
+                 'pyarrow', 'pymupdf', 'rapidocr', 'docling', 'zendriver'):
+        found[name] = find_spec(name) is not None
     return found
 
 

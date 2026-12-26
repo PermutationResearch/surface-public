@@ -2,7 +2,6 @@
 """Install the pinned Magic Scraper commit into var/magic-scraper."""
 import json
 import os
-import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -24,21 +23,26 @@ def main():
     HOME.mkdir(parents=True, exist_ok=True)
     os.chmod(HOME, 0o700)
     if not (SRC / '.git').is_dir():
-        if SRC.exists():
-            shutil.rmtree(SRC)
         run(['git', 'clone', '--filter=blob:none', PIN['repository'], str(SRC)])
     run(['git', 'fetch', '--depth', '1', 'origin', PIN['commit']], cwd=SRC)
-    run(['git', 'checkout', '--force', PIN['commit']], cwd=SRC)
+    run(['git', 'checkout', '--detach', PIN['commit']], cwd=SRC)
     head = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=SRC, text=True).strip()
     if head != PIN['commit']:
         raise SystemExit('checked out %s, expected %s' % (head, PIN['commit']))
+    python = VENV / ('Scripts/python.exe' if os.name == 'nt' else 'bin/python')
     pip = VENV / ('Scripts/pip.exe' if os.name == 'nt' else 'bin/pip')
-    if not pip.is_file():
-        if VENV.exists():
-            shutil.rmtree(VENV)
+    if not python.is_file():
         run([sys.executable, '-m', 'venv', str(VENV)])
+    if not pip.is_file():
+        run([str(python), '-m', 'ensurepip', '--default-pip'])
     run([str(pip), 'install', '--upgrade', 'pip'])
-    run([str(pip), 'install', str(SRC) + '[browser-capture,parquet,pdf-extraction]'])
+    run([str(pip), 'install', str(SRC) + '[browser-capture,browsers,captcha,parquet,pdf-extraction]'])
+    if (HOME / 'ms-playwright').is_dir():
+        os.environ.setdefault('PLAYWRIGHT_BROWSERS_PATH', str(HOME / 'ms-playwright'))
+    run([str(python), '-m', 'playwright', 'install', 'chromium'])
+    scrapling = VENV / ('Scripts/scrapling.exe' if os.name == 'nt' else 'bin/scrapling')
+    if scrapling.is_file():
+        run([str(scrapling), 'install'])
     binary = VENV / ('Scripts/magic-scraper.exe' if os.name == 'nt' else 'bin/magic-scraper')
     if not binary.is_file():
         raise SystemExit('magic-scraper was not installed at %s' % binary)

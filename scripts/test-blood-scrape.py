@@ -100,8 +100,13 @@ class BloodScrape(unittest.TestCase):
     def test_devtools_capabilities(self):
         probe = """
 import asyncio
-from surface_app.magic_scraper_call import blood_executable, use_blood
+from surface_app.magic_scraper_call import blood_executable, runtime_for, use_blood
+from magic_scraper import captcha
+defaults = (captcha.can_solve, captcha._SOLVERS)
+assert runtime_for(['native', 'explore', '--browser', 'chromium']) == 'upstream'
+assert runtime_for(['native', 'explore', '--browser=obscura']) == 'upstream'
 use_blood(blood_executable())
+assert (captcha.can_solve, captcha._SOLVERS) == defaults
 from magic_scraper.browser_runtime import BrowserRuntime
 
 async def run():
