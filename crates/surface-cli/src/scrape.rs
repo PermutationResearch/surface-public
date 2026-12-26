@@ -56,7 +56,7 @@ pub fn cli(args: &[String], folder: &Path) -> std::result::Result<i32, String> {
     if args.is_empty() || args[0] == "-h" || args[0] == "--help" {
         eprintln!("surface scrape status");
         eprintln!("surface scrape native COMMAND [OPTIONS]  (full local Magic Scraper CLI)");
-        eprintln!("surface scrape URL [--max-pages N] [--render off|auto|always] [--profile NAME]");
+        eprintln!("surface scrape URL [--allow-private] [--max-pages N] [--render off|auto|always] [--profile NAME]");
         eprintln!("                 [--row CSS] [--field NAME=CSS] [--next-selector CSS] [--required FIELD]");
         eprintln!(
             "surface scrape prepare PROFILE URL --ready-selector CSS [--headed] [--max-seconds N]"
@@ -150,10 +150,18 @@ pub fn cli(args: &[String], folder: &Path) -> std::result::Result<i32, String> {
         println!("{}", serde_json::to_string_pretty(&out).unwrap_or_default());
         return Ok(0);
     }
-    let mut body = json!({"url": args[0], "fields": {}, "required": []});
+    let private = args[0] == "--allow-private";
+    let args = &args[usize::from(private)..];
+    let url = args.first().ok_or("Give an http or https URL")?;
+    let mut body = json!({"url": url, "fields": {}, "required": [], "allow_private": private});
     let mut rest = &args[1..];
     while !rest.is_empty() {
         let flag = rest[0].as_str();
+        if flag == "--allow-private" {
+            body["allow_private"] = json!(true);
+            rest = &rest[1..];
+            continue;
+        }
         let value = rest
             .get(1)
             .ok_or_else(|| format!("Missing value for {flag}"))?;
@@ -232,6 +240,7 @@ fn scrape(folder: &Path, body: &[u8]) -> Result<Value> {
     for key in object.keys() {
         if ![
             "url",
+            "allow_private",
             "max_pages",
             "render",
             "row",
@@ -245,7 +254,15 @@ fn scrape(folder: &Path, body: &[u8]) -> Result<Value> {
             return Err(ApiError::bad("Unknown scrape option"));
         }
     }
-    let url = public_url(object.get("url").and_then(Value::as_str).unwrap_or(""))?;
+    let allow_private = match object.get("allow_private") {
+        None => false,
+        Some(Value::Bool(value)) => *value,
+        _ => return Err(ApiError::bad("allow_private must be a boolean")),
+    };
+    let url = checked_url(
+        object.get("url").and_then(Value::as_str).unwrap_or(""),
+        allow_private,
+    )?;
     let pages = object.get("max_pages").and_then(Value::as_u64).unwrap_or(1);
     if !(1..=20).contains(&pages) {
         return Err(ApiError::bad("max_pages must be 1 to 20"));
@@ -265,6 +282,9 @@ fn scrape(folder: &Path, body: &[u8]) -> Result<Value> {
         "--max-pages".into(),
         pages.to_string(),
     ];
+    if allow_private {
+        args.push("--allow-private".into());
+    }
     if let Some(row) = optional_selector(object.get("row"), "row selector")? {
         args.extend(["--row".into(), row]);
     }
@@ -603,6 +623,10 @@ fn venv_helper(binary: &str) -> Option<(PathBuf, PathBuf)> {
 }
 
 fn public_url(url: &str) -> Result<String> {
+    checked_url(url, false)
+}
+
+fn checked_url(url: &str, allow_private: bool) -> Result<String> {
     if url.is_empty() || url.len() > 8000 {
         return Err(ApiError::bad("Give an http or https URL"));
     }
@@ -621,7 +645,8 @@ fn public_url(url: &str) -> Result<String> {
         }));
     }
     let (host, port) = host_port(authority, scheme)?;
-    let allow_private = env::var("SURFACE_SCRAPE_ALLOW_PRIVATE").ok().as_deref() == Some("1");
+    let allow_private =
+        allow_private || env::var("SURFACE_SCRAPE_ALLOW_PRIVATE").ok().as_deref() == Some("1");
     let mut addresses = Vec::new();
     if let Ok(ip) = host.parse::<IpAddr>() {
         addresses.push(ip);
@@ -739,6 +764,8 @@ mod tests {
         assert!(public_url("file:///etc/passwd").is_err());
         assert!(public_url("http://user:pass@example.com/").is_err());
         assert!(public_url("http://127.0.0.1/").is_err());
+        assert!(checked_url("http://127.0.0.1/", true).is_ok());
+        assert!(checked_url("http://user:pass@127.0.0.1/", true).is_err());
         assert!(public_url("https://192.168.0.5/item").is_err());
         assert!(public_url("https://198.18.128.6/").is_ok());
         assert!(public_url("not a url").is_err());

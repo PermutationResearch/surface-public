@@ -124,18 +124,35 @@ def main():
         return legacy_mcp()
     if args[:1] in (['scrape'], ['prepare-session'], ['native']) and runtime_for(args) == 'blood':
         use_blood(blood_executable())
+    if __package__:
+        from .scrape_records import install_record_rules
+    else:
+        from scrape_records import install_record_rules
+    install_record_rules()
     if args[:1] == ['native']:
         if args[1:2] == ['mcp']:
             from magic_scraper.mcp import main as mcp
             return mcp(args[2:])
         from magic_scraper.cli import main as upstream
+        from magic_scraper.commands import pages
+
+        original_commands = pages.add_commands
+
+        def add_commands(commands):
+            original_commands(commands)
+            commands.choices['scrape'].add_argument(
+                '--allow-private', action='store_true',
+                help='Allow private addresses for this authorized scrape only')
+
+        pages.add_commands = add_commands
         sys.argv[:] = ['magic-scraper', *args[1:]]
         return upstream()
     allow_private = os.getenv('SURFACE_SCRAPE_ALLOW_PRIVATE') == '1'
     if args[:1] == ['scrape']:
         from magic_scraper.keychain import scrape
         parsed = parse_scrape(args[1:])
-        result = asyncio.run(scrape(allow_private=allow_private, **parsed))
+        parsed.setdefault('allow_private', allow_private)
+        result = asyncio.run(scrape(**parsed))
         print(json.dumps(result, indent=2, allow_nan=False))
         return 0 if result.get('status') == 'ok' else 2
     if args[:1] == ['prepare-session']:
@@ -174,7 +191,9 @@ def parse_scrape(args):
     rest = args[1:]
     while rest:
         flag = rest.pop(0)
-        if flag == '--render':
+        if flag == '--allow-private':
+            out['allow_private'] = True
+        elif flag == '--render':
             out['render'] = rest.pop(0)
         elif flag == '--max-pages':
             out['max_pages'] = int(rest.pop(0))

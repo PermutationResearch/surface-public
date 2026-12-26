@@ -21,6 +21,12 @@ Check `extras.blood_browser` for the executable and `extras.playwright` for the 
 
 The pipe adapter routes the browser's Fetch policy to each page and tracks redirects, popup readiness and native downloads. Stream capture uses Blood's page and iframe targets to observe the original fetch and XHR responses. Cross-site frames have distinct DevTools IDs but share an OS process with the page. The adapter uses the initiating window's navigation event to associate popup downloads with the matching destination. When multiple windows claim the same download it retains Blood's reported frame.
 
+## Sandbox addresses and empty results
+
+Use `./surface scrape URL --allow-private` or `./surface scrape native scrape URL --allow-private` for an authorized sandbox whose DNS resolves into a private range such as `198.18.0.0/15`. Surface MCP, the compact Magic Scraper MCP server and authenticated `POST /v1/scrape` accept `"allow_private": true` on one scrape. Leave it off for ordinary public pages. The flag permits private addresses for the whole request. It does not relax the HTTP/HTTPS scheme or URL credential checks.
+
+Surface keeps publisher metadata in the saved JSON-LD section and excludes it from automatic listing records. An empty page or unavailable results with no record section produce a header-only CSV and an empty JSON records array. The original page metadata and text remain available through explicit section reads.
+
 ## Original runtime
 
 Set `SURFACE_SCRAPE_ENGINE=upstream` to use the pinned package without the Blood adapter. This applies to both Surface launchers and their scraper servers. The default is `blood`. Explicit `--browser` selections on the native CLI use the original package so it can honor the requested engine. The upstream runtime may require its own browser binaries. An explicit `PLAYWRIGHT_BROWSERS_PATH` takes priority. The installer and launcher also recognize an existing `var/magic-scraper/ms-playwright` cache, including one linked to a separate disk.

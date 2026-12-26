@@ -45,6 +45,7 @@ def parser():
     sub.add_parser('chat')
     sub.add_parser('bench').add_argument('--sessions', type=int, default=100)
     scrape = sub.add_parser('scrape')
+    scrape.add_argument('--allow-private', action='store_true', help='Permit private addresses for this scrape')
     scrape.add_argument('args', nargs=argparse.REMAINDER)
     return p
 
@@ -125,7 +126,7 @@ def execute(a):
         from .scrape import ScrapeError, cli
         folder = os.getenv('SURFACE_OPTCHAT_DIR', 'var/surface-stdlib')
         try:
-            return cli(a.args, folder)
+            return cli(['--allow-private', *a.args] if a.allow_private else a.args, folder)
         except ScrapeError as error:
             print(error, file=sys.stderr)
             return 1

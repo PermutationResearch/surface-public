@@ -45,6 +45,9 @@ async def compare(env):
 def compare_cli(env):
     cli = parser()
     commands = next(a.choices for a in cli._actions if isinstance(a, argparse._SubParsersAction))
+    # Surface adds one request-scoped flag. All upstream arguments must remain.
+    commands['scrape'].add_argument('--allow-private', action='store_true',
+                                    help='Allow private addresses for this authorized scrape only')
     for name, expected in [('', cli), *commands.items()]:
         args = [name] if name else []
         actual = subprocess.check_output([*NATIVE, *args, '--help'], text=True, env=env, timeout=60)

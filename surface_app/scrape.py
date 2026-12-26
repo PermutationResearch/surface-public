@@ -81,7 +81,7 @@ def status(folder=None):
     return info
 
 
-def public_url(url):
+def public_url(url, allow_private=False):
     if not isinstance(url, str) or not url or len(url) > 8000:
         raise ScrapeError(400, 'Give an http or https URL')
     parts = urlsplit(url)
@@ -91,7 +91,7 @@ def public_url(url):
         raise ScrapeError(400, 'URLs with credentials are refused')
     host = parts.hostname
     port = parts.port or (443 if parts.scheme == 'https' else 80)
-    allow_private = os.getenv('SURFACE_SCRAPE_ALLOW_PRIVATE') == '1'
+    allow_private = allow_private or os.getenv('SURFACE_SCRAPE_ALLOW_PRIVATE') == '1'
     try:
         addresses = [ipaddress.ip_address(host)]
     except ValueError:
@@ -186,10 +186,13 @@ def invoke(folder, args):
 def scrape(folder, body):
     if not isinstance(body, dict):
         raise ScrapeError(400, 'Expected a JSON object')
-    unknown = set(body) - {'url', 'max_pages', 'render', 'row', 'fields', 'next_selector', 'required', 'profile'}
+    unknown = set(body) - {'url', 'allow_private', 'max_pages', 'render', 'row', 'fields', 'next_selector', 'required', 'profile'}
     if unknown:
         raise ScrapeError(400, 'Unknown scrape option')
-    url = public_url(body.get('url'))
+    allow_private = body.get('allow_private', False)
+    if not isinstance(allow_private, bool):
+        raise ScrapeError(400, 'allow_private must be a boolean')
+    url = public_url(body.get('url'), allow_private)
     pages = body.get('max_pages', 1)
     if not isinstance(pages, int) or isinstance(pages, bool) or not 1 <= pages <= MAX_PAGES:
         raise ScrapeError(400, 'max_pages must be 1 to 20')
@@ -197,6 +200,8 @@ def scrape(folder, body):
     if render not in ('off', 'auto', 'always'):
         raise ScrapeError(400, 'render must be off, auto or always')
     args = ['scrape', url, '--render', render, '--max-pages', str(pages)]
+    if allow_private:
+        args.append('--allow-private')
     row = selector(body.get('row'), 'row selector')
     if row:
         args += ['--row', row]
@@ -265,7 +270,7 @@ def cli(args, folder):
     if not args or args[0] in ('-h', '--help'):
         print('surface scrape status')
         print('surface scrape native COMMAND [OPTIONS]  (full local Magic Scraper CLI)')
-        print('surface scrape URL [--max-pages N] [--render off|auto|always] [--profile NAME]')
+        print('surface scrape URL [--allow-private] [--max-pages N] [--render off|auto|always] [--profile NAME]')
         print('                 [--row CSS] [--field NAME=CSS] [--next-selector CSS] [--required FIELD]')
         print('surface scrape prepare PROFILE URL --ready-selector CSS [--headed] [--max-seconds N]')
         print('surface scrape inspect PROFILE')
@@ -331,11 +336,18 @@ def cli(args, folder):
                 raise ScrapeError(400, 'Unknown scrape option')
         print(json.dumps(read(folder, args[1], section, limit, offset), indent=2))
         return 0
-    url = args[0]
-    body = {'url': url, 'fields': {}, 'required': []}
+    private = args[0] == '--allow-private'
+    if private:
+        args = args[1:]
+    if not args:
+        raise ScrapeError(400, 'Give an http or https URL')
+    body = {'url': args[0], 'fields': {}, 'required': [], 'allow_private': private}
     rest = args[1:]
     while rest:
         flag = rest.pop(0)
+        if flag == '--allow-private':
+            body['allow_private'] = True
+            continue
         if not rest:
             raise ScrapeError(400, 'Missing value for %s' % flag)
         value = rest.pop(0)

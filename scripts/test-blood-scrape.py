@@ -1,4 +1,5 @@
 """Exercise the pinned Magic Scraper and Blood Browser on a local fixture."""
+import csv
 import json
 import os
 import shutil
@@ -24,6 +25,17 @@ class Fixture(BaseHTTPRequestHandler):
         if self.path == '/robots.txt':
             body = b'User-agent: *\nAllow: /\n'
             mime = 'text/plain'
+        elif self.path in ('/jobs', '/mixed', '/empty', '/loading'):
+            graph = []
+            if self.path in ('/jobs', '/mixed'):
+                graph.append({'@type': 'NewsMediaOrganization', 'name': 'Daily', '@id': '#publisher'})
+            if self.path == '/mixed':
+                graph.append({'@type': 'JobPosting', 'title': 'Editor'})
+            message = 'Loading...' if self.path == '/loading' else ''
+            body = (f'<title>Job Listings</title><div id="root">{message}</div>'
+                    f'<script type="application/ld+json">{json.dumps(graph)}</script>'
+                    '<script>void 0</script>').encode()
+            mime = 'text/html'
         elif self.path == '/reuse':
             body = (b'<html><body><b></b><script>document.querySelector("b").textContent = '
                     b'localStorage.getItem("test") || "missing"</script></body></html>')
@@ -63,6 +75,43 @@ class BloodScrape(unittest.TestCase):
         self.assertEqual(out.returncode, 0, (out.stderr, out.stdout[:1500]))
         return json.loads(out.stdout)
 
+    def test_private_is_per_request(self):
+        self.env.pop('SURFACE_SCRAPE_ALLOW_PRIVATE', None)
+        for args in [(self.url, '--allow-private'), ('--allow-private', self.url)]:
+            run = self.cli(*args, '--field', 'label=#next')
+            self.assertEqual(self.cli('read', run['run_id'])['rows'][0]['label'], 'Next')
+        denied = subprocess.run([SURFACE, 'scrape', self.url], env=self.env,
+                                capture_output=True, text=True, timeout=20)
+        self.assertNotEqual(denied.returncode, 0)
+        self.assertIn('Private and local addresses', denied.stderr)
+
+    def test_native_auto_exports(self):
+        self.env.pop('SURFACE_SCRAPE_ALLOW_PRIVATE', None)
+        with tempfile.TemporaryDirectory() as out:
+            for name in ('jobs', 'empty', 'loading', 'mixed'):
+                with self.subTest(page=name):
+                    url = self.url.replace('/one', '/' + name)
+                    result = subprocess.run([SURFACE, 'scrape', 'native', 'scrape', url,
+                                             '--render', 'auto', '--allow-private', '--out', out],
+                                            env=self.env, cwd=ROOT, capture_output=True, text=True,
+                                            timeout=65)
+                    self.assertIn(result.returncode, (0, 2), result.stderr)
+                    run = json.loads(result.stdout)
+                    with open(run['exported']['csv_path'], newline='', encoding='utf-8') as table:
+                        records = list(csv.DictReader(table))
+                    if name == 'mixed':
+                        self.assertEqual([row['title'] for row in records], ['Editor'])
+                    else:
+                        self.assertEqual(run['quality']['completeness'], 0)
+                        self.assertEqual(run['quality']['rows'], 0)
+                        self.assertEqual(records, [])
+                        exported = json.loads(Path(run['exported']['json_path']).read_text())
+                        self.assertEqual(exported['records'], [])
+                        self.assertEqual(run['exported']['section'], 'records')
+                        if name == 'jobs':
+                            self.assertEqual(run['sections']['json_ld'], 1)
+                            self.assertIn('publisher_metadata_excluded', run['warnings'])
+
     def test_dynamic_pages_and_saved_records(self):
         run = self.cli(self.url, '--render', 'always', '--row', 'article', '--field', 'name=b',
                        '--required', 'name', '--max-pages', '2', '--next-selector', '#next')
@@ -82,13 +131,14 @@ class BloodScrape(unittest.TestCase):
         self.assertEqual(self.cli('read', static['run_id'])['rows'][0]['label'], 'Next')
 
     def test_authenticated_http_render(self):
+        self.env.pop('SURFACE_SCRAPE_ALLOW_PRIVATE', None)
         token = 'local-fixture-token'
         with subprocess.Popen([SURFACE, 'serve', '--bind', '127.0.0.1:0', '--adb', 'off', '--no-ios'],
                               cwd=ROOT, env=dict(self.env, SURFACE_TOKEN=token),
                               stderr=subprocess.PIPE, text=True) as server:
             try:
                 address = server.stderr.readline().split()[-1].split('/canvas')[0]
-                data = json.dumps({'url': self.url, 'render': 'always', 'row': 'article',
+                data = json.dumps({'url': self.url, 'allow_private': True, 'render': 'always', 'row': 'article',
                                        'fields': {'name': 'b'}}).encode()
                 req = urllib.request.Request(address + '/v1/scrape', data=data, headers={
                     'Authorization': 'Bearer ' + token, 'Content-Type': 'application/json'})
