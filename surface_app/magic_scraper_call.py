@@ -2,7 +2,101 @@
 import asyncio
 import json
 import os
+import shutil
 import sys
+from pathlib import Path
+
+
+def blood_executable():
+    local = Path(__file__).resolve().parents[1] / 'var/bin/blood-browser'
+    return os.getenv('SURFACE_BLOOD_BROWSER') or (str(local) if local.is_file() else 'blood-browser')
+
+
+def use_blood(executable):
+    """Select the engine before the pinned package imports its browser consumers.
+
+    This helper is a one-command child process. The package accepts a factory for
+    page scraping but imports BrowserRuntime directly for sessions and other tools.
+    """
+    from magic_scraper import browser_runtime, captcha, stream_cdp
+
+    # The upstream solvers launch an independent, unrestricted Chromium
+    # window. Keep detection available and leave challenges unresolved.
+    captcha._SOLVERS = ()
+    captcha.can_solve = lambda: False
+
+    if __package__:
+        from .blood_streams import BloodStreams
+    else:
+        from blood_streams import BloodStreams
+    stream_cdp.StreamCDP = BloodStreams
+
+    class BloodRuntime(browser_runtime.BrowserRuntime):
+        async def __aenter__(self):
+            from playwright._impl._driver import compute_driver_executable
+            from playwright.async_api import Error, async_playwright
+            path = shutil.which(executable)
+            if self.headless and not path:
+                raise ValueError('Install blood-browser in var/bin or set SURFACE_BLOOD_BROWSER')
+            self.playwright = await async_playwright().start()
+            try:
+                if not self.headless:
+                    # Interactive profile preparation is explicitly requested.
+                    # Start a fresh browser, never the user's running profile.
+                    chrome = os.getenv('SURFACE_CHROME')
+                    options = {}
+                    if chrome:
+                        options['executable_path'] = chrome
+                    elif not Path(self.playwright.chromium.executable_path).is_file():
+                        options['channel'] = 'chrome'
+                    self.browser = await self.playwright.chromium.launch(headless=False, **options)
+                    self.selected = 'chromium'
+                    await self.probe_socket_policy(self.selected)
+                    return self
+
+                # Playwright's CDP client starts its own bundled Node, which
+                # relays the pipe to Blood. No Chromium binary is launched.
+                args = [str(Path(__file__).with_name('blood_cdp.cjs')), path, '--remote-debugging-pipe']
+                if self.streams:
+                    args.append('--site-per-process')
+                self.browser = await self.playwright.chromium.launch(
+                    executable_path=compute_driver_executable()[0], ignore_default_args=True,
+                    args=args,
+                    timeout=10000)
+                self.selected = 'blood'
+                self.stream_endpoint = self.browser
+                await self.probe_socket_policy(self.selected)
+                if self.popups:
+                    try:
+                        await self.probe_popups(self.selected)
+                    except Error as error:
+                        # Blood 0.1.1 sometimes exhausts its first popup heap
+                        # loading the Playwright selector script. Retry only
+                        # the synthetic probe in a fresh, isolated context.
+                        if 'Page memory limit exceeded' not in str(error):
+                            raise
+                        await self.probe_popups(self.selected)
+                if self.downloads:
+                    await self.probe_downloads(self.selected)
+                return self
+            except BaseException:
+                await self.__aexit__(*sys.exc_info())
+                raise
+
+    browser_runtime.BrowserRuntime = BloodRuntime
+
+    # Keep policy enforcement on the original document. Use the same
+    # bounded HTTP transport and routed DOM rendering as automatic mode, while
+    # preserving force_render so failures cannot silently return static HTML.
+    from magic_scraper import page_scrape
+
+    class BloodPageReader(page_scrape.PageReader):
+        async def start(self):
+            if self.run.rendering is not None:
+                runtime = await self._browser('chromium')
+                self.run.rendering.update(started=True, engine=runtime.selected, transport='http')
+
+    page_scrape.PageReader = BloodPageReader
 
 
 def main():
@@ -14,6 +108,15 @@ def main():
     if args[:1] == ['status-extras']:
         print(json.dumps(extras()))
         return 0
+    if args[:1] in (['scrape'], ['prepare-session'], ['native']):
+        use_blood(blood_executable())
+    if args[:1] == ['native']:
+        if args[1:2] == ['mcp']:
+            from magic_scraper.mcp import main as mcp
+            return mcp(args[2:])
+        from magic_scraper.cli import main as upstream
+        sys.argv[1:] = args[1:]
+        return upstream()
     allow_private = os.getenv('SURFACE_SCRAPE_ALLOW_PRIVATE') == '1'
     if args[:1] == ['scrape']:
         from magic_scraper.keychain import scrape
@@ -102,7 +205,8 @@ def parse_prepare(args):
 
 
 def extras():
-    found = {}
+    blood = blood_executable()
+    found = {'blood_browser': bool(blood and shutil.which(blood))}
     for name in ('playwright', 'scrapling', 'patchright', 'camoufox', 'twocaptcha', 'capsolver'):
         try:
             __import__(name)

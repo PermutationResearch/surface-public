@@ -55,6 +55,7 @@ fn query_value<'a>(query: &'a str, name: &str) -> Option<&'a str> {
 pub fn cli(args: &[String], folder: &Path) -> std::result::Result<i32, String> {
     if args.is_empty() || args[0] == "-h" || args[0] == "--help" {
         eprintln!("surface scrape status");
+        eprintln!("surface scrape native COMMAND [OPTIONS]  (full local Magic Scraper CLI)");
         eprintln!("surface scrape URL [--max-pages N] [--render off|auto|always] [--profile NAME]");
         eprintln!("                 [--row CSS] [--field NAME=CSS] [--next-selector CSS] [--required FIELD]");
         eprintln!(
@@ -63,6 +64,20 @@ pub fn cli(args: &[String], folder: &Path) -> std::result::Result<i32, String> {
         eprintln!("surface scrape inspect PROFILE");
         eprintln!("surface scrape read RUN_ID [--section records] [--limit N] [--offset N]");
         return Ok(0);
+    }
+    if args[0] == "native" {
+        // Local CLI only. Keep the caller's working directory for exports.
+        let binary = program().ok_or(INSTALL)?;
+        let (python, helper) = venv_helper(&binary)
+            .ok_or("Native commands require the Magic Scraper virtual environment")?;
+        let status = Command::new(python)
+            .arg("-B")
+            .arg(helper)
+            .args(args)
+            .env("MAGIC_SCRAPER_DATA_DIR", data_dir(folder).map_err(|e| e.1)?)
+            .status()
+            .map_err(|e| format!("Could not start Magic Scraper: {e}"))?;
+        return Ok(status.code().unwrap_or(1));
     }
     if args[0] == "status" {
         let info = status(folder);
@@ -181,9 +196,23 @@ fn status(folder: &Path) -> Value {
                 folder,
                 Duration::from_secs(15),
             ) {
-                Ok((_, out, err)) => {
+                Ok((0, out, err)) => {
                     let version = if out.trim().is_empty() { err } else { out };
                     info["version"] = json!(version.trim());
+                    if let Ok((0, extras, _)) = run_raw(
+                        &binary,
+                        &["status-extras".into()],
+                        folder,
+                        Duration::from_secs(15),
+                    ) {
+                        if let Ok(Value::Object(values)) = serde_json::from_str(&extras) {
+                            info["extras"] = Value::Object(values);
+                        }
+                    }
+                }
+                Ok(_) => {
+                    info["installed"] = json!(false);
+                    info["detail"] = json!("magic-scraper did not report a version");
                 }
                 Err(why) => {
                     info["installed"] = json!(false);
@@ -435,6 +464,15 @@ fn run_raw(
     } else {
         Command::new(binary)
     };
+    if let Some(path) = env::var_os("SURFACE_BLOOD_BROWSER") {
+        let path = Path::new(&path);
+        if path.components().count() > 1 {
+            command.env(
+                "SURFACE_BLOOD_BROWSER",
+                std::path::absolute(path).map_err(|e| e.to_string())?,
+            );
+        }
+    }
     command
         .args(args)
         .current_dir(&data)
@@ -474,7 +512,7 @@ fn run_raw(
 fn data_dir(folder: &Path) -> Result<PathBuf> {
     let path = folder.join("magic-scraper");
     fs::create_dir_all(&path).map_err(ApiError::storage)?;
-    Ok(path)
+    fs::canonicalize(path).map_err(ApiError::storage)
 }
 
 fn program() -> Option<String> {

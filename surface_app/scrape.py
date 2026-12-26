@@ -30,7 +30,7 @@ class ScrapeError(ValueError):
 
 
 def data_dir(folder):
-    path = Path(folder) / 'magic-scraper'
+    path = Path(folder).resolve() / 'magic-scraper'
     path.mkdir(parents=True, exist_ok=True, mode=0o700)
     return path
 
@@ -154,6 +154,9 @@ def invoke(folder, args):
         raise ScrapeError(503, INSTALL)
     env = os.environ.copy()
     env['MAGIC_SCRAPER_DATA_DIR'] = str(data_dir(folder))
+    blood = env.get('SURFACE_BLOOD_BROWSER')
+    if blood and os.path.dirname(blood):
+        env['SURFACE_BLOOD_BROWSER'] = os.path.abspath(blood)
     env['PYTHONDONTWRITEBYTECODE'] = '1'
     try:
         done = subprocess.run(command(binary) + args, capture_output=True, text=True,
@@ -261,15 +264,26 @@ def read(folder, run_id, section='records', limit=25, offset=0):
 def cli(args, folder):
     if not args or args[0] in ('-h', '--help'):
         print('surface scrape status')
+        print('surface scrape native COMMAND [OPTIONS]  (full local Magic Scraper CLI)')
         print('surface scrape URL [--max-pages N] [--render off|auto|always] [--profile NAME]')
         print('                 [--row CSS] [--field NAME=CSS] [--next-selector CSS] [--required FIELD]')
         print('surface scrape prepare PROFILE URL --ready-selector CSS [--headed] [--max-seconds N]')
         print('surface scrape inspect PROFILE')
         print('surface scrape read RUN_ID [--section records] [--limit N] [--offset N]')
         return 0
+    if args[0] == 'native':
+        binary = program()
+        if not binary:
+            raise ScrapeError(503, INSTALL)
+        cmd = command(binary)
+        if len(cmd) == 1 or binary.endswith('.py'):
+            raise ScrapeError(503, 'Native commands require the Magic Scraper virtual environment')
+        env = dict(os.environ, MAGIC_SCRAPER_DATA_DIR=str(data_dir(folder)))
+        return subprocess.run(cmd + args, env=env).returncode
     if args[0] == 'status':
-        print(json.dumps(status(folder), indent=2))
-        return 0 if status(folder).get('installed') else 1
+        info = status(folder)
+        print(json.dumps(info, indent=2))
+        return 0 if info.get('installed') else 1
     if args[0] == 'inspect':
         if len(args) < 2:
             raise ScrapeError(400, 'Name the profile to inspect')

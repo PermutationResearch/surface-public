@@ -29,7 +29,7 @@ python3 scripts/install-magic-scraper.py
 ./surface scrape https://example.com/orders --profile shop --render always
 ```
 
-The same work is `GET /v1/scrape`, `POST /v1/scrape`, `GET /v1/scrape/RUN_ID`, `POST /v1/scrape/session` and `GET /v1/scrape/session/NAME`. Saved runs and login profiles stay in the Surface data folder under `magic-scraper/`. Surface refuses private and local addresses unless `SURFACE_SCRAPE_ALLOW_PRIVATE=1`. Use sources you have permission to read. The installer adds Chromium, the stealth browser extras and CAPTCHA handling. A saved profile keeps the cookies from a sign-in the operator completes in the visible browser.
+The same work is `GET /v1/scrape`, `POST /v1/scrape`, `GET /v1/scrape/RUN_ID`, `POST /v1/scrape/session` and `GET /v1/scrape/session/NAME`. Saved runs and login profiles stay in the Surface data folder under `magic-scraper/`. Surface refuses private and local addresses unless `SURFACE_SCRAPE_ALLOW_PRIVATE=1`. Use sources you have permission to read. For rendering, install [Blood Browser](third_party/MAGIC_SCRAPER.md#use-blood-browser) in `var/bin` or on PATH. Use `--headed` for an interactive sign-in with an installed Chrome or Chromium browser. Blood can then reuse the saved profile.
 
 ## Run a packaged app
 

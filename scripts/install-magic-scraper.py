@@ -2,10 +2,10 @@
 """Install the pinned Magic Scraper commit into var/magic-scraper."""
 import json
 import os
-from pathlib import Path
 import shutil
 import subprocess
 import sys
+from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 PIN = json.loads((ROOT / 'third_party' / 'magic-scraper.json').read_text())
@@ -32,19 +32,13 @@ def main():
     head = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=SRC, text=True).strip()
     if head != PIN['commit']:
         raise SystemExit('checked out %s, expected %s' % (head, PIN['commit']))
-    bindir = VENV / ('Scripts' if os.name == 'nt' else 'bin')
     pip = VENV / ('Scripts/pip.exe' if os.name == 'nt' else 'bin/pip')
     if not pip.is_file():
         if VENV.exists():
             shutil.rmtree(VENV)
         run([sys.executable, '-m', 'venv', str(VENV)])
     run([str(pip), 'install', '--upgrade', 'pip'])
-    run([str(pip), 'install', str(SRC) + '[browser-capture,browsers,captcha]'])
-    python = VENV / ('Scripts/python.exe' if os.name == 'nt' else 'bin/python')
-    run([str(python), '-m', 'playwright', 'install', 'chromium'])
-    scrapling = VENV / ('Scripts/scrapling.exe' if os.name == 'nt' else 'bin/scrapling')
-    if scrapling.is_file():
-        run([str(scrapling), 'install'])
+    run([str(pip), 'install', str(SRC) + '[browser-capture,parquet,pdf-extraction]'])
     binary = VENV / ('Scripts/magic-scraper.exe' if os.name == 'nt' else 'bin/magic-scraper')
     if not binary.is_file():
         raise SystemExit('magic-scraper was not installed at %s' % binary)
