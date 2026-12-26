@@ -3212,11 +3212,12 @@ printf '%s\n' "$0" /bin/sh 4 sh "$0/emulator" "$0" -no-window > avd/emu-launch-p
     fn a_swipe_can_hold_first() {
         let dir = pretend_dir("hold");
         let phones = pretend(&dir);
+        // Record action commands only. Background setup also mentions input swipe.
         change_adb(
             &dir,
             &[(
                 "  *\"dumpsys window\"*)",
-                "  *\"input swipe\"*|*\"input draganddrop\"*) echo \"${*#* shell }\" >> swiped;;\n  *\"dumpsys window\"*)",
+                "  *\" shell { input swipe \"*|*\" shell { input draganddrop \"*) echo \"${*#* shell }\" >> swiped;;\n  *\"dumpsys window\"*)",
             )],
         );
         let phone = phones.get("emulator-5554").expect("the phone");

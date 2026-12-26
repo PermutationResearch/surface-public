@@ -24,8 +24,9 @@ from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 from pyarrow import parquet
 
-ROOT = Path(__file__).resolve().parents[1]
-BINARY = str(ROOT / "surface")
+from magic_test_support import ROOT, SURFACE, check_launcher
+
+BINARY = str(SURFACE)
 
 files = {
     "items.csv": b"id,name\n1,Ada\n2,Grace\n",
@@ -230,6 +231,7 @@ async def run(client, stack):
         "table tr:has(td)",
         "--field",
         "name=td:last-child",
+        cwd=ROOT,
         env=dict(env, SURFACE_SCRAPE_ALLOW_PRIVATE="1"),
         stdout=asyncio.subprocess.PIPE,
     )
@@ -275,11 +277,13 @@ async def main():
             "ABOM81_CAPTCHA_HUMAN_SECONDS": "0",
             "PYTHONDONTWRITEBYTECODE": "1",
         }
-        spec = StdioServerParameters(command=BINARY, args=["scrape", "native", "mcp", "--full"], env=env)
+        spec = StdioServerParameters(command=BINARY, cwd=str(ROOT), args=["scrape", "native", "mcp", "--full"], env=env)
         async with stdio_client(spec) as (r, w), ClientSession(r, w) as client:
-            await client.initialize()
+            async with asyncio.timeout(120):
+                await client.initialize()
             await run(client, stack)
 
 
 if __name__ == "__main__":
+    check_launcher()
     asyncio.run(main())

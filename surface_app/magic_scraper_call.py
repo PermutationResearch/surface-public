@@ -115,15 +115,36 @@ def main():
     if args[:1] == ['status-extras']:
         print(json.dumps(extras()))
         return 0
+    if args[:2] == ['native', 'blood-check']:
+        if __package__:
+            from . import blood_check
+        else:
+            import blood_check
+        return blood_check.main(args[2:], blood_executable(), use_blood)
     cache = Path(__file__).resolve().parents[1] / 'var/magic-scraper/ms-playwright'
     if cache.is_dir():
         os.environ.setdefault('PLAYWRIGHT_BROWSERS_PATH', str(cache))
-    if args[:2] == ['native', 'abom81-scraper']:
+    legacy = args[:2] == ['native', 'abom81-scraper']
+    if legacy and os.getenv('SURFACE_LEGACY_DATA_DIR'):
+        # Legacy modules cache these directories at import time.
+        from abom81.config import settings
+        root = Path(os.environ['SURFACE_LEGACY_DATA_DIR']).resolve()
+        settings.knowledge_dir = root / 'knowledge'
+        settings.sessions_dir = root / 'sessions'
+        settings.generated_dir = root / 'generated_scrapers'
+    if args[:1] in (['scrape'], ['prepare-session'], ['native']) and runtime_for(args) == 'blood':
+        use_blood(blood_executable())
+        if legacy:
+            from abom81 import tableau
+            if __package__:
+                from .blood_tableau import establish
+            else:
+                from blood_tableau import establish
+            tableau._establish = establish
+    if legacy:
         from mcp_server import main as legacy_mcp
         sys.argv[:] = args[1:]
         return legacy_mcp()
-    if args[:1] in (['scrape'], ['prepare-session'], ['native']) and runtime_for(args) == 'blood':
-        use_blood(blood_executable())
     if __package__:
         from .scrape_records import install_record_rules
     else:
@@ -242,7 +263,8 @@ def extras():
     found = {'blood_browser': bool(blood and shutil.which(blood)), 'engine': runtime_for([])}
     # Inspect installation without executing optional packages on every status request.
     for name in ('playwright', 'scrapling', 'patchright', 'camoufox', 'twocaptcha', 'capsolver',
-                 'pyarrow', 'pymupdf', 'rapidocr', 'docling', 'zendriver'):
+                 'pyarrow', 'pymupdf', 'rapidocr', 'docling', 'zendriver', 'openpyxl',
+                 'rapidocr_onnxruntime', 'tableauscraper', 'polars', 'duckdb'):
         found[name] = find_spec(name) is not None
     return found
 

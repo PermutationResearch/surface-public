@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Install the pinned Magic Scraper commit into var/magic-scraper."""
+import argparse
 import json
 import os
 import subprocess
@@ -20,6 +21,12 @@ def run(args, cwd=None):
 def main():
     if sys.version_info < (3, 11):
         raise SystemExit('Magic Scraper needs Python 3.11 or later')
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--extra', action='append', default=[], choices=[
+        'visual-capture', 'visual-ocr', 'document-layout', 'documents', 'vision', 'vision-vlm',
+        'tableau', 'data', 'dev', 'document-tests', 'all',
+    ], help='Add an optional dependency group from the pinned package. Repeat for multiple groups.')
+    options = parser.parse_args()
     HOME.mkdir(parents=True, exist_ok=True)
     os.chmod(HOME, 0o700)
     if not (SRC / '.git').is_dir():
@@ -36,7 +43,8 @@ def main():
     if not pip.is_file():
         run([str(python), '-m', 'ensurepip', '--default-pip'])
     run([str(pip), 'install', '--upgrade', 'pip'])
-    run([str(pip), 'install', str(SRC) + '[browser-capture,browsers,captcha,parquet,pdf-extraction]'])
+    groups = ['browser-capture', 'browsers', 'captcha', 'parquet', 'pdf-extraction', *options.extra]
+    run([str(pip), 'install', f"{SRC}[{','.join(groups)}]", 'openpyxl>=3.1.0'])
     if (HOME / 'ms-playwright').is_dir():
         os.environ.setdefault('PLAYWRIGHT_BROWSERS_PATH', str(HOME / 'ms-playwright'))
     run([str(python), '-m', 'playwright', 'install', 'chromium'])

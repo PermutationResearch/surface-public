@@ -11,10 +11,6 @@ MODULES = (
     'test_native_downloads.py',
     'test_browser_files.py',
 )
-SELECTION = (
-    'stream or combined_response_gate or popup_download or real_browser_files '
-    'or native_redirect or native_download_is_guarded'
-)
 
 
 def main():
@@ -28,7 +24,7 @@ def main():
         use_blood(blood_executable())
         import pytest
 
-        return pytest.main(['-q', '--asyncio-mode=auto', '-k', SELECTION,
+        return pytest.main(['-q', '--asyncio-mode=auto', '--tb=short',
                             *[str(tests / filename) for filename in MODULES]])
 
 

@@ -2,6 +2,7 @@
 import csv
 import json
 import os
+import queue
 import shutil
 import subprocess
 import tempfile
@@ -11,8 +12,8 @@ import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[1]
-SURFACE = Path(os.environ.get('SURFACE_TEST_BIN', ROOT / 'surface')).resolve()
+from magic_test_support import ROOT, SURFACE, check_launcher
+
 BLOOD = os.environ.get('SURFACE_BLOOD_BROWSER') or shutil.which(str(ROOT / 'var/bin/blood-browser')) or shutil.which('blood-browser')
 VENV = ROOT / 'var/magic-scraper/venv'
 
@@ -36,6 +37,25 @@ class Fixture(BaseHTTPRequestHandler):
                     f'<script type="application/ld+json">{json.dumps(graph)}</script>'
                     '<script>void 0</script>').encode()
             mime = 'text/html'
+        elif self.path in ('/list', '/render-list', '/linked-list'):
+            graph = [{'@type': 'NewsMediaOrganization', '@id': '#publisher', 'name': 'Daily'},
+                     {'@type': 'ItemList', 'itemListElement': [
+                         {'@type': 'ListItem', 'position': 1,
+                          'item': {'@type': 'JobPosting', 'title': 'Editor'}},
+                         {'@type': 'JobPosting', 'title': 'Reporter'}]}]
+            if self.path == '/linked-list':
+                members = graph[1]['itemListElement']
+                graph.append({**members[1], '@id': '#reporter'})
+                members[1] = {'@type': 'ListItem', 'position': 2, 'item': {'@id': '#reporter'}}
+                members.extend([None, {}, {'@type': 'ListItem', 'position': 3}])
+            data = json.dumps(graph)
+            if self.path != '/render-list':
+                body = f'<title>Jobs</title><script type="application/ld+json">{data}</script>'.encode()
+            else:
+                body = ('<title>Jobs</title><div id="root"></div><script>'
+                        'const list = document.createElement("script"); list.type = "application/ld+json";'
+                        f'list.textContent = JSON.stringify({data}); document.head.append(list);</script>').encode()
+            mime = 'text/html'
         elif self.path == '/reuse':
             body = (b'<html><body><b></b><script>document.querySelector("b").textContent = '
                     b'localStorage.getItem("test") || "missing"</script></body></html>')
@@ -57,11 +77,15 @@ class Fixture(BaseHTTPRequestHandler):
 
 @unittest.skipUnless(BLOOD and VENV.exists(), 'needs Blood Browser and installed Magic Scraper')
 class BloodScrape(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        check_launcher()
+
     def setUp(self):
         root = tempfile.TemporaryDirectory()
         self.addCleanup(root.cleanup)
         self.env = dict(os.environ, SURFACE_OPTCHAT_DIR=str(Path(root.name).resolve()),
-                        SURFACE_SCRAPE_ALLOW_PRIVATE='1',
+                        SURFACE_SCRAPE_ALLOW_PRIVATE='1', SURFACE_SCRAPE_ENGINE='blood',
                         PLAYWRIGHT_BROWSERS_PATH=str(Path(root.name) / 'empty'))
         server = ThreadingHTTPServer(('127.0.0.1', 0), Fixture)
         self.addCleanup(server.server_close)
@@ -112,6 +136,26 @@ class BloodScrape(unittest.TestCase):
                             self.assertEqual(run['sections']['json_ld'], 1)
                             self.assertIn('publisher_metadata_excluded', run['warnings'])
 
+    def test_item_list_records_and_source(self):
+        for path in ('/list', '/render-list', '/linked-list'):
+            with self.subTest(path=path):
+                result = subprocess.run([SURFACE, 'scrape', self.url.replace('/one', path), '--render', 'auto'],
+                                        cwd=ROOT, env=self.env, capture_output=True, text=True, timeout=60)
+                # Publisher exclusion is reported as a partial run by the pinned package.
+                self.assertIn(result.returncode, (0, 2), result.stderr)
+                run = json.loads(result.stdout)
+                self.assertEqual(run['quality']['rows'], 2, run)
+                self.assertIn('publisher_metadata_excluded', run['warnings'])
+                if path == '/render-list':
+                    self.assertEqual(run['engine'], 'blood')
+                saved = self.cli('read', run['run_id'])
+                self.assertEqual([row.get('title') for row in saved['rows']], ['Editor', 'Reporter'])
+                raw = self.cli('native', 'read', run['run_id'], '--section', 'json_ld')
+                expected = ['NewsMediaOrganization', 'ItemList']
+                if path == '/linked-list':
+                    expected.append('JobPosting')
+                self.assertEqual([row['@type'] for row in raw['rows']], expected)
+
     def test_dynamic_pages_and_saved_records(self):
         run = self.cli(self.url, '--render', 'always', '--row', 'article', '--field', 'name=b',
                        '--required', 'name', '--max-pages', '2', '--next-selector', '#next')
@@ -137,7 +181,21 @@ class BloodScrape(unittest.TestCase):
                               cwd=ROOT, env=dict(self.env, SURFACE_TOKEN=token),
                               stderr=subprocess.PIPE, text=True) as server:
             try:
-                address = server.stderr.readline().split()[-1].split('/canvas')[0]
+                ready = queue.SimpleQueue()
+
+                def read_banner():
+                    for line in server.stderr:
+                        if 'http://127.0.0.1:' in line and '/canvas' in line:
+                            ready.put(line.split()[-1].split('/canvas')[0])
+                            return
+                    ready.put(None)
+
+                threading.Thread(target=read_banner, daemon=True).start()
+                try:
+                    address = ready.get(timeout=45)
+                except queue.Empty:
+                    self.fail(f'{SURFACE} did not announce an HTTP endpoint in 45 seconds')
+                self.assertIsNotNone(address, 'Surface exited before announcing its HTTP endpoint')
                 data = json.dumps({'url': self.url, 'allow_private': True, 'render': 'always', 'row': 'article',
                                        'fields': {'name': 'b'}}).encode()
                 req = urllib.request.Request(address + '/v1/scrape', data=data, headers={
@@ -146,6 +204,24 @@ class BloodScrape(unittest.TestCase):
                     self.assertEqual(json.load(response)['rendering']['engine'], 'blood')
             finally:
                 server.terminate()
+
+    def test_blood_self_check(self):
+        info = self.cli('native', 'blood-check', '--engine-info')
+        self.assertTrue(info['ok'])
+        self.assertTrue(info['version'].startswith('blood-browser '))
+        self.assertNotIn('checks', info)
+        report = self.cli('native', 'blood-check')
+        self.assertTrue(report['ok'])
+        self.assertEqual(report['version'], info['version'])
+        self.assertIn('Done', report['snapshot'])
+        for check in ('selected_blood', 'page_interaction', 'list_pages', 'close_page',
+                      'popups', 'native_download_denial', 'socket_interception'):
+            self.assertTrue(report['checks'][check])
+        missing = subprocess.run([SURFACE, 'scrape', 'native', 'blood-check'], cwd=ROOT,
+                                 env=dict(self.env, SURFACE_BLOOD_BROWSER='/missing/blood-browser'),
+                                 capture_output=True, text=True, timeout=30)
+        self.assertNotEqual(missing.returncode, 0)
+        self.assertFalse(json.loads(missing.stdout)['ok'])
 
     def test_devtools_capabilities(self):
         probe = """

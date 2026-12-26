@@ -27,6 +27,28 @@ def listing_records(page, rows):
         yield row
 
 
+def item_records(rows):
+    """Expand inline JSON-LD lists without duplicating named nodes in the graph."""
+    identities = {row['@id'] for row in rows if isinstance(row.get('@id'), str)}
+    for row in rows:
+        members = row.get('itemListElement')
+        if 'itemlist' not in types(row) or not isinstance(members, list):
+            yield row
+            continue
+        for member in members:
+            if isinstance(member, str) and member.strip():
+                yield {'name': member}
+            if not isinstance(member, dict) or not member:
+                continue
+            item = member.get('item') if 'listitem' in types(member) else None
+            record = item if isinstance(item, dict) else member
+            identity = record.get('@id')
+            if isinstance(identity, str) and identity in identities:
+                continue
+            if record.keys() - {'@type', '@context', 'position'}:
+                yield record
+
+
 def install_record_rules():
     """Apply before selection, scoring and export. Keep explicit reads and strict checks."""
     from magic_scraper import page_export, page_extract
@@ -41,9 +63,9 @@ def install_record_rules():
             selected = list(listing_records(page, rows))
             if len(selected) < len(rows):
                 page.warnings.append('publisher_metadata_excluded')
-                if not selected:
-                    return
-                rows = selected
+            rows = list(item_records(selected))
+            if not rows:
+                return
         return records(page, method, rows)
 
     async def accept_page(run, page):
